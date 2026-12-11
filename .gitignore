@@ -1,0 +1,22 @@
+﻿# Data lives outside git under D:\Faultline\
+__pycache__/
+*.pyc
+.venv/
+.env
+.env.*
+.claude/settings.local.json
+*.log
+/tmp/
+# large or binary run output; small metrics (json/csv/md) and small png are committed on purpose
+*.npy
+*.npz
+*.parquet
+*.h5
+
+# Private working files: never part of this repo (it becomes public with the paper)
+/CLAUDE.md
+/CHARTER.md
+/briefs/
+/.claude/
+/private/
+/docs/field/
