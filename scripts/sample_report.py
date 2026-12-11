@@ -1,4 +1,4 @@
-﻿"""Sample statistics and contact sheet for the first NGL sample.
+"""Sample statistics and contact sheet for the first NGL sample.
 Reads D:/Faultline/raw/ngl (tenv3 + steps.txt), writes docs/sample_stats.csv and docs/img/sample_contact.png."""
 import csv, os, sys
 from datetime import datetime

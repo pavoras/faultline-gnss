@@ -1,4 +1,4 @@
-﻿# Decision log
+# Decision log
 
 Scientific and methodological decisions with their reasons, newest at the bottom. Changes to `PLAN.md` are recorded here.
 

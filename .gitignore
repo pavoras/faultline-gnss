@@ -1,4 +1,4 @@
-﻿# Data lives outside git under D:\Faultline\
+# Data lives outside git under D:\Faultline\
 __pycache__/
 *.pyc
 .venv/
