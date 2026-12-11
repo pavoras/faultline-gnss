@@ -14,7 +14,7 @@ import os
 import numpy as np
 
 from . import DEFAULT_DERIVED_ROOT
-from .io_ngl import Tenv3Series, date_to_mjd, load_station_file
+from .io_ngl import Tenv3Series, date_to_mjd, load_station_file, safe_file_name
 
 LOCK_DATETIME = _dt.datetime(2019, 1, 1, tzinfo=_dt.timezone.utc)
 LOCK_MJD = 58484  # MJD of 2019-01-01; epochs must satisfy mjd < LOCK_MJD
@@ -94,7 +94,7 @@ def load_station_prelock(station, start=None, end=None, daily_dir=DEFAULT_DAILY_
     length of the locked part)
     """
     s, e = check_range(start, end)
-    arrays, meta = load_station_file(os.path.join(daily_dir, station + ".npz"))
+    arrays, meta = load_station_file(os.path.join(daily_dir, safe_file_name(station + ".npz")))
     mjd = arrays["mjd"]
     sel = mjd < e
     if s is not None:

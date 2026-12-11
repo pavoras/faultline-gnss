@@ -29,3 +29,12 @@ All 23,885 IGS20 daily series (about 17 GB) are mirrored once with a manifest in
 - The station quality table carries every statistic twice: over the whole record and over dates before 2019-01-01. Only the second set may be used to choose stations for earthquake-conditioned analyses (consequence of `prereg/lineB_split.md`, found in code review).
 - Earthquake catalogue: every retrieval is stored under its own name with query, time and hash; row counts are checked against the service's count. All event types are stored; restriction to earthquakes happens at analysis and will be stated in the hypothesis pre-registration. The catalogue is retrieved again once the mirror is complete (T0).
 - The code was reviewed by an independent reviewer before use; the findings were fixed before the first full run.
+
+## D006 (2026-12-11) Line A detector, design v0
+Specification in `docs/lineA_design.md`. Points decided beyond the plan:
+- The seasonal and draconitic terms and the constant are fitted on the lagged statistic, not on the positions, so no trend or step model is ever fitted.
+- Two kernels are carried into calibration: the second difference of the plan (trend-free, but noisier and with two lobes per step) and a first difference with its median removed (less noise, assumes a constant long-term rate). The choice is made by injection recovery at equal false-alarm level and recorded in the ledger.
+- Scaling by a robust spread in a moving window of max(5 years, 20 lags); lags longer than a tenth of the record are descriptive only.
+- Co-located stations (closer than 2 km) count as one site. Two coherence statistics (coherent mean, energy), both with a leave-one-out rule so that one site can never make a detection.
+- Reference level N2 is built from surrogates with a common random phase for all sites (keeps all pair correlations and spectra, destroys concentration in time). Its known limits are stated in the design.
+- Stations whose ID is a reserved device name on the operating system are stored under a safe file name; the station ID is read from the file content.

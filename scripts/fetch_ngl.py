@@ -75,6 +75,18 @@ _session.headers["User-Agent"] = "python-requests (research download, polite)"
 _session.headers["Accept-Encoding"] = "identity"  # sizes must match Content-Length, no transparent gzip
 
 
+_WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {"COM%d" % i for i in range(10)} | {"LPT%d" % i for i in range(10)}
+
+
+def safe_file_name(name):
+    """Local file name for a remote file name: Windows device names (any case, any
+    extension) get a leading underscore. Keep in sync with faultline.io_ngl.safe_file_name
+    (a unit test checks that both agree)."""
+    if name.split(".")[0].upper() in _WINDOWS_RESERVED:
+        return "_" + name
+    return name
+
+
 def now_utc():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -132,7 +144,7 @@ def fetch_one(url_path, rel_dir, root, manifest_path, done):
     url = BASE + url_path
     local_dir = os.path.join(root, rel_dir)
     os.makedirs(local_dir, exist_ok=True)
-    local = os.path.join(local_dir, url_path.rsplit("/", 1)[-1])
+    local = os.path.join(local_dir, safe_file_name(url_path.rsplit("/", 1)[-1]))
     part = local + ".part"
     try:
         head = request_with_retry("HEAD", url, allow_redirects=True)
@@ -179,6 +191,11 @@ def fetch_one(url_path, rel_dir, root, manifest_path, done):
                                             sha256="", fetched_utc=now_utc(), status="tls_error"))
         return "tls_error: %s" % e
     except Exception as e:  # keep going, report at the end
+        try:
+            append_manifest(manifest_path, dict(url=url, local_path=local, bytes=0, last_modified="", etag="",
+                                                sha256="", fetched_utc=now_utc(), status="error"))
+        except Exception:
+            pass
         return "error: %r" % e
 
 

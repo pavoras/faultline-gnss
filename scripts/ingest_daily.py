@@ -37,7 +37,7 @@ from multiprocessing import Pool
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 from faultline import DEFAULT_DERIVED_ROOT, DEFAULT_RAW_ROOT  # noqa: E402
-from faultline.io_ngl import PARSER_VERSION, mjd_to_date, parse_tenv3, save_station  # noqa: E402
+from faultline.io_ngl import PARSER_VERSION, mjd_to_date, parse_tenv3, safe_file_name, save_station  # noqa: E402
 
 URL_MARK = "/gps_timeseries/IGS20/tenv3/IGS20/"
 INDEX_FIELDS = ["station", "lat", "lon", "height", "first_date", "last_date", "n_days",
@@ -111,7 +111,7 @@ def convert(job):
         s = parse_tenv3(data.decode("ascii", errors="replace").splitlines(), station=sta)
         if len(s) == 0:
             return "empty", {"station": sta, "n_malformed": s.n_malformed}
-        save_station(os.path.join(out_dir, sta + ".npz"), s, sha, src)
+        save_station(os.path.join(out_dir, safe_file_name(sta + ".npz")), s, sha, src)
         info = dict(station=sta, lat="%.8f" % s.lat, lon="%.8f" % s.lon, height="%.4f" % s.height,
                     first_date=mjd_to_date(s.mjd[0]).isoformat(),
                     last_date=mjd_to_date(s.mjd[-1]).isoformat(), n_days=len(s),
@@ -153,7 +153,7 @@ def main():
     for sta, row in sorted(rows.items()):
         old = index.get(sta)
         if (old and old["source_sha256"] == row["sha256"] and old["parser_version"] == PARSER_VERSION
-                and os.path.exists(os.path.join(a.out, sta + ".npz"))):
+                and os.path.exists(os.path.join(a.out, safe_file_name(sta + ".npz")))):
             skipped += 1
             continue
         jobs.append((sta, row, a.out))

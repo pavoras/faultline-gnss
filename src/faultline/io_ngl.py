@@ -98,7 +98,7 @@ def parse_tenv3(source, station=None, max_examples=20):
         File path, or an iterable of lines (the first line is the header).
     station : str, optional
         Expected station ID. If None, it is taken from the first data line
-        (or from the file name when `source` is a path).
+        (never from the file name, which may carry a safe-name prefix).
     max_examples : int
         How many malformed lines to keep as examples.
 
@@ -106,8 +106,6 @@ def parse_tenv3(source, station=None, max_examples=20):
     -------
     Tenv3Series
     """
-    if station is None and isinstance(source, (str, os.PathLike)):
-        station = os.path.basename(os.fspath(source)).split(".")[0]
     rows = []
     malformed = []
     n_malformed = 0
@@ -201,6 +199,21 @@ def parse_tenv3(source, station=None, max_examples=20):
 # ---------------------------------------------------------------------------
 # Compact per-station files (written by scripts/ingest_daily.py)
 # ---------------------------------------------------------------------------
+
+_WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {"COM%d" % i for i in range(10)} | {"LPT%d" % i for i in range(10)}
+
+
+def safe_file_name(name):
+    """Local file name for a station-derived name (e.g. "COM2.npz").
+
+    Windows device names (CON, PRN, AUX, NUL, COM0-9, LPT0-9; any case, any
+    extension) cannot be used as file names, so they get a leading underscore.
+    All other names are returned unchanged.
+    """
+    if name.split(".")[0].upper() in _WINDOWS_RESERVED:
+        return "_" + name
+    return name
+
 
 def save_station(path, series, source_sha256, source_path=""):
     """Write a Tenv3Series to a compressed `.npz` file (atomic replace)."""

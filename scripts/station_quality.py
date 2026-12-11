@@ -49,7 +49,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 from faultline import DEFAULT_DERIVED_ROOT, DEFAULT_RAW_ROOT  # noqa: E402
-from faultline.io_ngl import load_station_file, mjd_to_date, yymmmdd_to_mjd  # noqa: E402
+from faultline.io_ngl import load_station_file, mjd_to_date, safe_file_name, yymmmdd_to_mjd  # noqa: E402
 from faultline.lock import LOCK_MJD  # noqa: E402
 
 MAD_K = 1.4826
@@ -154,7 +154,7 @@ def describe(job):
     """Worker: one station. Returns ("ok", row) or ("error", info); never raises."""
     sta, idx_row, daily_dir, st = job
     try:
-        a, meta = load_station_file(os.path.join(daily_dir, sta + ".npz"))
+        a, meta = load_station_file(os.path.join(daily_dir, safe_file_name(sta + ".npz")))
         mjd = a["mjd"].astype(np.int64)
         row = dict(station=sta, lat=idx_row["lat"], lon=idx_row["lon"], height=idx_row["height"],
                    n_malformed=meta.get("n_malformed", ""), source_sha256=meta.get("source_sha256", ""))

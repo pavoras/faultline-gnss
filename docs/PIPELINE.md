@@ -22,7 +22,7 @@ All commands run from the repository root with `py` (Python 3, numpy, scipy, req
 - USGS ComCat FDSN event service, yearly chunks; each chunk is counted first and halved if it exceeds the 20,000-event limit. End bound exclusive (UTC midnight of the end date); all event types kept.
 - Each chunk's row count must equal the service's count endpoint (one retry, then the script stops).
 - Output: `D:\Faultline\raw\catalogs\comcat\comcat_M5_<start>_<end>_retr<UTC retrieval time>.csv` (service columns, sorted by time, de-duplicated by id, UTF-8; existing files are never overwritten) and a `.json` sidecar with every query URL, per-chunk counts, retrieval time (UTC), row count, events per year and the CSV's SHA-256.
-- The script only stores the catalogue. Nothing in this work package joins it with station data.
+- The script only stores the catalogue. Nothing in this pipeline joins it with station data.
 
 ## 4. Data lock: `src/faultline/lock.py`
 - `LOCK_DATETIME` = 2019-01-01T00:00Z, `LOCK_MJD` = 58484.
