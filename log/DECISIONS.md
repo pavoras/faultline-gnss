@@ -23,3 +23,9 @@ Split at 2019-01-01 UTC, prospective set after the mirror date; details and lock
 
 ## D004 (2026-12-11) Mirror the complete daily archive
 All 23,885 IGS20 daily series (about 17 GB) are mirrored once with a manifest instead of working region by region. Reason: the archive is small enough, a global search needs all of it, and one snapshot gives one data version.
+
+## D005 (2026-12-11) Data foundation
+- Each station's raw file is converted once into a compact per-station file (positions in metres relative to the first epoch, float64; the source file's sha256 is stored with it). Days with a very large formal error are kept and flagged, duplicate days keep the first occurrence and are counted. The ingest reads only files with a completed manifest row.
+- The station quality table carries every statistic twice: over the whole record and over dates before 2019-01-01. Only the second set may be used to choose stations for earthquake-conditioned analyses (consequence of `prereg/lineB_split.md`, found in code review).
+- Earthquake catalogue: every retrieval is stored under its own name with query, time and hash; row counts are checked against the service's count. All event types are stored; restriction to earthquakes happens at analysis and will be stated in the hypothesis pre-registration. The catalogue is retrieved again once the mirror is complete (T0).
+- The code was reviewed by an independent reviewer before use; the findings were fixed before the first full run.
