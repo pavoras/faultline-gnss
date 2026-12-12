@@ -1,0 +1,21 @@
+# station region (20-station sample for the loading-prediction products, taken from docs/sample_stations.txt plus HARB, MCM4, NTUS, IISC, KERG for Africa, Antarctica, Asia)
+AC62 Alaska
+SEDR Cascadia
+I002 Japan
+AUCK NZ_North
+TNNX Guerrero_Oaxaca
+SANT Chile
+FAIR Alaska
+REYK Iceland
+MKEA Hawaii
+CMBB CentralValley_CA
+QAQ1 Greenland
+ALRT Greenland
+GRAZ Europe_stable
+ALIC Australia_stable
+KALG Australia_stable
+HARB Africa
+MCM4 Antarctica
+NTUS SE_Asia
+IISC India
+KERG Kerguelen

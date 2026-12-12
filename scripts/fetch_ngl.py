@@ -5,6 +5,8 @@ Examples
   py scripts/fetch_ngl.py --product meta
   py scripts/fetch_ngl.py --product tenv3 --stations stations_sample.txt
   py scripts/fetch_ngl.py --product tenv3 --stations all          # ~24k files, ~15 GB: be sure!
+  py scripts/fetch_ngl.py --product loadpred --stations docs/loadpred_sample_stations.txt \
+        --components ntal,ntol,hydl --versions cm,cf               # loading predictions, per station
 
 Behaviour
   * at most 2 parallel connections (hard cap), a pause after every request
@@ -43,6 +45,36 @@ STATION_PRODUCTS = {
     "qa": ("/gps_timeseries/IGS20/qa/{sta}.qa.gz", "IGS20/qa"),
     "loadpred_tenv3": ("/gps_timeseries/tenv3_loadpredictions/{sta}.tenv3", "tenv3_loadpredictions"),
 }
+
+# NGL loading predictions: one plain-text file per station and component,
+# /gps_timeseries/loadpredictions/<component>.<version>/<sta in lower case>
+LOADPRED_COMPONENTS = ["ntal", "ntol", "hydl", "slel", "mascon", "lake", "cdec"]
+LOADPRED_VERSIONS = ["cm", "cf"]
+LOADPRED_URL = "/gps_timeseries/loadpredictions/{sub}/{sta}"
+LOADPRED_CMCF = "cmcf"   # per-station CM-to-CF translation (geocentre motion), no version suffix
+
+
+def loadpred_jobs(stations, components, versions):
+    """(url path, relative dir) per station, component and version. Station IDs are
+    lower-cased (the server's file names are lower case). 'cmcf' is a component
+    without version."""
+    jobs = []
+    for comp in components:
+        if comp == LOADPRED_CMCF:
+            subs = [(LOADPRED_CMCF, "loadpred/" + LOADPRED_CMCF)]
+        elif comp in LOADPRED_COMPONENTS:
+            subs = []
+            for v in versions:
+                if v not in LOADPRED_VERSIONS:
+                    raise ValueError("unknown version %r" % v)
+                subs.append(("%s.%s" % (comp, v), "loadpred/%s_%s" % (comp, v)))
+        else:
+            raise ValueError("unknown component %r" % comp)
+        for sub, rel in subs:
+            for s in stations:
+                jobs.append((LOADPRED_URL.format(sub=sub, sta=s.lower()), rel))
+    return jobs
+
 
 # global metadata files: (URL path, relative dir under root)
 META_FILES = [
@@ -218,7 +250,10 @@ def read_stations(arg, root):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--product", required=True, choices=["meta"] + sorted(STATION_PRODUCTS))
+    ap.add_argument("--product", required=True, choices=["meta", "loadpred"] + sorted(STATION_PRODUCTS))
+    ap.add_argument("--components", default=",".join(LOADPRED_COMPONENTS),
+                    help="loadpred only: comma list from %s, cmcf (default: all but cmcf)" % ",".join(LOADPRED_COMPONENTS))
+    ap.add_argument("--versions", default="cm", help="loadpred only: comma list of cm, cf (default cm)")
     ap.add_argument("--stations", default=None, help='text file with one station ID per line, or "all"')
     ap.add_argument("--root", default=DEFAULT_ROOT, help="output root (default %(default)s)")
     ap.add_argument("--workers", type=int, default=2, help="parallel connections, capped at 2")
@@ -230,6 +265,13 @@ def main():
 
     if a.product == "meta":
         jobs = [(p, d) for p, d in META_FILES]
+    elif a.product == "loadpred":
+        if not a.stations:
+            sys.exit("--stations is required for product loadpred")
+        try:
+            jobs = loadpred_jobs(read_stations(a.stations, a.root), a.components.split(","), a.versions.split(","))
+        except ValueError as e:
+            sys.exit(str(e))
     else:
         if not a.stations:
             sys.exit("--stations is required for product %s" % a.product)
