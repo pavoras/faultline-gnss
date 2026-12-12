@@ -188,6 +188,110 @@ Known limits of N2:
   keeps each site's own robust spread.
 * Cost: each round is one transform pair of the field plus sparse products,
   and one more array of the size sites x times is needed as work space.
+
+Copies that keep each site's values (rescale="rank")
+----------------------------------------------------
+A phase-randomised series is close to Gaussian whatever series it was made
+from. The copies above, scaled to unit (or the site's own) robust spread,
+therefore lose the tails of z, and where the sites' own noise is
+heavy-tailed they have too few network extremes (table below, "unit").
+
+With rescale="rank" the last step of a copy, N1 and N2 alike, is another
+one: in every site and component the valid values of the transformed series
+are replaced, by rank, with the valid values of the measured series
+(`values_by_rank`): the largest transformed value becomes the largest
+measured value, the second largest the second largest, and so on. For N2 the
+gaps are completed exactly as before (the completion has its own scaling and
+never changes measured values); the completed field is transformed with
+common phases, and the ranks are taken at the measured positions only.
+
+Kept exactly: for every site and component the set of valid values, each as
+often as in the data (so also the spread, the tails and the number of values
+at the clip limit of z), and the pattern of missing values.
+
+Kept approximately: the spectrum of every site and the correlations between
+sites and between components, because the rank step is a monotone map of
+each series, applied after the transform that keeps them. Measured on
+complete fields of 40 sites and 4,096 times with a correlation of 0.5
+between sites, for Gaussian values and for own noise with a Student
+distribution with 3 degrees of freedom (kurtosis about 5): shares of the
+power in five broad bands off by at most 0.005 and 0.016; correlation of a
+pair of sites on average 0.001 and 0.005 to 0.007 too low, for a single pair
+off by at most 0.005 and 0.024 (`tests/test_reference.py`).
+
+Not kept: how the sites share their extremes. A copy is a monotone map, site
+by site, of a near-Gaussian field with the right correlations, and this has
+two consequences of opposite sign.
+* If the large values of the data are the sites' own (heavy-tailed own
+  noise, offsets at single sites), they fall at unrelated times in the data.
+  In a copy the map stretches the part shared between sites together with
+  the rest, so the largest values of neighbouring sites fall on the same
+  times, the peaks of the shared part. The copies then have more network
+  extremes than the data: the safe side, a loss of sensitivity.
+* The values of a site are fixed, so a coherent excursion of a copy cannot
+  be higher than the sites' largest values, and it reaches them only where
+  they fall on the same time. The highest network values of a record
+  therefore vary less from copy to copy than from one field to another (the
+  largest mean over 60 Gaussian sites in 304 times: standard deviation 0.22
+  over copies, 0.28 over fields and over unit-spread copies), and a threshold
+  that only an exceptional record exceeds is exceeded less often in the
+  copies: the unsafe side. It shows at long lags, where the grid has few
+  independent times (table: Gaussian noise, lag 120, 99.9th percentile), and
+  fades with the length of the record.
+The time shape of the lobes of an offset is not kept either.
+
+Ties. z is clipped, so at long lags many values of a site are equal. Equal
+measured values are interchangeable and need no rule. Equal transformed
+values (degenerate rows only, e.g. a constant series) get the measured
+values in the order of time.
+
+No iteration. The spectrum step and the rank step can be repeated (Schreiber
+and Schmitz 1996), which brings the spectrum of each site closer to that of
+the data. Measured on complete fields of 300 sites (2,400 times, Student own
+noise): the error of the logarithmic band power per site falls from 0.086
+(root mean square) to 0.032 after two and 0.004 after eight repetitions, the
+correlation between sites moves slightly further from the data (0.009 too
+low without repetition, 0.014 after eight; 0.47 in the field), and the ratio
+of network extremes in copies and field changes by 1 to 2 %. With offsets
+and 304 times the repetitions lower that ratio (0.98 to 0.89 for the local
+coherent mean at the 99th percentile). Repeating with one phase correction
+shared by all sites, which would keep the cross-spectrum in the spectrum
+step, left the spectrum error where it was. The rank step is therefore
+applied once, as the last step. Cost against the unit-spread form: the last
+step and an N1 copy 1.1 to 1.2 times, a whole N2 copy with its gap
+completion 1.04 times (2,048 sites x 9,131 times); the sort of a block of
+512 rows of that length needs about 60 MB more.
+
+Measured on a synthetic network (400 sites on a jittered 40 km lattice; 40 %
+of the values valid, records starting and ending at different times; noise
+without events: variance shares 0.45 with a range of 1,100 km, 0.10 with
+100 km, 0.45 own; lag 7 with 9,131 daily grid times and 10 fields, lag 120
+with 304 grid times and 40 fields; 2 copies per field). Events of the four
+network statistics, pooled, above the 99th and the 99.9th percentile of the
+first field, in the N2 copies relative to the fields; local and regional
+neighbourhoods:
+
+    own noise             lag   99th percentile            99.9th percentile
+                                unit         rank          unit         rank
+    Gaussian                7   1.19  1.20   1.19  1.21    1.13  1.13   1.10  1.10
+    Student, 3 d.f.         7   0.95  0.93   1.37  1.38    0.65  0.63   2.21  2.25
+    Student and offsets     7   0.87  0.85   1.37  1.37    0.52  0.49   2.27  2.29
+    Gaussian              120   1.29  1.31   1.14  1.13    1.23  1.18   0.64  0.61
+    Student, 3 d.f.       120   1.03  1.02   1.42  1.40    0.64  0.60   1.76  1.67
+    Student and offsets   120   0.30  0.26   1.82  1.73    0.05  0.03   2.92  2.71
+
+(standard errors 0.01 to 0.03, at lag 120 and the 99.9th percentile 0.03 to
+0.08; offsets: 0.035 per site, component and year, two lobes of height 3 to
+13, see scripts/lineA_reference_check.py). Single statistics at lag 120
+under Gaussian noise and the 99.9th percentile: 0.49 to 0.73 with "rank",
+1.11 to 1.38 with "unit". The copies made from the complete fields give the
+same picture (0.61 to 0.65 there), so these differences belong to the rank
+step and not to the gaps. In short: "rank" removes the lack of events under
+heavy-tailed noise and overshoots there by a factor of 1.4 to 2.9, and it
+is too low, below the limit of 0.7, for Gaussian noise at the long lag and
+the high percentile, where "unit" is not. Neither form is right for both
+kinds of noise; which one a run uses has to be decided by the reference
+check on the coverage of the run, for all noise models.
 """
 import numpy as np
 from scipy import fft as _fft
@@ -196,6 +300,7 @@ from scipy import sparse
 DAYS_PER_YEAR = 365.25
 N1_KIND, N2_KIND, N1_SHIFT_KIND = 1, 2, 3   # second element of the seed sequences
 COMPLETION_ROUNDS = 4            # rounds of `complete_arrays` in an N2 copy
+RESCALE_MODES = ("unit", "original", "rank")   # forms of a copy (`fourier_surrogate`); None = left as transformed
 
 
 # ---------------------------------------------------------------------------
@@ -436,12 +541,15 @@ def fourier_surrogate(z, factors, rescale="unit", like=None):
         with separate factors per row
     rescale : "unit" (each row divided by its robust standard deviation, as
         in the design), "original" (each row brought to the robust standard
-        deviation of the reference row) or None. Rows whose robust standard
-        deviation is zero or undefined are not rescaled.
-    like : float (n_rows, n_times) or None. The rows whose pattern of missing
-        values is given to the result and whose robust standard deviation is
-        the target of "original"; None = z itself. Used when z is a completed
-        field (`complete_arrays`) and `like` the field with its gaps.
+        deviation of the reference row), "rank" (the valid values of each
+        row are replaced, by rank, with the valid values of the reference
+        row: `values_by_rank`) or None. Rows whose robust standard deviation
+        is zero or undefined are not rescaled by "unit" and "original".
+    like : float (n_rows, n_times) or None. The reference rows: their pattern
+        of missing values is given to the result, their robust standard
+        deviation is the target of "original" and their valid values are the
+        values of "rank"; None = z itself. Used when z is a completed field
+        (`complete_arrays`) and `like` the field with its gaps.
     Returns float32 (n_rows, n_times) with the NaN pattern of `like`.
     """
     z = np.asarray(z, dtype=np.float64)
@@ -455,6 +563,8 @@ def fourier_surrogate(z, factors, rescale="unit", like=None):
     missing = np.isnan(reference)
     y = _fft.irfft(_fft.rfft(np.where(np.isnan(z), 0.0, z), axis=1) * factors, n=n_times, axis=1)
     y[missing] = np.nan
+    if rescale == "rank":
+        return values_by_rank(y, z if like is None else like)
     if rescale is not None:
         sd = robust_sd_rows(y)
         if rescale == "unit":
@@ -462,10 +572,35 @@ def fourier_surrogate(z, factors, rescale="unit", like=None):
         elif rescale == "original":
             target = robust_sd_rows(reference)
         else:
-            raise ValueError("rescale must be 'unit', 'original' or None")
+            raise ValueError("rescale must be 'unit', 'original', 'rank' or None")
         ok = np.isfinite(sd) & (sd > 0) & np.isfinite(target)
         y[ok] *= (target[ok] / sd[ok])[:, None]
     return y.astype(np.float32)
+
+
+def values_by_rank(y, reference):
+    """Give every row of y the valid values of the same row of `reference`, by rank.
+
+    y, reference : float (n_rows, n_times) with NaN at the same places
+    Returns float32 (n_rows, n_times): in every row the smallest valid value
+    of y is replaced by the smallest valid value of the reference row, the
+    second smallest by the second smallest, and so on; NaN stays NaN. The
+    valid values of a row of the result are therefore exactly those of the
+    reference row (each as often as there), in the time order of y.
+
+    Ties. Equal values of the reference (many at the clip limit of z) are
+    interchangeable, so they need no rule. Equal values of y get the
+    reference values in the order of time, the earlier grid time the smaller
+    value (a stable sort); in a transformed series this only happens in
+    degenerate rows, e.g. a constant one. The reference values are taken as
+    float32, the type of the z fields, so for float32 fields nothing is
+    rounded.
+    """
+    order = np.argsort(y, axis=1, kind="stable")                    # NaN last, ties in time order
+    values = np.sort(np.asarray(reference, dtype=np.float32), axis=1)   # NaN last
+    out = np.empty(order.shape, dtype=np.float32)
+    np.put_along_axis(out, order, values, axis=1)
+    return out
 
 
 def surrogate_arrays(arrays, factors, out, rescale="unit", rows=512, like=None):
@@ -482,13 +617,15 @@ def surrogate_arrays(arrays, factors, out, rescale="unit", rows=512, like=None):
                                                      None if like is None else like[c][r0:r0 + rows])
 
 
-def site_phase_arrays(arrays, seed, out, rescale="unit", rows=512):
+def site_phase_arrays(arrays, seed, out, rescale="unit", rows=512, like=None):
     """N1 copy: every site gets its own random phases (one draw per site,
     used for its three components); written into `out` block by block.
 
     The transform, the handling of missing values and the rescaling are those
     of `fourier_surrogate`. The phases of a site depend only on the seed and
-    the site's index, not on `rows`.
+    the site's index, not on `rows`. like : three arrays as in
+    `fourier_surrogate`, or None (the copy of a field with its true values in
+    the gaps, used by the reference check on synthetic fields).
     """
     rng = np.random.default_rng(seed)
     n_sites, n_times = arrays[0].shape
@@ -500,7 +637,8 @@ def site_phase_arrays(arrays, seed, out, rescale="unit", rows=512):
         if n_times % 2 == 0:
             factors[:, -1] = 1.0
         for c in range(3):
-            out[c][r0:r1] = fourier_surrogate(arrays[c][r0:r1], factors, rescale)
+            out[c][r0:r1] = fourier_surrogate(arrays[c][r0:r1], factors, rescale,
+                                              None if like is None else like[c][r0:r1])
 
 
 # ---------------------------------------------------------------------------
@@ -625,8 +763,10 @@ def n2_copy(arrays, model, seed, out, rounds=COMPLETION_ROUNDS, rescale="unit", 
 
     The gaps are completed (`complete_arrays`, phases of seed + [1], seed + [2],
     ...), the completed field is transformed with the common phases of
-    `seed`, the gaps are restored and every site is rescaled. rounds = 0 gives
-    the plain surrogate of the zero-filled field. model may be None then.
+    `seed`, the gaps are restored and every site is rescaled (`rescale` as in
+    `fourier_surrogate`; with "rank" every site and component gets back its
+    own measured values, by rank). rounds = 0 gives the plain surrogate of
+    the zero-filled field. model may be None then.
     """
     seed = list(np.atleast_1d(seed))
     factors = draw_phases(arrays[0].shape[1], seed)

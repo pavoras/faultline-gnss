@@ -137,6 +137,81 @@ class TestNoise(unittest.TestCase):
         self.assertLess(abs(kg), 0.2)
         self.assertGreater(kh, 1.0)
 
+    def test_offsets_at_single_series(self):
+        width, rate, n_series, n_times = 4, 0.003, 2000, 300
+        x = np.zeros((n_series, n_times), dtype=np.float32)
+        self.assertEqual(self.script.add_offsets(x, width, 0.0, (3.0, 13.0), np.random.default_rng(1)), 0)
+        self.assertFalse(x.any())
+        n = self.script.add_offsets(x, width, rate, (3.0, 13.0), np.random.default_rng([5, 6, 0, 60]))
+        # a Poisson process over the n_times + 2 * width - 1 indices at which a lobe touches the grid
+        expected = rate * (n_times + 2 * width - 1) * n_series
+        self.assertAlmostEqual(n, expected, delta=4 * math.sqrt(expected))
+        # every grid time lies in the lobes of 2 * width possible offset times, the first and the last too
+        hit = x != 0
+        want = 1.0 - math.exp(-2 * width * rate)
+        self.assertAlmostEqual(float(hit.mean()), want, delta=0.002)
+        self.assertAlmostEqual(float(hit[:, :width].mean()), want, delta=0.006)
+        self.assertAlmostEqual(float(hit[:, -width:].mean()), want, delta=0.006)
+        # a series with one offset away from the ends: one lag of +h, then one lag of -h
+        signs, heights = [], []
+        for row in x[hit.sum(axis=1) == 2 * width]:
+            t = np.flatnonzero(row)
+            if t[0] == 0 or t[-1] == n_times - 1:
+                continue                                      # may be cut by an end, or two cut lobes
+            if t[-1] - t[0] != 2 * width - 1:
+                continue                                      # two offsets that overlap
+            first, second = row[t[:width]], row[t[width:]]
+            self.assertTrue((first == first[0]).all() and (second == -first[0]).all())
+            signs.append(first[0] > 0)
+            heights.append(abs(float(first[0])))
+        self.assertGreater(len(signs), 300)
+        self.assertAlmostEqual(float(np.mean(signs)), 0.5, delta=0.1)          # either sign first
+        low, high = np.percentile(heights, [1, 99])           # (two offsets at the same time are among them)
+        self.assertTrue(3.0 <= low < 3.5 and 12.5 < high <= 13.0)
+        self.assertAlmostEqual(float(np.mean(heights)), 8.0, delta=0.5)        # uniform between the limits
+        # the lobes of an offset cancel over the series unless an end cuts them
+        inner = ~hit[:, :2 * width].any(axis=1) & ~hit[:, -2 * width:].any(axis=1) & hit.any(axis=1)
+        self.assertGreater(int(inner.sum()), 500)
+        np.testing.assert_allclose(x[inner].sum(axis=1), 0.0, atol=1e-4)
+        # seeded; the series are independent of each other
+        again = np.zeros_like(x)
+        self.script.add_offsets(again, width, rate, (3.0, 13.0), np.random.default_rng([5, 6, 0, 60]))
+        np.testing.assert_array_equal(again, x)
+        self.script.add_offsets(again, width, rate, (3.0, 13.0), np.random.default_rng([5, 6, 1, 60]))
+        self.assertFalse(np.array_equal(again, 2 * x))
+        self.assertAlmostEqual(float((hit[0::2] & hit[1::2]).mean()), want ** 2, delta=0.001)
+        # a fixed height; lobes are added to what is there
+        y = np.ones((50, 100), dtype=np.float32)
+        self.script.add_offsets(y, 1, 0.05, (5.0, 5.0), np.random.default_rng(2))
+        self.assertTrue(set(np.unique(y)) >= {-4.0, 1.0, 6.0})
+        self.assertTrue(set(np.unique(y)) <= {-9.0, -4.0, 1.0, 6.0, 11.0})
+
+    def test_field_with_offsets(self):
+        model = self.script.NoiseModel(self.xyz, [130.0, 30.0], [0.20, 0.15], 0.10)
+        width, n_times, rate = 4, 3000, 0.002
+        rng = np.random.default_rng([1, 4, 0, 60])
+        x = model.component(n_times, width, rng)
+        after = rng.random()
+        # no offsets: the same field, whether the option is left out or the rate is zero
+        for offsets in (None, (0.0, (3.0, 13.0), np.random.default_rng([1, 6, 0, 60]))):
+            rng = np.random.default_rng([1, 4, 0, 60])
+            np.testing.assert_array_equal(model.component(n_times, width, rng, offsets=offsets), x)
+            self.assertEqual(rng.random(), after)
+        # with offsets: the same noise (they have their own random numbers) plus the lobes,
+        # added to the scaled field and clipped with it
+        rng = np.random.default_rng([1, 4, 0, 60])
+        y = model.component(n_times, width, rng, offsets=(rate, (3.0, 13.0), np.random.default_rng([1, 6, 0, 60])))
+        self.assertEqual(rng.random(), after)
+        lobes = np.zeros(x.shape, dtype=np.float32)
+        self.script.add_offsets(lobes, width, rate, (3.0, 13.0), np.random.default_rng([1, 6, 0, 60]))
+        self.assertAlmostEqual(float((lobes != 0).mean()), 1.0 - math.exp(-2 * width * rate), delta=0.003)
+        np.testing.assert_array_equal(y[lobes == 0], x[lobes == 0])
+        inside = np.abs(x) < 7.0                                 # away from the clip of the field without offsets
+        np.testing.assert_allclose(y[inside], np.clip(x + lobes, -ns.Z_CLIP, ns.Z_CLIP)[inside], atol=1e-5)
+        self.assertLessEqual(float(np.abs(y).max()), ns.Z_CLIP)
+        self.assertGreater(float((np.abs(y) == ns.Z_CLIP).mean()), 0.003)      # lobes above the limit are clipped
+        self.assertLess(float((np.abs(x) == ns.Z_CLIP).mean()), 1e-5)
+
     def test_bad_settings_are_refused(self):
         for args in (([130.0], [0.6], 0.5), ([130.0, 30.0], [0.2], 0.1), ([130.0], [-0.1], 0.1)):
             with self.assertRaises(ValueError):
@@ -451,6 +526,104 @@ class TestScript(unittest.TestCase):
             else:
                 self.run_quiet(args)
                 self.assertTrue(os.path.isfile(os.path.join(run, "reference_check", "reference_check.csv")))
+
+    def by_row(self, got):
+        return {(r["lag"], r["neighbourhood"], r["statistic"], r["percentile"]): r for r in got["rows"]}
+
+    def test_offsets_option(self):
+        e0 = self.summary["lags"]["60"]
+        self.assertEqual(self.summary["settings"]["offset_rate_per_year"], 0.0)
+        self.assertEqual(self.summary["settings"]["offset_height"], [3.0, 13.0])
+        self.assertEqual(self.summary["settings"]["seed_lists"]["offsets"], "[seed, 6, realisation, lag]")
+        self.assertEqual(e0["offsets_per_site_and_grid_time"], 0.0)
+        # rate 0, whatever the heights: the same fields and copies as without the option
+        out = os.path.join(self.tmp.name, "offsets0")
+        got = self.run_quiet(self.args + ["--out", out, "--lags", "60", "--offset-rate-per-year", "0",
+                                          "--offset-height", "5,6"])
+        self.assertEqual(got["lags"]["60"]["counts"], e0["counts"])
+        self.assertEqual(got["lags"]["60"]["thresholds"], e0["thresholds"])
+        # with offsets: other fields with higher thresholds, the settings are stored
+        out = os.path.join(self.tmp.name, "offsets")
+        got = self.run_quiet(self.args + ["--out", out, "--lags", "60", "--offset-rate-per-year", "0.5"])
+        stored = strict_json(os.path.join(out, "reference_check.json"))
+        self.assertEqual(stored["settings"]["offset_rate_per_year"], 0.5)
+        self.assertEqual(stored["settings"]["offset_height"], [3.0, 13.0])
+        self.assertIn("opposite sign", stored["settings"]["offset_lobes"])
+        e = stored["lags"]["60"]
+        self.assertAlmostEqual(e["offsets_per_site_and_grid_time"], 0.5 * 15 / 365.25)
+        self.assertNotEqual(e["counts"]["real"], e0["counts"]["real"])
+        for kind in ns.NEIGHBOURHOODS:
+            self.assertGreater(e["thresholds"][kind]["C1H"][0], 1.3 * e0["thresholds"][kind]["C1H"][0])
+        # copies with unit spread have next to none of the events of such fields; copies that
+        # keep each site's values have at least as many
+        row = self.by_row(got)[60, "regional", "all", 99.0]
+        self.assertGreater(row["real_events"], 100)
+        self.assertLess(row["n2_over_real"] or 0.0, 0.2)
+        self.assertNotEqual(row["verdict"], "ok")
+        out = os.path.join(self.tmp.name, "offsets_rank")
+        rank = self.run_quiet(self.args + ["--out", out, "--lags", "60", "--offset-rate-per-year", "0.5",
+                                           "--rescale", "rank"])
+        self.assertEqual(rank["lags"]["60"]["counts"]["real"], got["lags"]["60"]["counts"]["real"])
+        self.assertGreater(self.by_row(rank)[60, "regional", "all", 99.0]["n2_over_real"], 0.9)
+        for bad in (["--offset-rate-per-year", "-1"], ["--offset-height", "5"], ["--offset-height", "5,3"],
+                    ["--offset-height", "-1,3"], ["--offset-height", "a,b"]):
+            with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+                self.script.main(self.args + ["--out", out] + bad)
+
+    def test_copies_that_keep_the_values(self):
+        self.assertEqual(self.summary["settings"]["rescale"], "unit")
+        out = os.path.join(self.tmp.name, "rank")
+        got = self.run_quiet(self.args + ["--out", out, "--lags", "14", "--rescale", "rank"])
+        self.assertEqual(got["settings"]["rescale"], "rank")
+        e, e0 = got["lags"]["14"], self.summary["lags"]["14"]
+        self.assertEqual(e["counts"]["real"], e0["counts"]["real"])            # the same fields
+        self.assertEqual(e["thresholds"], e0["thresholds"])
+        self.assertNotEqual(e["counts"]["n2"], e0["counts"]["n2"])             # other copies
+        # under Gaussian noise the two forms agree: about as many events as the fields
+        r = self.by_row(got)[14, "regional", "all", 99.0]
+        self.assertGreater(r["n2_over_real"], 0.75)
+        self.assertLess(r["n2_over_real"], 1.35)
+        self.assertGreater(r["n2_over_oracle"], 0.85)
+        self.assertLess(r["n2_over_oracle"], 1.2)
+        # complete coverage: the copy is the oracle copy in this form too
+        full = os.path.join(self.tmp.name, "full_rank")
+        lat, lon = lattice(6, 6)
+        write_run(full, lat, lon, {60: 49353 + 15 * np.arange(292)},
+                  lambda lag, grid: np.ones((len(lat), len(grid)), dtype=bool),
+                  lambda lag, comp, shape: np.zeros(shape))
+        got = self.run_quiet(["--run", full, "--realisations", "2", "--copies", "2", "--noise", "student",
+                              "--rescale", "rank"])
+        self.assertEqual(got["lags"]["60"]["counts"]["n2"], got["lags"]["60"]["counts"]["oracle"])
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            self.script.main(self.args + ["--out", out, "--rescale", "other"])
+
+    def test_copies_with_phases_per_site(self):
+        self.assertEqual(self.summary["settings"]["reference"], "n2")
+        # noise without a part shared between sites, heavy-tailed: copies with independent phases
+        # per site that keep each site's values have the events of the field; the oracle (the copy
+        # of the complete field, with the gaps of the field) too. --rounds has no effect
+        independent = ["--corr-length-km", "100", "--corr-share", "0", "--common-share", "0", "--noise", "student",
+                       "--lags", "14", "--reference", "n1"]
+        out = os.path.join(self.tmp.name, "n1")
+        got = self.run_quiet(self.args + ["--out", out, "--rescale", "rank"] + independent)
+        self.assertEqual(strict_json(os.path.join(out, "reference_check.json"))["settings"]["reference"], "n1")
+        self.assertEqual(got["settings"]["own_share"], 1.0)
+        for kind in ns.NEIGHBOURHOODS:
+            r = self.by_row(got)[14, kind, "all", 99.0]
+            self.assertGreater(r["real_events"], 1000)
+            self.assertAlmostEqual(r["n2_over_real"], 1.0, delta=0.12)
+            self.assertAlmostEqual(r["oracle_over_real"], 1.0, delta=0.12)
+        again = self.run_quiet(self.args + ["--out", out, "--rescale", "rank", "--rounds", "0"] + independent)
+        self.assertEqual(again["lags"]["14"]["counts"], got["lags"]["14"]["counts"])
+        # with unit spread the copies lose the tails of the sites: far too few events
+        unit = self.run_quiet(self.args + ["--out", out] + independent)
+        self.assertEqual(unit["lags"]["14"]["counts"]["real"], got["lags"]["14"]["counts"]["real"])
+        self.assertLess(self.by_row(unit)[14, "regional", "all", 99.0]["n2_over_real"], 0.4)
+        # noise shared between sites is not kept by these copies
+        shared = self.run_quiet(self.args + ["--out", out, "--lags", "14", "--reference", "n1", "--rescale", "rank"])
+        self.assertEqual(shared["lags"]["14"]["counts"]["real"], self.summary["lags"]["14"]["counts"]["real"])
+        self.assertLess(self.by_row(shared)[14, "regional", "all", 99.0]["n2_over_real"], 0.3)
+        self.assertNotEqual(shared["lags"]["14"]["counts"]["n2"], self.summary["lags"]["14"]["counts"]["n2"])
 
 
 if __name__ == "__main__":

@@ -1104,6 +1104,76 @@ class TestScript(unittest.TestCase):
         self.assertEqual(a["lags"]["14"]["passes"]["A"]["streams"], big["lags"]["14"]["passes"]["A"]["streams"])
         self.assertEqual(os.listdir(os.path.join(out3, "tmp")), [])
 
+    def test_form_of_the_copies(self):
+        # --n2-rescale rank: N1 and N2 copies that keep each site's values; the stored counts
+        # are those of the module's copies in that form, and stored parts are not reused
+        # when the form changes
+        def stored(out):
+            with np.load(os.path.join(out, "lag14", "reference_A.npz")) as f:
+                return json.loads(str(f["key"])), {k: f[k] for k in f.files if "__" in k}
+
+        def same(a, b, kind):
+            return all(np.array_equal(a[k], b[k]) for k in a if k.startswith(kind + "__"))
+
+        self.assertEqual((self.summary["n1_rescale"], self.summary["n2_rescale"]), ("unit", "unit"))
+        out = os.path.join(self.tmp.name, "net_rank")
+        args = self.args + ["--out", out, "--lags", "14", "--passes", "A"]
+        self.script.main(args)
+        key0, unit = stored(out)
+        self.assertEqual(key0["n2_rescale"], "unit")
+        self.assertNotIn("n1_rescale", key0)                  # as before the form of N1 could be chosen
+        # the other form in the same output folder: computed anew
+        got = self.script.main(args + ["--n2-rescale", "rank"])
+        self.assertEqual((got["n1_rescale"], got["n2_rescale"]), ("rank", "rank"))
+        key, rank = stored(out)
+        self.assertEqual(key["n2_rescale"], "rank")
+        self.assertNotIn("n1_rescale", key)
+        self.assertEqual({k: v for k, v in key.items() if k != "n2_rescale"},
+                         {k: v for k, v in key0.items() if k != "n2_rescale"})
+        self.assertTrue(same(rank, unit, "real") and same(rank, unit, "n1_shift"))
+        self.assertFalse(same(rank, unit, "n1") or same(rank, unit, "n2"))
+        grid = np.load(os.path.join(self.run_dir, "lag14", "grid.npy"))
+        members = {name: np.load(os.path.join(out, "members_%s.npy" % name)) for name in ns.NEIGHBOURHOODS}
+        nbs = {name: ns.Neighbourhood(name, m) for name, m in members.items()}
+        arrays = [np.load(os.path.join(out, "lag14", "zA_%s.npy" % c)) for c in "ENU"]
+        model = ref.fit_gap_model(arrays, members["regional"])
+        dst = [np.empty(arrays[0].shape, dtype=np.float32) for _ in range(3)]
+        for copy in (0, 2):
+            for kind in ("n1", "n2"):
+                if kind == "n1":
+                    ref.site_phase_arrays(arrays, [7, 1, copy, 14], dst, "rank")
+                else:
+                    ref.n2_copy(arrays, model, [7, 2, copy, 14], dst, rescale="rank")
+                for c in range(3):                            # the copy has the values of the field, site by site
+                    np.testing.assert_array_equal(np.sort(dst[c], axis=1), np.sort(arrays[c], axis=1))
+                tables, _ = ns.detect_field(ns.ArrayField(*dst), nbs)
+                for stream, t in tables.items():
+                    curve = ns.event_count_curve(t, members[t["neighbourhood"]], grid, 14,
+                                                 ns.DEFAULT_THRESHOLDS[t["stat"]])
+                    np.testing.assert_array_equal(rank["%s__%s" % (kind, stream)][copy], curve,
+                                                  err_msg="%s %d %s" % (kind, copy, stream))
+        # the form of N1 alone: N1 as in the default run, N2 as in the rank run
+        got = self.script.main(args + ["--n2-rescale", "rank", "--n1-rescale", "unit"])
+        self.assertEqual((got["n1_rescale"], got["n2_rescale"]), ("unit", "rank"))
+        key, mixed = stored(out)
+        self.assertEqual((key["n1_rescale"], key["n2_rescale"]), ("unit", "rank"))
+        self.assertTrue(same(mixed, unit, "n1") and same(mixed, rank, "n2"))
+        # back to the defaults in the same output folder: computed anew, equal to the default run
+        got = self.script.main(args)
+        self.assertEqual((got["n1_rescale"], got["n2_rescale"]), ("unit", "unit"))
+        key, back = stored(out)
+        self.assertEqual(key, key0)
+        self.assertTrue(same(back, unit, "n1") and same(back, unit, "n2"))
+        # naming the default form of N1 is the same setting as leaving it out
+        self.script.main(args + ["--n1-rescale", "unit"])
+        self.assertEqual(stored(out)[0], key0)
+        # ... and the full default run has the same counts
+        with np.load(os.path.join(self.run_dir, "network", "lag14", "reference_A.npz")) as f:
+            for k in back:
+                np.testing.assert_array_equal(f[k], back[k])
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            self.script.main(args + ["--n1-rescale", "other"])
+
 
 if __name__ == "__main__":
     unittest.main()

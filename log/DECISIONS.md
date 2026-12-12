@@ -91,3 +91,12 @@ Decisions:
 3. The second form of the N2 copy (D011, point 3) is checked under M1 to M5. It is adopted only if it is not worse than the present form under M1 to M4 and has a valid reference (ratio 0.7 or above) under M5 where the present form is also run under M5 for comparison.
 4. The coverage of pass B and the injection tests follow only after this.
 
+## D013 (2026-12-12) The N2 level is the larger of two forms of copy; rule fixed before the full check
+The second form of the copies (every site and component keeps its valid values, put back by rank after the phase step; design section 3) was built and measured by its builder on a synthetic network of 400 sites with 40 % of the values valid. Under Student noise, with and without offsets, it removes the lack of events of the first form (ratio copies over field 1.4 to 2.9 instead of 0.03 to 1.0). It errs on the cautious side there because the put-back by rank places a site's extreme values where the part shared between sites is large, so extremes of different sites coincide more often in the copies than in the field. Under Gaussian noise at lag 120 and the 99.9th percentile it is too low (0.61 to 0.64) where the first form is not (1.2). Neither form alone is safe under all noise models.
+
+Decision, fixed before the full reference check (ledger T007) is run:
+1. The N2 level is, per lag, pass, neighbourhood scale, statistic and threshold, the larger of the mean event counts of the two forms ("unit" and "rank").
+2. In the reference check the ratio of this level is the larger of the two forms' ratios under each noise model (both forms are run on the same fields: same seeds), then the least favourable over the models M1 to M5, then the rule of design section 3 as before (below 0.7 no valid reference; below 1 raised; never lowered). This replaces the adoption rule of D012, point 3.
+3. Known and stated with the results: the larger of two estimated ratios is biased upward when few realisations are available; and the reference copies now cost twice as much.
+4. N1 is treated the same way (larger of the two forms).
+

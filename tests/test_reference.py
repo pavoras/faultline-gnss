@@ -784,5 +784,278 @@ class TestN2Completion(unittest.TestCase):
         self.assertLess(completed, 1.3)
 
 
+def heavy_field(seed, n_sites, n_t, df=3.0, rho=0.5):
+    """Three complete components as a z field: a 4-step moving average of a part common to all
+    sites (variance share rho) and a part of each site's own, which has a Student distribution
+    with `df` degrees of freedom (Gaussian if df is 0); unit robust spread, clipped at the z limit."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for _ in range(3):
+        own = rng.standard_normal((n_sites, n_t + 3))
+        if df:
+            own *= np.sqrt(df / rng.chisquare(df, own.shape)) * math.sqrt((df - 2.0) / df)
+        raw = math.sqrt(1 - rho) * own + math.sqrt(rho) * rng.standard_normal(n_t + 3)
+        x = (raw[:, 3:] + raw[:, 2:-1] + raw[:, 1:-2] + raw[:, :-3]) / 2.0
+        x /= ref.robust_sd_rows(x)[:, None]
+        out.append(np.clip(x, -ns.Z_CLIP, ns.Z_CLIP).astype(np.float32))
+    return out
+
+
+def with_gaps(arrays, seed):
+    """The arrays with late starts, an early end, scattered gaps, a row without values and a row
+    with a single value; the same pattern in every component."""
+    rng = np.random.default_rng(seed)
+    n, n_t = arrays[0].shape
+    missing = rng.random((n, n_t)) < 0.08
+    start = np.where(rng.random(n) < 0.4, rng.integers(0, n_t // 2, n), 0)
+    missing |= np.arange(n_t)[None, :] < start[:, None]
+    missing[1, 2 * n_t // 3:] = True
+    missing[2] = True
+    missing[3] = True
+    missing[3, n_t // 2] = False
+    out = []
+    for a in arrays:
+        a = a.copy()
+        a[missing] = np.nan
+        out.append(a)
+    return out
+
+
+class TestRankCopies(unittest.TestCase):
+    """rescale="rank": every site and component keeps its valid values exactly."""
+
+    def assert_same_values(self, copy, original):
+        """The same pattern of missing values and, row by row, exactly the same values."""
+        self.assertEqual(copy.dtype, np.float32)
+        np.testing.assert_array_equal(np.isnan(copy), np.isnan(original))
+        np.testing.assert_array_equal(np.sort(copy, axis=1), np.sort(original, axis=1))
+
+    def test_values_by_rank(self):
+        nan = np.nan
+        y = np.array([[0.3, nan, -1.0, 0.3, 2.0],        # two equal values: the earlier one gets the smaller
+                      [nan, nan, nan, nan, nan],
+                      [1.0, 1.0, 1.0, nan, 1.0],         # all equal: the reference values in the order of time
+                      [5.0, 4.0, 3.0, 2.0, 1.0]])
+        reference = np.array([[5.0, nan, 8.0, 8.0, -8.0],
+                              [nan, nan, nan, nan, nan],
+                              [0.5, -8.0, 8.0, nan, -8.0],
+                              [-8.0, 8.0, 8.0, 0.1, 8.0]], dtype=np.float32)
+        got = ref.values_by_rank(y, reference)
+        self.assertEqual(got.dtype, np.float32)
+        np.testing.assert_array_equal(got, np.array([[5.0, nan, -8.0, 8.0, 8.0],
+                                                     [nan, nan, nan, nan, nan],
+                                                     [-8.0, -8.0, 0.5, nan, 8.0],
+                                                     [8.0, 8.0, 8.0, 0.1, -8.0]], dtype=np.float32))
+
+    def test_each_row_keeps_its_values_exactly(self):
+        n, n_t = 24, 1001
+        full = heavy_field(61, n, n_t)
+        for a in full:
+            a[5:9] = np.clip(4.0 * a[5:9], -ns.Z_CLIP, ns.Z_CLIP)                   # rows with many values at the limit
+        arrays = with_gaps(full, 62)
+        self.assertGreater(int((np.abs(arrays[0]) == ns.Z_CLIP).sum()), 0)          # values at the limit
+        f = ref.draw_phases(n_t, [5, 2, 0, 7])
+        rows = np.exp(2j * np.pi * np.random.default_rng(63).random((n, n_t // 2 + 1)))
+        rows[:, 0] = 1.0
+        for c in range(3):
+            for factors in (f, rows):
+                y = ref.fourier_surrogate(arrays[c], factors, "rank")
+                self.assert_same_values(y, arrays[c])
+                self.assertTrue(np.isnan(y[2]).all())
+                self.assertEqual(y[3, n_t // 2], arrays[c][3, n_t // 2])     # a single value stays where it is
+                # ... and it is another series: uncorrelated with the original
+                self.assertLess(abs(correlation(y[0], arrays[c][0])), 0.15)
+                self.assertFalse(np.array_equal(y[0], arrays[c][0]))
+            # the values and the gaps come from `like` when the transformed field is a completed one
+            y = ref.fourier_surrogate(full[c], f, "rank", like=arrays[c])
+            self.assert_same_values(y, arrays[c])
+        # float64 input with float32 values gives the same
+        np.testing.assert_array_equal(ref.fourier_surrogate(arrays[0].astype(np.float64), f, "rank"),
+                                      ref.fourier_surrogate(arrays[0], f, "rank"))
+
+    def test_ties_at_the_clip_limit(self):
+        # at long lags several per cent of z sit at the limit: every row keeps exactly as many
+        rng = np.random.default_rng(64)
+        n_t = 600
+        x = np.clip(4.0 * rng.standard_t(3, (8, n_t)), -ns.Z_CLIP, ns.Z_CLIP).astype(np.float32)
+        x[1] = np.where(x[1] > 0, ns.Z_CLIP, -ns.Z_CLIP)        # only the two limits
+        x[2] = 1.5                                              # constant
+        x[3] = 0.0
+        x[4, :300] = np.nan
+        self.assertGreater(float((np.abs(x[0]) == ns.Z_CLIP).mean()), 0.1)
+        y = ref.fourier_surrogate(x, ref.draw_phases(n_t, 65), "rank")
+        self.assert_same_values(y, x)
+        for limit in (ns.Z_CLIP, -ns.Z_CLIP):
+            np.testing.assert_array_equal((y == limit).sum(axis=1), (x == limit).sum(axis=1))
+        self.assertTrue((y[2] == 1.5).all() and (y[3] == 0.0).all())
+        self.assertFalse(np.array_equal(y[1], x[1]))
+
+    def test_other_modes_follow_the_plain_formulas_exactly(self):
+        # "unit", "original" and None are untouched by the rank mode: the same bits as the
+        # transform, the gap handling and the rescaling written out here
+        from scipy import fft
+
+        def plain(z, factors, rescale, like=None):
+            z = np.asarray(z, dtype=np.float64)
+            reference = z if like is None else np.asarray(like, dtype=np.float64)
+            y = fft.irfft(fft.rfft(np.where(np.isnan(z), 0.0, z), axis=1) * factors, n=z.shape[1], axis=1)
+            y[np.isnan(reference)] = np.nan
+            if rescale is not None:
+                sd = ref.robust_sd_rows(y)
+                target = np.ones(len(sd)) if rescale == "unit" else ref.robust_sd_rows(reference)
+                ok = np.isfinite(sd) & (sd > 0) & np.isfinite(target)
+                y[ok] *= (target[ok] / sd[ok])[:, None]
+            return y.astype(np.float32)
+
+        n, n_t, rows = 24, 301, 7
+        full = heavy_field(66, n, n_t)
+        arrays = with_gaps(full, 67)
+        lat, lon = lattice(4, 6)
+        members = ns.build_neighbourhoods(ns.unit_vectors(lat, lon))["regional"].members
+        model = ref.fit_gap_model(arrays, members)
+        seed = [3, 2, 1, 7]
+        f = ref.draw_phases(n_t, seed)
+        rng = np.random.default_rng([3, 1, 1, 7])
+        site = []
+        for r0 in range(0, n, rows):                              # the phases of an N1 copy, block by block
+            block = np.exp(2j * np.pi * rng.random((min(rows, n - r0), n_t // 2 + 1)))
+            block[:, 0] = 1.0
+            site.append(block)
+        completed = [np.empty_like(a) for a in arrays]
+        ref.complete_arrays(arrays, model, seed, completed, rows=rows)
+        out = [np.empty_like(a) for a in arrays]
+        for mode in ("unit", "original", None):
+            for c in range(3):
+                np.testing.assert_array_equal(ref.fourier_surrogate(arrays[c], f, mode),
+                                              plain(arrays[c], f[None, :], mode))
+                np.testing.assert_array_equal(ref.fourier_surrogate(full[c], f, mode, like=arrays[c]),
+                                              plain(full[c], f[None, :], mode, arrays[c]))
+            ref.site_phase_arrays(arrays, [3, 1, 1, 7], out, mode, rows=rows)
+            for c in range(3):
+                for k, r0 in enumerate(range(0, n, rows)):
+                    np.testing.assert_array_equal(out[c][r0:r0 + rows], plain(arrays[c][r0:r0 + rows], site[k], mode))
+            ref.n2_copy(arrays, model, seed, out, rescale=mode, rows=rows)
+            for c in range(3):
+                for r0 in range(0, n, rows):
+                    np.testing.assert_array_equal(out[c][r0:r0 + rows],
+                                                  plain(completed[c][r0:r0 + rows], f[None, :], mode,
+                                                        arrays[c][r0:r0 + rows]))
+        self.assertEqual(ref.RESCALE_MODES, ("unit", "original", "rank"))
+
+    def test_spectrum_and_cross_correlation_of_a_complete_field(self):
+        # What the rank step costs, on complete fields of 40 sites and 4096 times with a pair
+        # correlation near 0.5. Measured (three fields each): shares of the power in five broad
+        # bands off by at most 0.005 (Gaussian) and 0.016 (Student own noise, kurtosis about 5);
+        # correlation of a pair of sites off by at most 0.005 and 0.024, on average 0.001 and
+        # 0.005 to 0.007 too low; correlation of a site with itself one step on off by at most
+        # 0.006 and 0.031. The tolerances are about twice the measured values. Without the rank
+        # step ("unit") the pair correlations are exact.
+        bands = [(1, 100), (100, 400), (400, 800), (800, 1200), (1200, 2000)]
+        n, n_t = 40, 4096
+        for df, tol_band, tol_pair, tol_mean in ((0, 0.01, 0.012, 0.003), (3.0, 0.03, 0.05, 0.015)):
+            arrays = heavy_field(68, n, n_t, df=df)
+            out = [np.empty_like(a) for a in arrays]
+            ref.surrogate_arrays(arrays, ref.draw_phases(n_t, [68, 2, 0, 7]), out, "rank", rows=16)
+            diffs = []
+            for c in range(3):
+                self.assert_same_values(out[c], arrays[c])
+                px = np.abs(np.fft.rfft(arrays[c].astype(np.float64), axis=1)) ** 2
+                py = np.abs(np.fft.rfft(out[c].astype(np.float64), axis=1)) ** 2
+                sx = np.array([px[:, a:b].mean(axis=1) for a, b in bands]).T
+                sy = np.array([py[:, a:b].mean(axis=1) for a, b in bands]).T
+                np.testing.assert_allclose(sy / sy.sum(axis=1, keepdims=True), sx / sx.sum(axis=1, keepdims=True),
+                                           atol=tol_band)
+                self.assertGreater(float((sx[:, 0] / sx[:, -1]).min()), 5.0)       # far from flat
+                for i in range(0, n, 3):
+                    self.assertAlmostEqual(correlation(out[c][i], out[c][i], 1),
+                                           correlation(arrays[c][i], arrays[c][i], 1), delta=tol_pair)
+                    for j in range(i + 1, n, 5):
+                        for offset in (0, 2):
+                            a = correlation(arrays[c][i], arrays[c][j], offset)
+                            b = correlation(out[c][i], out[c][j], offset)
+                            self.assertAlmostEqual(a, b, delta=tol_pair, msg=str((df, c, i, j, offset)))
+                            if offset == 0:
+                                diffs.append(b - a)
+                                self.assertGreater(a, 0.25)
+            self.assertLess(abs(float(np.mean(diffs))), tol_mean)
+            # between components of different sites too (the phases are common to the components)
+            mixed = [np.empty_like(a) for a in arrays]
+            ref.surrogate_arrays([arrays[0], -arrays[0], arrays[2]], ref.draw_phases(n_t, [68, 2, 0, 7]), mixed,
+                                 "rank")
+            self.assertAlmostEqual(correlation(mixed[0][0], mixed[1][1]), -correlation(arrays[0][0], arrays[0][1]),
+                                   delta=tol_pair)
+
+    def test_n1_copy(self):
+        n, n_t = 24, 1001
+        arrays = with_gaps(heavy_field(69, n, n_t), 70)
+        arrays[1] = 2.0 * arrays[0]                               # north = 2 x east: shows the shared phases
+        out = [np.empty_like(a) for a in arrays]
+        ref.site_phase_arrays(arrays, [5, 1, 0, 7], out, "rank")
+        for c in range(3):
+            self.assert_same_values(out[c], arrays[c])
+        np.testing.assert_array_equal(out[1], 2.0 * out[0])      # the same ranks in both components
+        # relations between sites are removed
+        rows = [0, 4, 5, 6, 7, 8, 9, 10]
+        self.assertGreater(mean_pair_correlation(arrays[2], rows, rows), 0.25)
+        self.assertLess(abs(mean_pair_correlation(out[2], rows, rows)), 0.05)
+        # seeded, and independent of the block size
+        again = [np.empty_like(a) for a in arrays]
+        ref.site_phase_arrays(arrays, [5, 1, 0, 7], again, "rank", rows=5)
+        for c in range(3):
+            np.testing.assert_array_equal(again[c], out[c])
+        ref.site_phase_arrays(arrays, [5, 1, 1, 7], again, "rank")
+        self.assertFalse(np.array_equal(again[2][0], out[2][0]))
+        for c in range(3):
+            self.assert_same_values(again[c], arrays[c])
+        # with `like`: the copy of a complete field with the gaps and the values of the field with gaps
+        full = heavy_field(69, n, n_t)
+        ref.site_phase_arrays(full, [5, 1, 0, 7], again, "rank", like=arrays)
+        for c in range(3):
+            self.assert_same_values(again[c], arrays[c])
+
+    def test_n2_copy_with_gaps(self):
+        # 15 sites cover the whole grid, 15 only the last fifth; every pair is correlated. The
+        # rank form keeps every value and, like the unit form, the correlation between the two
+        # groups (the gap completion is the same)
+        n, n_t = 30, 3000
+        arrays = heavy_field(71, n, n_t)
+        rng = np.random.default_rng(72)
+        for a in arrays:
+            a[15:, :2400] = np.nan
+            a[rng.random(a.shape) < 0.05] = np.nan
+        members = np.column_stack([np.arange(n)] + [(np.arange(n) + k) % n for k in range(1, n)])
+        model = ref.fit_gap_model(arrays, members)
+        long_rows, short_rows = range(0, 15), range(15, 30)
+        real = mean_pair_correlation(arrays[0], long_rows, short_rows)
+        self.assertGreater(real, 0.3)
+        got = {"unit": [], "rank": []}
+        copy = [np.empty_like(a) for a in arrays]
+        for mode in got:
+            for k in range(3):
+                ref.n2_copy(arrays, model, [71, 2, k, 7], copy, rescale=mode)
+                got[mode].append(mean_pair_correlation(copy[0], long_rows, short_rows))
+                if mode == "rank":
+                    for c in range(3):
+                        self.assert_same_values(copy[c], arrays[c])
+        self.assertAlmostEqual(float(np.mean(got["unit"])), real, delta=0.06)
+        self.assertAlmostEqual(float(np.mean(got["rank"])), real, delta=0.06)
+        # seeded: the same copy again, another copy with another seed, the same with other block sizes
+        again = [np.empty_like(a) for a in arrays]
+        ref.n2_copy(arrays, model, [71, 2, 2, 7], again, rescale="rank", rows=7, cols=100,
+                    scratch=np.empty_like(arrays[0]))
+        valid = np.isfinite(arrays[0])
+        self.assert_same_values(again[0], arrays[0])
+        self.assertGreater(float(np.mean(again[0][valid] == copy[0][valid])), 0.99)
+        ref.n2_copy(arrays, model, [71, 2, 2, 7], again, rescale="rank")
+        for c in range(3):
+            np.testing.assert_array_equal(again[c], copy[c])
+        ref.n2_copy(arrays, model, [71, 2, 3, 7], again, rescale="rank")
+        self.assertFalse(np.array_equal(again[0][0], copy[0][0]))
+        # no rounds: the plain surrogate of the zero-filled field, by rank
+        ref.n2_copy(arrays, None, [71, 2, 2, 7], again, rounds=0, rescale="rank")
+        np.testing.assert_array_equal(again[1], ref.fourier_surrogate(arrays[1], ref.draw_phases(n_t, [71, 2, 2, 7]),
+                                                                      "rank"))
+
+
 if __name__ == "__main__":
     unittest.main()

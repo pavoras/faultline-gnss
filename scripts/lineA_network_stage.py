@@ -52,7 +52,11 @@ i and (except for the whole-year shifts) the lag, so results do not depend
 on the number of processes: the seeds are [seed, 1, i, lag] for N1,
 [seed, 2, i, lag] for N2 (and [seed, 2, i, lag, r] for round r = 1, 2, ...
 of its gap completion) and [seed, 3, i] for the shifts. `--seed` must be
-below 2^32. The N2 level is to be used only with the correction measured by
+below 2^32. The form of the N1 and N2 copies is set with `--n1-rescale` and
+`--n2-rescale` (faultline.reference): every site at unit robust spread
+("unit", the default), at its own robust spread ("original"), or with
+exactly its own valid values, put back by rank ("rank"). The N2 level is to
+be used only with the correction measured by
 scripts/lineA_reference_check.py on the coverage of the run (see
 faultline.reference). An N2 copy needs, besides its three output
 arrays, one more array of sites x grid times (float32); arrays above 64 MB
@@ -341,7 +345,8 @@ def run_copy(ctx, lag, pas, kind, copy, real_valid, keep_tables=False):
             arrays = [open_memmap(p, mode="w+", dtype=np.float32, shape=shape) for p in tmp_paths]
         out = arrays[:3]
         if kind == "n1":
-            ref.site_phase_arrays(field.arrays, [s["seed"], ref.N1_KIND, copy, lag], out, s["n2_rescale"])
+            ref.site_phase_arrays(field.arrays, [s["seed"], ref.N1_KIND, copy, lag], out,
+                                  s.get("n1_rescale", s["n2_rescale"]))
         else:
             model = ctx.gap_model(lag, pas) if s["n2_rounds"] > 0 else None
             ref.n2_copy(field.arrays, model, [s["seed"], ref.N2_KIND, copy, lag], out, s["n2_rounds"],
@@ -406,12 +411,18 @@ def copy_statistics(counts):
 
 
 def reference_key(ctx, lag, pas, fields_info):
+    """The settings on which the stored reference of one lag and pass depends.
+    The form of the N1 copies is listed only where it differs from that of
+    the N2 copies, so that parts stored when both had one setting stay valid."""
     s = ctx.settings
-    return json.dumps({"version": STAGE_VERSION, "seed": s["seed"], "n1": s["n1"], "n2": s["n2"],
-                       "n1_shift": s["n1_shift"], "n2_rounds": s["n2_rounds"],
-                       "n2_rescale": s["n2_rescale"], "max_detections": s["max_detections"],
-                       "thresholds": {k: list(map(float, v)) for k, v in ctx.thresholds.items()},
-                       "fields": fields_info["key"]}, sort_keys=True, default=_json_default)
+    key = {"version": STAGE_VERSION, "seed": s["seed"], "n1": s["n1"], "n2": s["n2"],
+           "n1_shift": s["n1_shift"], "n2_rounds": s["n2_rounds"],
+           "n2_rescale": s["n2_rescale"], "max_detections": s["max_detections"],
+           "thresholds": {k: list(map(float, v)) for k, v in ctx.thresholds.items()},
+           "fields": fields_info["key"]}
+    if s.get("n1_rescale", s["n2_rescale"]) != s["n2_rescale"]:
+        key["n1_rescale"] = s["n1_rescale"]
+    return json.dumps(key, sort_keys=True, default=_json_default)
 
 
 def run_lag_pass(ctx, lag, pas, fields_info, pool, force=False, keep_tables=False):
@@ -551,8 +562,11 @@ def main(argv=None):
                     help="rounds of the gap completion of N2; 0 = zeros in the gaps")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--ring-config", default=None, help="JSON file with ring settings per lag and group")
-    ap.add_argument("--n2-rescale", default="unit", choices=["unit", "original"],
-                    help="robust spread of every site in the N1 and N2 copies")
+    ap.add_argument("--n2-rescale", default="unit", choices=list(ref.RESCALE_MODES),
+                    help="form of the N2 copies: every site at unit robust spread, at its original robust "
+                         "spread, or (rank) with exactly its own valid values, put back by rank")
+    ap.add_argument("--n1-rescale", default=None, choices=list(ref.RESCALE_MODES),
+                    help="the same for the N1 copies (default: as --n2-rescale)")
     ap.add_argument("--chunk", type=int, default=None, help="grid times per chunk")
     ap.add_argument("--max-detections", type=int, default=2_000_000,
                     help="per stream; above it the floor is raised to the next threshold")
@@ -587,6 +601,7 @@ def main(argv=None):
     ring_config = read_json(args.ring_config) if args.ring_config else None
     settings = {"seed": args.seed, "n1": args.n1, "n2": args.n2, "n1_shift": args.n1_shift,
                 "n2_rounds": args.n2_rounds, "n2_rescale": args.n2_rescale,
+                "n1_rescale": args.n1_rescale or args.n2_rescale,
                 "chunk": args.chunk, "max_detections": args.max_detections,
                 "thresholds": {k: [float(x) for x in v] for k, v in ns.DEFAULT_THRESHOLDS.items()}}
 
@@ -596,6 +611,7 @@ def main(argv=None):
         "stage_version": STAGE_VERSION, "run": run, "seed": args.seed,
         "n1_copies": args.n1, "n2_copies": args.n2, "n1_shift_copies": args.n1_shift,
         "n2_rounds": args.n2_rounds, "n2_rescale": args.n2_rescale,
+        "n1_rescale": settings["n1_rescale"],
         "passes": passes, "lags": {},
         "n_stations": int(len(sites.site_of_station)), "n_sites": sites.n_sites,
         "sites_with_several_stations": int((sites.n_stations > 1).sum()),
