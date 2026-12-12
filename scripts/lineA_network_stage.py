@@ -54,15 +54,34 @@ on the number of processes: the seeds are [seed, 1, i, lag] for N1,
 of its gap completion) and [seed, 3, i] for the shifts. `--seed` must be
 below 2^32. The form of the N1 and N2 copies is set with `--n1-rescale` and
 `--n2-rescale` (faultline.reference): every site at unit robust spread
-("unit", the default), at its own robust spread ("original"), or with
-exactly its own valid values, put back by rank ("rank"). The N2 level is to
-be used only with the correction measured by
+("unit", the default), at its own robust spread ("original"), with exactly
+its own valid values, put back by rank ("rank"; not to be used as a
+reference level, because real coherent events come back in such copies), or
+in one of the split forms. In "split" and "split_censor" every value beyond
++-3 is moved whole by a circular move within the site's valid times that is
+drawn for every site on its own from [seed, 7, 1 or 2 (N1 or N2), i, lag],
+and replaces the copy's value where it lands; the bulk goes through the
+phases as in "unit", with the value clipped to +-3 at the original time of a
+moved value ("split") or with that value missing and filled by the gap
+completion ("split_censor"). In "split_residual" what moves is the part of a
+value that the site's regional neighbours do not explain, where that part is
+beyond 3 of its robust standard deviations; it lands on top of what the
+neighbours of the copy explain there (faultline.reference). The last two
+forms need the neighbours and are for N2 only: with them the N1 copies are
+"split" unless said otherwise, and they are refused as `--n1-rescale`. The
+limit and the kind of move are recorded as `split_limit`, `split_move` and
+`n2_split_move`.
+The N2 level is to be used only with the correction measured by
 scripts/lineA_reference_check.py on the coverage of the run (see
 faultline.reference). An N2 copy needs, besides its three output
 arrays, one more array of sites x grid times (float32); arrays above 64 MB
 are temporary files under <out>/tmp.
 Finished parts are kept and reused unless the settings changed or `--force`
-is given.
+is given. One output directory holds one form of the N1 copies and one form
+of the N2 copies: a run is refused when a stored reference in the directory
+(any lag and pass) was made with another form; `--force` replaces the stored
+references of the lags and passes of the run, the others still have to
+agree.
 
 Example
   py scripts/lineA_network_stage.py --run D:\\Faultline\\tmp\\lineA_smoke\\d2 --n1 5 --n2 5
@@ -168,7 +187,24 @@ class Context:
     def gap_model(self, lag, pas):
         """Regression of every site on its regional neighbours, for the gaps of N2 (kept per lag and pass)."""
         if (lag, pas) not in self._gap_models:
-            self._gap_models = {(lag, pas): ref.fit_gap_model(self.field(lag, pas).arrays, self.members["regional"])}
+            bulk = ref.gap_model_settings(self.settings["n2_rescale"])     # the model of the bulk of a split form
+            arrays = self.field(lag, pas).arrays
+            scratch, path = None, None
+            if bulk.get("residual") and arrays[0].shape[0] * arrays[0].shape[1] * 4 > IN_MEMORY_BYTES:
+                tmp = os.path.join(self.out, "tmp")                         # work array of the residual form
+                os.makedirs(tmp, exist_ok=True)
+                path = os.path.join(tmp, "gap_model_%d.npy" % os.getpid())
+                scratch = open_memmap(path, mode="w+", dtype=np.float32, shape=arrays[0].shape)
+            try:
+                self._gap_models = {(lag, pas): ref.fit_gap_model(arrays, self.members["regional"], scratch=scratch,
+                                                                  **bulk)}
+            finally:
+                if path is not None:
+                    del scratch
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
         return self._gap_models[(lag, pas)]
 
     def stream_counts(self, tables, grid, lag):
@@ -346,11 +382,13 @@ def run_copy(ctx, lag, pas, kind, copy, real_valid, keep_tables=False):
         out = arrays[:3]
         if kind == "n1":
             ref.site_phase_arrays(field.arrays, [s["seed"], ref.N1_KIND, copy, lag], out,
-                                  s.get("n1_rescale", s["n2_rescale"]))
+                                  s.get("n1_rescale", s["n2_rescale"]),
+                                  move_seed=[s["seed"], ref.MOVE_KIND, ref.N1_KIND, copy, lag])
         else:
-            model = ctx.gap_model(lag, pas) if s["n2_rounds"] > 0 else None
+            model = ctx.gap_model(lag, pas) if s["n2_rounds"] > 0 or s["n2_rescale"] == "split_residual" else None
             ref.n2_copy(field.arrays, model, [s["seed"], ref.N2_KIND, copy, lag], out, s["n2_rounds"],
-                        s["n2_rescale"], scratch=arrays[3] if len(arrays) > 3 else None)
+                        s["n2_rescale"], scratch=arrays[3] if len(arrays) > 3 else None,
+                        move_seed=[s["seed"], ref.MOVE_KIND, ref.N2_KIND, copy, lag])
         copy_field = ns.ArrayField(*out)
         del arrays
     tables, valid = ns.detect_field(copy_field, ctx.neighbourhoods, ctx.thresholds,
@@ -413,7 +451,9 @@ def copy_statistics(counts):
 def reference_key(ctx, lag, pas, fields_info):
     """The settings on which the stored reference of one lag and pass depends.
     The form of the N1 copies is listed only where it differs from that of
-    the N2 copies, so that parts stored when both had one setting stay valid."""
+    the N2 copies, and the limit and the kind of move of the split forms
+    only where such a form is used, so that parts stored before these
+    settings existed stay valid."""
     s = ctx.settings
     key = {"version": STAGE_VERSION, "seed": s["seed"], "n1": s["n1"], "n2": s["n2"],
            "n1_shift": s["n1_shift"], "n2_rounds": s["n2_rounds"],
@@ -422,7 +462,52 @@ def reference_key(ctx, lag, pas, fields_info):
            "fields": fields_info["key"]}
     if s.get("n1_rescale", s["n2_rescale"]) != s["n2_rescale"]:
         key["n1_rescale"] = s["n1_rescale"]
+    if set(ref.SPLIT_FORMS) & {s["n2_rescale"], s.get("n1_rescale", s["n2_rescale"])}:
+        key["split_limit"] = ref.SPLIT_LIMIT
+        key["split_move"] = ref.SPLIT_MOVE
+    if ref.SPLIT_MOVES.get(s["n2_rescale"], ref.SPLIT_MOVE) != ref.SPLIT_MOVE:
+        key["n2_split_move"] = ref.SPLIT_MOVES[s["n2_rescale"]]
     return json.dumps(key, sort_keys=True, default=_json_default)
+
+
+def stored_forms(key):
+    """Forms of the copies behind a stored reference, from its key: kind of
+    copy ("n1", "n2") -> form, for the kinds of which it holds copies. A
+    split form stored without the present kind of move (`split_move`) is
+    given as e.g. "split (move: excess)", so that it never counts as the
+    present split form."""
+    k = json.loads(key)
+    n2_form = k.get("n2_rescale", "unit")
+    forms = {"n1": k.get("n1_rescale", n2_form), "n2": n2_form}
+    move = k.get("split_move", "excess")
+    forms = {kind: form if form not in ref.SPLIT_FORMS or move == ref.SPLIT_MOVE else "%s (move: %s)" % (form, move)
+             for kind, form in forms.items()}
+    return {kind: form for kind, form in forms.items() if k.get(kind, 0) > 0}
+
+
+def other_forms(out, settings, replaced=()):
+    """Stored references of the output directory whose copies have another
+    form than the settings ask for.
+
+    Every `lag<tau>/reference_<pass>.npz` under `out` is looked at, whatever
+    the lags and passes of the present run, except the (lag, pass) pairs in
+    `replaced`. A kind of copy is compared only where both the stored
+    reference and the settings have copies of it. Returns a list of
+    (file, kind, stored form, form of the settings).
+    """
+    want = {"n1": settings.get("n1_rescale", settings["n2_rescale"]), "n2": settings["n2_rescale"]}
+    found = []
+    names = sorted(os.listdir(out)) if os.path.isdir(out) else []
+    for lag in (int(name[3:]) for name in names if name.startswith("lag") and name[3:].isdigit()):
+        for pas in ("A", "B"):
+            path = os.path.join(out, "lag%d" % lag, "reference_%s.npz" % pas)
+            if (lag, pas) in replaced or not os.path.isfile(path):
+                continue
+            with np.load(path, allow_pickle=False) as f:
+                forms = stored_forms(str(f["key"]))
+            found += [(path, kind, form, want[kind]) for kind, form in sorted(forms.items())
+                      if settings[kind] > 0 and form != want[kind]]
+    return found
 
 
 def run_lag_pass(ctx, lag, pas, fields_info, pool, force=False, keep_tables=False):
@@ -564,9 +649,16 @@ def main(argv=None):
     ap.add_argument("--ring-config", default=None, help="JSON file with ring settings per lag and group")
     ap.add_argument("--n2-rescale", default="unit", choices=list(ref.RESCALE_MODES),
                     help="form of the N2 copies: every site at unit robust spread, at its original robust "
-                         "spread, or (rank) with exactly its own valid values, put back by rank")
-    ap.add_argument("--n1-rescale", default=None, choices=list(ref.RESCALE_MODES),
-                    help="the same for the N1 copies (default: as --n2-rescale)")
+                         "spread, (rank) with exactly its own valid values, put back by rank, or a split form: "
+                         "values beyond +-%g moved whole in time per site, the bulk through the phases, at their "
+                         "original times clipped (split) or filled by the gap completion (split_censor); or "
+                         "(split_residual) the part of a value not explained by the regional neighbours moved "
+                         "where it is beyond %g of its robust standard deviations"
+                         % (ref.SPLIT_LIMIT, ref.SPLIT_LIMIT))
+    ap.add_argument("--n1-rescale", default=None,
+                    choices=[m for m in ref.RESCALE_MODES if m not in ref.N2_ONLY_FORMS],
+                    help="the same for the N1 copies (default: as --n2-rescale; split for split_censor and "
+                         "split_residual)")
     ap.add_argument("--chunk", type=int, default=None, help="grid times per chunk")
     ap.add_argument("--max-detections", type=int, default=2_000_000,
                     help="per stream; above it the floor is raised to the next threshold")
@@ -601,9 +693,18 @@ def main(argv=None):
     ring_config = read_json(args.ring_config) if args.ring_config else None
     settings = {"seed": args.seed, "n1": args.n1, "n2": args.n2, "n1_shift": args.n1_shift,
                 "n2_rounds": args.n2_rounds, "n2_rescale": args.n2_rescale,
-                "n1_rescale": args.n1_rescale or args.n2_rescale,
+                "n1_rescale": args.n1_rescale or ("split" if args.n2_rescale in ref.N2_ONLY_FORMS
+                                                   else args.n2_rescale),
                 "chunk": args.chunk, "max_detections": args.max_detections,
                 "thresholds": {k: [float(x) for x in v] for k, v in ns.DEFAULT_THRESHOLDS.items()}}
+    split = bool(set(ref.SPLIT_FORMS) & {settings["n1_rescale"], settings["n2_rescale"]})
+    split_limit = ref.SPLIT_LIMIT if split else None
+    mixed = other_forms(out, settings, [(lag, pas) for lag in lags for pas in passes] if args.force else ())
+    if mixed:
+        ap.error("the output directory holds reference copies of another form (%s); use another --out, or "
+                 "--force to replace those of the lags and passes of this run"
+                 % "; ".join("%s: %s copies '%s', asked for '%s'" % (os.path.relpath(p, out), kind, form, want)
+                             for p, kind, form, want in mixed[:4]))
 
     sites = build_geometry(run, out)
     ctx = Context(run, out, settings)
@@ -611,7 +712,9 @@ def main(argv=None):
         "stage_version": STAGE_VERSION, "run": run, "seed": args.seed,
         "n1_copies": args.n1, "n2_copies": args.n2, "n1_shift_copies": args.n1_shift,
         "n2_rounds": args.n2_rounds, "n2_rescale": args.n2_rescale,
-        "n1_rescale": settings["n1_rescale"],
+        "n1_rescale": settings["n1_rescale"], "split_limit": split_limit,
+        "split_move": ref.SPLIT_MOVE if split else None,
+        "n2_split_move": ref.SPLIT_MOVES.get(args.n2_rescale),
         "passes": passes, "lags": {},
         "n_stations": int(len(sites.site_of_station)), "n_sites": sites.n_sites,
         "sites_with_several_stations": int((sites.n_stations > 1).sum()),

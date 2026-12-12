@@ -230,14 +230,19 @@ two consequences of opposite sign.
   extremes than the data: the safe side, a loss of sensitivity.
 * The values of a site are fixed, so a coherent excursion of a copy cannot
   be higher than the sites' largest values, and it reaches them only where
-  they fall on the same time. The highest network values of a record
-  therefore vary less from copy to copy than from one field to another (the
-  largest mean over 60 Gaussian sites in 304 times: standard deviation 0.22
-  over copies, 0.28 over fields and over unit-spread copies), and a threshold
-  that only an exceptional record exceeds is exceeded less often in the
-  copies: the unsafe side. It shows at long lags, where the grid has few
-  independent times (table: Gaussian noise, lag 120, 99.9th percentile), and
-  fades with the length of the record.
+  they fall on the same time. The highest network values of a record are
+  therefore lower in the copies than in the fields, and they vary less from
+  copy to copy than from one field to another (the largest mean over 60
+  Gaussian sites in 304 times: standard deviation 0.22 over copies, 0.28
+  over fields and over unit-spread copies; in an independent check the mean
+  of the record maximum of a network statistic was 114.7 in the fields,
+  113.7 in unit copies and 92.3 in rank copies). A threshold that only an
+  exceptional record exceeds is then exceeded less often in the copies: the
+  unsafe side. It shows at long lags, where the grid has few independent
+  times (table: Gaussian noise, lag 120, 99.9th percentile), needs a part
+  shared between sites, and fades with the length of the record. This cap is
+  an explanation consistent with these measurements, not a demonstrated
+  cause.
 The time shape of the lobes of an offset is not kept either.
 
 Ties. z is clipped, so at long lags many values of a site are equal. Equal
@@ -289,9 +294,209 @@ same picture (0.61 to 0.65 there), so these differences belong to the rank
 step and not to the gaps. In short: "rank" removes the lack of events under
 heavy-tailed noise and overshoots there by a factor of 1.4 to 2.9, and it
 is too low, below the limit of 0.7, for Gaussian noise at the long lag and
-the high percentile, where "unit" is not. Neither form is right for both
-kinds of noise; which one a run uses has to be decided by the reference
-check on the coverage of the run, for all noise models.
+the high percentile, where "unit" is not.
+
+The rank form is not used as a reference level (log/DECISIONS.md, D014): it
+keeps the large values that a real coherent event puts into the sites, and
+by the first mechanism above it puts the largest values of neighbouring
+sites on the same times again, so a real event comes back in the copies as
+coherent extremes and raises the reference by much of its own count (in a
+small test with coherent events in complete Gaussian fields the copies
+gained 248 % of the events' own exceedances at the 99th percentile and
+110 % at the 99.9th; first form 67 % and 12 %). The split forms below keep
+the large values without that.
+
+Copies that move the large values whole ("split", "split_censor")
+-----------------------------------------------------------------
+rescale="split" and rescale="split_censor" (D015). Every value of a site and
+component beyond +-SPLIT_LIMIT (3) is moved whole: the valid times of the
+series, in their order, form a ring, and the value moves around it by a
+number of steps drawn for every site on its own, uniform over 1 .. n - 1
+for n valid times (`draw_moves`, `move_steps`, `moved_large`); the three
+components of a site move by the same number of steps, each on the ring of
+its own valid times, so their large values stay together only where the
+three components are valid at the same times. In the copy the moved value
+replaces whatever is at the time it lands on. The rest of the field, the
+bulk, goes through the path of the first form: N2 completes the gaps of the
+bulk (with a gap model fitted on the bulk), transforms it with common phases
+and scales every site to unit robust spread; N1 uses phases per site and no
+completion. The copy is finally clipped at +-COPY_CLIP, where z is clipped.
+
+The two forms differ in the bulk at the original times of the moved values:
+* "split": the value clipped to +-SPLIT_LIMIT stays there. A real event
+  therefore leaves a coherent plateau of height 3 at its sites, which goes
+  through the common phases with the rest of the bulk.
+* "split_censor": the value is treated as missing. The gap model is fitted
+  with these values missing (`fit_gap_model(..., censor=True)`; the
+  regression coefficients and the root mean square of every site come from
+  the remaining values) and the gap completion fills them like gaps, so no
+  part of a large value stays at its time and the completion never sees one.
+  N1 has no completion and uses "split" (refused here).
+
+Kept exactly: for every site and component the values of the field beyond
+the limit, each one once, their order in time around the ring of valid times
+(runs stay runs, apart from the end of the ring and the gaps between them),
+and the pattern of missing values. The number of values beyond the limit in
+the copy is not exactly that of the field: the copy of the bulk has values
+beyond 3 of its own (it has unit robust spread and is close to Gaussian,
+about 0.3 % of its values), which stay unless a moved value lands on them.
+Not kept: the times of the large values relative to other sites, by design;
+their relation to the bulk of their own site. Under Gaussian noise, which has
+few values beyond 3, next to nothing changes against the first form apart from the about 0.3 % of values
+beyond the limit, which now land at times unrelated to the other sites (pair
+correlations about 0.01 to 0.03 lower, `tests/test_reference.py`).
+
+Copies that move what the neighbours do not explain ("split_residual")
+----------------------------------------------------------------------
+Why the forms above are too low in the far tail. Measured on the synthetic
+network of the table above (Student own noise, lag 120, 40 fields): of the
+67,278 values beyond 3, 9,874 pairs fall on the same grid time at two
+neighbouring sites, 9,366 of them with the same sign; in the "split_censor"
+copies of the same fields 2,458 pairs, 1,340 with the same sign, which is
+what independent placement gives. A value of a site is the sum of a part
+shared with its neighbours and the site's own part, and it passes the limit
+most easily when the shared part is large, which happens at the same time,
+with the same sign, at the neighbours. Moving whole values per site removes
+these coincidences although they belong to the correlated bulk and not to
+anything a single site did, and the copies lose the largest network values:
+linked events 1.06, 0.82, 0.61 of the field's at the 99.9th, 99.99th and
+99.999th percentile, detections 0.57, 0.47, 0.38.
+
+rescale="split_residual" (N2 only) therefore splits each value, not the
+set of values:
+1. Which values move. With the values beyond +-3 missing, every site is
+   regressed on the mean of its valid regional neighbours (the gap model of
+   "split_censor"), and for every valid value the residual e0 = z - beta0 x
+   mean of the neighbours is formed. A value is moved where |e0| is beyond
+   SPLIT_LIMIT (3) robust standard deviations of e0 over the series: the
+   test is on the part that the neighbours do not explain, in its own
+   units. A large value that the neighbours explain stays in the bulk.
+2. The bulk is the field with the moved values missing. The gap model is
+   fitted on it again, the residual e = z - beta x mean of the neighbours
+   (moved values of neighbours never enter a mean) is kept for every moved
+   value, and the bulk goes through the path of the first form: completion
+   of the gaps, the moved values among them, common phases, unit robust
+   spread.
+3. Every moved residual goes around the ring of its series' valid times as
+   in the forms above (a move per site, the three components by the same
+   number of steps) and lands as
+       beta x (mean over the valid neighbours of the copy of the bulk) + e,
+   that is, the site's own part is put on top of what the neighbours
+   explain at the new time in the copy. A value at the clip limit of z
+   (|z| >= 8), whose true size is not known, lands whole; without this rule
+   the offsets of the noise model below lost size and the streams of the
+   incoherent statistics fell to 0.6 of the field. The copy is clipped at
+   +-COPY_CLIP.
+
+The null this form assumes is the one of the forms above, stated for the
+right quantity: the bulk is correlated as measured, and what lies beyond the
+bulk is independent from site to site. "Beyond the bulk" is the site's own
+part, the residual, not the whole value. A coherent event still does not
+come back coherent: where all neighbours carry it, no neighbour within the
+limit is left to explain it, the residual is the event itself, and every
+site moves it on its own (`tests/test_reference.py`); where it is small
+enough to stay in the bulk it is treated as the first form treats it.
+
+Kept exactly: the pattern of missing values; per site and component the
+number of moved values and their order around the ring. Not kept: the
+values themselves (a moved value is rebuilt from its residual and the copy's
+neighbours); the number of values beyond 3.
+
+Verified range of the level (same network and noise as the table above;
+2 copies per field, 10 fields at lag 7, 200 at lag 120; copies relative to
+field for the four statistics pooled, at the 99.9th, 99.99th and 99.999th
+percentile; standard errors in brackets for the last percentile;
+first = "unit", V2 = "split_censor", fourth = "split_residual"):
+
+    linked events
+    own noise             lag  form     local                     regional
+    Gaussian                7  first    1.13  1.03  1.08 (0.19)    1.13  0.96  0.96 (0.18)
+    Gaussian                7  V2       1.15  1.03  1.00 (0.17)    1.14  0.96  0.92 (0.17)
+    Gaussian                7  fourth   1.18  1.09  1.02 (0.18)    1.17  0.98  0.98 (0.19)
+    Student, 3 d.f.         7  first    0.65  0.52  0.45 (0.07)    0.63  0.47  0.51 (0.07)
+    Student, 3 d.f.         7  V2       0.99  0.88  0.92 (0.11)    0.94  0.81  0.83 (0.09)
+    Student, 3 d.f.         7  fourth   1.28  1.34  1.45 (0.15)    1.25  1.25  1.40 (0.16)
+    Student and offsets     7  first    0.52  0.36  0.21 (0.02)    0.49  0.32  0.28 (0.04)
+    Student and offsets     7  V2       0.98  0.90  0.86 (0.09)    0.93  0.81  0.80 (0.06)
+    Student and offsets     7  fourth   1.25  1.27  1.26 (0.10)    1.22  1.19  1.30 (0.11)
+    Gaussian              120  first    1.22  1.22  1.31 (0.14)    1.19  1.13  1.10 (0.10)
+    Gaussian              120  V2       1.24  1.22  1.28 (0.14)    1.20  1.13  1.09 (0.10)
+    Gaussian              120  fourth   1.30  1.31  1.42 (0.15)    1.26  1.21  1.21 (0.11)
+    Student, 3 d.f.       120  first    0.69  0.43  0.31 (0.03)    0.64  0.42  0.34 (0.03)
+    Student, 3 d.f.       120  V2       1.10  0.83  0.69 (0.06)    1.04  0.83  0.73 (0.06)
+    Student, 3 d.f.       120  fourth   1.48  1.31  1.23 (0.10)    1.44  1.28  1.25 (0.09)
+    Student and offsets   120  first    0.05  0.02  0.00 (0.00)    0.03  0.01  0.01 (0.01)
+    Student and offsets   120  V2       0.95  0.75  1.13 (0.11)    0.94  0.78  0.80 (0.11)
+    Student and offsets   120  fourth   1.20  1.10  1.43 (0.13)    1.15  1.14  1.17 (0.14)
+
+    single detections
+    own noise             lag  form     local                     regional
+    Gaussian                7  first    0.83  0.79  0.90 (0.41)    0.74  0.69  0.73 (0.38)
+    Gaussian                7  V2       0.82  0.78  0.87 (0.40)    0.73  0.68  0.71 (0.38)
+    Gaussian                7  fourth   0.85  0.81  0.87 (0.40)    0.75  0.70  0.73 (0.38)
+    Student, 3 d.f.         7  first    0.44  0.45  0.44 (0.10)    0.38  0.38  0.43 (0.09)
+    Student, 3 d.f.         7  V2       0.69  0.78  0.86 (0.19)    0.60  0.67  0.75 (0.16)
+    Student, 3 d.f.         7  fourth   1.03  1.27  1.53 (0.29)    0.92  1.12  1.42 (0.28)
+    Student and offsets     7  first    0.34  0.30  0.22 (0.05)    0.29  0.27  0.28 (0.07)
+    Student and offsets     7  V2       0.70  0.80  0.86 (0.13)    0.61  0.68  0.75 (0.15)
+    Student and offsets     7  fourth   1.02  1.24  1.34 (0.17)    0.92  1.09  1.34 (0.25)
+    Gaussian              120  first    0.94  0.97  1.01 (0.25)    0.81  0.82  0.89 (0.19)
+    Gaussian              120  V2       0.93  0.95  0.95 (0.23)    0.80  0.80  0.86 (0.18)
+    Gaussian              120  fourth   0.99  1.03  1.05 (0.26)    0.85  0.88  0.94 (0.19)
+    Student, 3 d.f.       120  first    0.36  0.25  0.20 (0.04)    0.29  0.21  0.18 (0.04)
+    Student, 3 d.f.       120  V2       0.62  0.52  0.43 (0.07)    0.52  0.43  0.39 (0.07)
+    Student, 3 d.f.       120  fourth   0.95  0.88  0.80 (0.13)    0.83  0.75  0.70 (0.12)
+    Student and offsets   120  first    0.03  0.01  0.00 (0.00)    0.02  0.01  0.01 (0.01)
+    Student and offsets   120  V2       0.75  0.59  1.00 (0.14)    0.72  0.54  0.58 (0.12)
+    Student and offsets   120  fourth   0.99  0.90  1.22 (0.17)    0.93  0.84  0.88 (0.17)
+
+Reading. Under Gaussian noise the three forms agree; the detections of 0.7 to
+0.9 at lag 7 and in the regional neighbourhood are those of the first form and
+are not changed by any split. Under Student noise the fourth form gives 0.70
+to 0.95 of the field's detections at lag 120 (V2 0.39 to 0.62) and 0.92 to
+1.53 at lag 7 (V2 0.60 to 0.86); with offsets 0.84 to 1.22 and 0.92 to 1.34.
+Linked events lie between 0.98 and 1.48 in every row. The fourth form is thus
+not exact: at lag 120 its detections are still up to 0.3 short in the far tail
+of the regional neighbourhood, and at lag 7 its copies have more extremes than
+the field beyond the 99.99th percentile (1.5 +- 0.3 at the 99.999th), which
+makes the reference too strict there, not too lax. Over the five statistics,
+two neighbourhoods and three percentiles (30 rows per lag, least favourable of
+the three noise models, the less favourable of events and detections), rows
+below 0.7 (no reference): first form 28 at lag 7 and 16 at lag 120 (14 more
+not determined, the copies having no events), V2 17 and 25, fourth form 8 and
+5 (2 and 4 not determined). The levels are verified on this synthetic network
+only, for these noise models, up to the 99.999th percentile of the field's own
+statistics; beyond that, and for the full network, nothing is verified.
+
+Events in the data: gain and recall. The gain of the copies from injected
+events (scripts/lineA_reference_check.py) counts linked events and does not
+say whether an event is still found; it compares forms and is not a criterion
+(D017). The criterion is the recall of injected events at the level at which
+the copies give the field's false-alarm count, taken from copies of the field
+without and with the events: the drop between the two must be at most 0.02 or
+two standard errors. Measured for the three forms, both lags, both heights and
+the three noise models at the 99.9th, 99.99th and 99.999th percentile: the
+criterion is met in every determined row of the pooled statistics (largest
+drop 0.013 +- 0.005, fourth form, Student noise, lag 120, height 5, 99.999th
+percentile; recall there 0.90 without and 0.89 with the events), and in all
+rows of the single statistics but two of 72 at lag 120 and height 5, for V2
+and the fourth form alike (largest drop 0.047 +- 0.012, vertical two-sided
+statistic, Student noise, local, 99.999th percentile). Recall itself depends
+on the noise far more than on the form: at height 5 it is 0.88 to 0.98 at lag
+7 and 0.61 to 0.98 at lag 120, at height 3 it falls to 0.43 and 0.12 under
+Student noise with offsets at the 99.999th percentile.
+
+Limit: heavy tails shared by a region. If the large values of neighbouring
+sites come at the same times because the noise itself has coherent heavy tails
+(one scale factor per region and time, `--regional-tail-df` of the check), no
+form of copy has a level: the copies of every form, and the copies made from
+the noise without its missing values, have 0.02 to 0.05 of the field's linked
+events at the 99th percentile and none at the 99.9th percentile and beyond, at
+both lags. The common phases make the shared part Gaussian, and every split
+form places what is beyond the bulk independently per site. This is outside
+the null by construction and is stated as a limit of the reference; such noise
+in the data would show as an excess over N2 that only the attribution of
+single events can tell from signal.
 """
 import numpy as np
 from scipy import fft as _fft
@@ -299,8 +504,23 @@ from scipy import sparse
 
 DAYS_PER_YEAR = 365.25
 N1_KIND, N2_KIND, N1_SHIFT_KIND = 1, 2, 3   # second element of the seed sequences
+MOVE_KIND = 7                    # the same for the moves of the split forms: [seed, 7, kind of copy, copy, lag]
 COMPLETION_ROUNDS = 4            # rounds of `complete_arrays` in an N2 copy
-RESCALE_MODES = ("unit", "original", "rank")   # forms of a copy (`fourier_surrogate`); None = left as transformed
+RESCALE_MODES = ("unit", "original", "rank", "split", "split_censor", "split_residual")   # forms of a copy;
+                                 # None = left as transformed
+SPLIT_FORMS = ("split", "split_censor", "split_residual")   # the split forms
+WHOLE_FORMS = ("split", "split_censor")   # the split forms that move whole values (made by fourier_surrogate)
+N2_ONLY_FORMS = ("split_censor", "split_residual")   # split forms that need the neighbours of N2 (N1 uses "split")
+SPLIT_LIMIT = 3.0                # split forms: what lies beyond the limit is moved, the rest is the bulk. "split" and
+                                 # "split_censor": values beyond +-SPLIT_LIMIT; "split_residual": values whose part
+                                 # not explained by the neighbours is beyond SPLIT_LIMIT robust standard deviations
+                                 # of that part
+SPLIT_MOVE = "whole"             # recorded with "split" and "split_censor": a value beyond the limit moves whole
+                                 # and replaces the copy's value where it lands
+SPLIT_MOVES = {"split": SPLIT_MOVE, "split_censor": SPLIT_MOVE, "split_residual": "residual"}   # "residual": the
+                                 # part of the value not explained by the neighbours moves and is added to what
+                                 # the neighbours explain at the time it lands on (values at the clip limit whole)
+COPY_CLIP = 8.0                  # clip limit of z in the station stage; the split forms clip their copies there
 
 
 # ---------------------------------------------------------------------------
@@ -530,7 +750,7 @@ def draw_phases(n_times, seed):
     return factors
 
 
-def fourier_surrogate(z, factors, rescale="unit", like=None):
+def fourier_surrogate(z, factors, rescale="unit", like=None, moves=None):
     """Surrogate of a block of series with the given phase factors.
 
     z : float (n_rows, n_times); NaN (missing) values are set to zero before
@@ -543,15 +763,35 @@ def fourier_surrogate(z, factors, rescale="unit", like=None):
         in the design), "original" (each row brought to the robust standard
         deviation of the reference row), "rank" (the valid values of each
         row are replaced, by rank, with the valid values of the reference
-        row: `values_by_rank`) or None. Rows whose robust standard deviation
-        is zero or undefined are not rescaled by "unit" and "original".
+        row: `values_by_rank`), "split" and "split_censor" (the surrogate
+        of z clipped to +-SPLIT_LIMIT, at unit robust spread; at the times
+        on which a value of the reference rows beyond that limit lands after
+        its move, `moved_large`, the copy is that value; clipped at
+        +-COPY_CLIP) or None. Rows whose robust standard deviation is zero
+        or undefined are not rescaled by "unit", "original" and the split
+        forms. The two split forms differ only in the z they are given
+        (`n2_copy`): for "split_censor" z is the bulk in which the values
+        beyond the limit were missing (completed, or NaN = zero), and `like`
+        is required.
     like : float (n_rows, n_times) or None. The reference rows: their pattern
         of missing values is given to the result, their robust standard
-        deviation is the target of "original" and their valid values are the
-        values of "rank"; None = z itself. Used when z is a completed field
-        (`complete_arrays`) and `like` the field with its gaps.
+        deviation is the target of "original", their valid values are the
+        values of "rank" and their values beyond the limit are the moved
+        values of the split forms; None = z itself. Used when z is a
+        completed field (`complete_arrays`) and `like` the field with its
+        gaps.
+    moves : float (n_rows,) in [0, 1), one number per row (`draw_moves`);
+        needed for the split forms only.
     Returns float32 (n_rows, n_times) with the NaN pattern of `like`.
     """
+    if rescale == "split_residual":
+        raise ValueError("the form 'split_residual' needs the neighbours of every site: it is made by n2_copy only")
+    if rescale in SPLIT_FORMS:
+        if moves is None:
+            raise ValueError("the split forms need one move per row (draw_moves)")
+        if rescale == "split_censor" and like is None:
+            raise ValueError("the form 'split_censor' needs `like`: z is its bulk, like the field")
+        return _split_surrogate(z, factors, like, moves)
     z = np.asarray(z, dtype=np.float64)
     n_times = z.shape[1]
     factors = np.asarray(factors)
@@ -572,7 +812,8 @@ def fourier_surrogate(z, factors, rescale="unit", like=None):
         elif rescale == "original":
             target = robust_sd_rows(reference)
         else:
-            raise ValueError("rescale must be 'unit', 'original', 'rank' or None")
+            raise ValueError("rescale must be 'unit', 'original', 'rank', 'split', 'split_censor', "
+                             "'split_residual' (n2_copy only) or None")
         ok = np.isfinite(sd) & (sd > 0) & np.isfinite(target)
         y[ok] *= (target[ok] / sd[ok])[:, None]
     return y.astype(np.float32)
@@ -596,6 +837,8 @@ def values_by_rank(y, reference):
     float32, the type of the z fields, so for float32 fields nothing is
     rounded.
     """
+    if (np.isnan(y).sum(axis=1) != np.isnan(reference).sum(axis=1)).any():
+        raise ValueError("y and reference must have the same number of valid values in every row")
     order = np.argsort(y, axis=1, kind="stable")                    # NaN last, ties in time order
     values = np.sort(np.asarray(reference, dtype=np.float32), axis=1)   # NaN last
     out = np.empty(order.shape, dtype=np.float32)
@@ -603,21 +846,131 @@ def values_by_rank(y, reference):
     return out
 
 
-def surrogate_arrays(arrays, factors, out, rescale="unit", rows=512, like=None):
+# ---------------------------------------------------------------------------
+# the split forms: bulk through the phases, values beyond the limit moved whole per site
+# ---------------------------------------------------------------------------
+
+class BulkArray:
+    """An array (sites x times) read as the bulk of the split forms. Only what
+    the functions of this module use is provided: `shape` and reading by
+    index. NaN stays NaN.
+
+    censor=False (form "split"): values are clipped to +-limit.
+    censor=True (form "split_censor"): values beyond +-limit read as NaN
+    (missing), so that nothing of them reaches the gap model or the gap
+    completion."""
+
+    def __init__(self, array, limit=SPLIT_LIMIT, censor=False):
+        self.array, self.limit, self.censor, self.shape = array, float(limit), bool(censor), array.shape
+
+    def __getitem__(self, key):
+        a = np.asarray(self.array[key], dtype=np.float32)
+        if self.censor:
+            return np.where(np.abs(a) > self.limit, np.float32(np.nan), a)
+        return np.clip(a, -self.limit, self.limit)
+
+
+def bulk_arrays(arrays, limit=SPLIT_LIMIT, censor=False):
+    """The three component arrays as `BulkArray`."""
+    return [BulkArray(a, limit, censor) for a in arrays]
+
+
+def draw_moves(n_sites, seed):
+    """One number per site, uniform in [0, 1): the move of the site's values
+    beyond the limit in the split forms (`moved_large`). The number of a site
+    depends only on the seed and the site's index."""
+    return np.random.default_rng(seed).random(int(n_sites))
+
+
+def move_steps(moves, count):
+    """Steps of the circular move for series with `count` valid values:
+    1 + floor(move x (count - 1)), i.e. uniform over 1 .. count - 1, the
+    moves that are not the identity; 0 where count is below 2."""
+    count = np.asarray(count, dtype=np.int64)
+    steps = 1 + np.floor(np.asarray(moves, dtype=np.float64) * (count - 1)).astype(np.int64)
+    return np.where(count >= 2, np.minimum(steps, count - 1), 0)
+
+
+def moved_large(z, moves, limit=SPLIT_LIMIT):
+    """The values of every row beyond +-limit, moved whole and circularly
+    within the row's valid times.
+
+    z : float (n_rows, n_times), NaN where missing
+    moves : float (n_rows,) in [0, 1) (`draw_moves`)
+    Returns float32 (n_rows, n_times): at the times a value lands on, that
+    value (unchanged, as float32); NaN everywhere else (missing times and
+    valid times on which no value lands).
+
+    A value is beyond the limit when |z| > limit. The valid times of a row,
+    in the order of time, form a ring of n positions. With
+    s = `move_steps(move, n)` the value at position j of the ring goes to
+    position (j + s) mod n; a value within the limit does not move (the
+    split forms use only the values that land). The move is a rotation of
+    the ring, so no two values land on the same time, and:
+    * every value lands on a valid time: the row keeps exactly its values
+      beyond the limit (their number and each value);
+    * the order in time is kept around the ring, and values at adjacent
+      valid times stay at adjacent valid times; in days the distance
+      between two values changes where a gap of the row lies between them
+      before or after the move, and a run of values that crosses the end of
+      the ring continues at its start.
+    Rows with the same pattern of missing values and the same `moves` entry
+    are moved alike; this is how the three components of a site move
+    together. Where the components of a site differ in their missing values,
+    each keeps its own values exactly and the times they land on differ by
+    the difference of the patterns.
+    """
+    z = np.asarray(z, dtype=np.float32)
+    n_rows, n_times = z.shape
+    valid = ~np.isnan(z)
+    out = np.full((n_rows, n_times), np.nan, dtype=np.float32)
+    rows, cols = np.nonzero(valid & (np.abs(z) > float(limit)))
+    if len(rows) == 0:
+        return out
+    cum = np.cumsum(valid, axis=1, dtype=np.int64)            # position on the ring + 1, at valid times
+    count = cum[:, -1]
+    steps = move_steps(moves, count)
+    position = (cum[rows, cols] - 1 + steps[rows]) % count[rows]
+    # the time of ring position k in row i is the first index at which cum reaches k + 1; found
+    # for all rows at once in the flattened array, to which i x (n_times + 1) is added per row
+    base = np.arange(n_rows, dtype=np.int64) * (n_times + 1)
+    flat = np.searchsorted((cum + base[:, None]).ravel(), position + 1 + base[rows], side="left")
+    out[rows, flat - rows * n_times] = z[rows, cols]
+    return out
+
+
+def _split_surrogate(z, factors, like, moves):
+    """A copy in a split form: the surrogate of the rows clipped to
+    +-SPLIT_LIMIT (NaN set to zero before the transform, as in the other
+    forms), each row at unit robust spread, with the NaN of `like`; at the
+    times on which a value of `like` beyond the limit lands
+    (`moved_large`) the copy is that value; clipped at +-COPY_CLIP."""
+    z = np.asarray(z, dtype=np.float32)
+    y = fourier_surrogate(np.clip(z, -SPLIT_LIMIT, SPLIT_LIMIT), factors, "unit", like)
+    landed = moved_large(z if like is None else like, moves)
+    put = ~np.isnan(landed)
+    y[put] = landed[put]
+    return np.clip(y, -COPY_CLIP, COPY_CLIP, out=y)
+
+
+def surrogate_arrays(arrays, factors, out, rescale="unit", rows=512, like=None, moves=None):
     """Write the surrogate of three component arrays into `out`, block by block.
 
     arrays, out : sequences of three arrays (n_sites, n_times); `out` may be
     memory maps and may be `arrays` itself. The same phase factors are used
     for every site and component. like : three arrays as in `fourier_surrogate`.
+    moves : float (n_sites,) from `draw_moves`, for the split forms only; the
+    three components of a site use the same entry.
     """
     n_sites = arrays[0].shape[0]
     for c in range(3):
         for r0 in range(0, n_sites, rows):
             out[c][r0:r0 + rows] = fourier_surrogate(arrays[c][r0:r0 + rows], factors, rescale,
-                                                     None if like is None else like[c][r0:r0 + rows])
+                                                     None if like is None else like[c][r0:r0 + rows],
+                                                     None if moves is None else moves[r0:r0 + rows])
 
 
-def site_phase_arrays(arrays, seed, out, rescale="unit", rows=512, like=None):
+def site_phase_arrays(arrays, seed, out, rescale="unit", rows=512, like=None, move_seed=None):
     """N1 copy: every site gets its own random phases (one draw per site,
     used for its three components); written into `out` block by block.
 
@@ -626,10 +979,18 @@ def site_phase_arrays(arrays, seed, out, rescale="unit", rows=512, like=None):
     the site's index, not on `rows`. like : three arrays as in
     `fourier_surrogate`, or None (the copy of a field with its true values in
     the gaps, used by the reference check on synthetic fields).
+    move_seed : seed of the moves of the values beyond the limit
+    (`draw_moves`), needed for rescale="split" and not used otherwise.
+    N1 has no gap completion, so "split_censor" (which differs from "split"
+    only in what the completion sees) is refused.
     """
+    if rescale in N2_ONLY_FORMS:
+        raise ValueError("N1 copies use the split form 'split' only; '%s' needs the neighbours and the gap "
+                         "completion of N2" % rescale)
     rng = np.random.default_rng(seed)
     n_sites, n_times = arrays[0].shape
     n_freq = n_times // 2 + 1
+    moves = _split_moves(rescale, n_sites, move_seed)
     for r0 in range(0, n_sites, rows):
         r1 = min(r0 + rows, n_sites)
         factors = np.exp(2j * np.pi * rng.random((r1 - r0, n_freq)))
@@ -638,7 +999,17 @@ def site_phase_arrays(arrays, seed, out, rescale="unit", rows=512, like=None):
             factors[:, -1] = 1.0
         for c in range(3):
             out[c][r0:r1] = fourier_surrogate(arrays[c][r0:r1], factors, rescale,
-                                              None if like is None else like[c][r0:r1])
+                                              None if like is None else like[c][r0:r1],
+                                              None if moves is None else moves[r0:r1])
+
+
+def _split_moves(rescale, n_sites, move_seed):
+    """The moves of a copy in a split form; None for the other forms."""
+    if rescale not in SPLIT_FORMS:
+        return None
+    if move_seed is None:
+        raise ValueError("the split forms need a seed for the moves of the values beyond the limit (move_seed)")
+    return draw_moves(n_sites, move_seed)
 
 
 # ---------------------------------------------------------------------------
@@ -663,23 +1034,54 @@ class GapModel:
     matrix, and per component and site the regression coefficient on the mean
     of the valid neighbours and the root mean square of the valid values."""
 
-    def __init__(self, matrix, beta, rms):
+    def __init__(self, matrix, beta, rms, limit=None, censor=False, residual=None):
         self.matrix = matrix
         self.beta = np.asarray(beta, dtype=np.float32)
         self.rms = np.asarray(rms, dtype=np.float64)
+        self.limit = None if limit is None else float(limit)   # the bulk of a split form was fitted ...
+        self.censor = bool(censor)                             # ... clipped to +-limit, or with the values
+                                                               # beyond it missing (censor=True)
+        self.residual = residual                               # `ResidualSplit` of the form "split_residual"
 
 
-def fit_gap_model(arrays, members, cols=512, min_values=30):
+def fit_gap_model(arrays, members, cols=512, min_values=30, limit=None, censor=False, residual=False,
+                  rows=512, scratch=None):
     """Regression of every site on the mean of its valid neighbours.
 
     arrays : three arrays (n_sites, n_times), NaN where missing
     members : int (n_sites, K) neighbourhood member lists (-1 = empty)
+    limit : None, or SPLIT_LIMIT for the model of the bulk, which an N2 copy
+        in a split form needs: the values are clipped to +-limit before the
+        fit (form "split"), or, with censor=True (form "split_censor"), the
+        values beyond +-limit are treated as missing, so that they enter
+        neither the regression nor the root mean square
+    residual : True (with limit and censor=True) for the form
+        "split_residual": the values that the form moves are found
+        (`ResidualSplit`, kept in the model as `residual`) and the model is
+        fitted with these values missing. scratch : float32 array
+        (n_sites, n_times) to work in for this, or None (allocated);
+        rows : sites per block of that step.
     For site i and one component, with m_i(t) the mean over the neighbours
     that are valid at t: beta_i = sum x_i m_i / sum m_i^2 over the times at
     which the site and at least one neighbour are valid; 0 if there are fewer
     than `min_values` such times. Only measured values enter.
     """
     matrix = neighbour_matrix(members)
+    if censor and limit is None:
+        raise ValueError("censor=True needs the limit beyond which values are treated as missing")
+    if residual:
+        if limit is None or not censor:
+            raise ValueError("residual=True needs the limit and censor=True (gap_model_settings('split_residual'))")
+        split = _residual_split(arrays, matrix, float(limit), cols, min_values, rows, scratch)
+        return GapModel(matrix, split.beta, split.rms, limit, censor, split)
+    if limit is not None:
+        arrays = bulk_arrays(arrays, limit, censor)
+    beta, rms = _fit_regression(arrays, matrix, cols, min_values)
+    return GapModel(matrix, beta, rms, limit, censor)
+
+
+def _fit_regression(arrays, matrix, cols, min_values):
+    """beta and root mean square of `fit_gap_model`: two float64 arrays (3, n_sites)."""
     n_sites, n_times = arrays[0].shape
     beta = np.zeros((3, n_sites), dtype=np.float64)
     rms = np.zeros((3, n_sites), dtype=np.float64)
@@ -704,7 +1106,178 @@ def fit_gap_model(arrays, members, cols=512, min_values=30):
         ok = (n_both >= min_values) & (smm > 0)
         beta[c] = np.where(ok, sxm / np.where(ok, smm, 1.0), 0.0)
         rms[c] = np.sqrt(sxx / np.maximum(n_valid, 1))
-    return GapModel(matrix, beta, rms)
+    return beta, rms
+
+
+# ---------------------------------------------------------------------------
+# the form "split_residual": what the neighbours do not explain is moved
+# ---------------------------------------------------------------------------
+
+class FlaggedArray:
+    """An array (sites x times) in which the flagged values read as NaN
+    (missing): the bulk of the form "split_residual". Only what the functions
+    of this module use is provided: `shape`, reading a block of rows
+    (`a[r0:r1]`) and reading a block of columns (`a[:, t0:t1]`)."""
+
+    def __init__(self, array, flags):
+        self.array, self.shape = array, array.shape
+        self.by_row, self.by_col = flags.tocsr(), flags.tocsc()
+
+    def __getitem__(self, key):
+        if isinstance(key, slice):
+            flagged = self.by_row[key].toarray()
+        elif isinstance(key, tuple) and len(key) == 2 and key[0] == slice(None) and isinstance(key[1], slice):
+            flagged = self.by_col[:, key[1]].toarray()
+        else:
+            raise IndexError("a FlaggedArray is read by blocks of rows, a[r0:r1], or of columns, a[:, t0:t1]")
+        a = np.array(self.array[key], dtype=np.float32)
+        a[flagged] = np.nan
+        return a
+
+
+class ResidualSplit:
+    """What the form "split_residual" moves in one field, per component c:
+
+    rows[c], cols[c] : int64, site and grid index of every moved value,
+        ordered by site, then time
+    values[c] : float32, the field's value there
+    residual[c] : float32, value - beta x mean of the neighbours' bulk values
+        at that time (the value itself where no neighbour is valid)
+    flags[c] : sparse bool (n_sites, n_times), True at these places
+    beta, rms : (3, n_sites), the gap model of the bulk (the field with the
+        moved values missing)
+    spread : float64 (3, n_sites), the robust standard deviation of the first
+        residual of every series, in units of which the limit is applied
+    """
+
+    def __init__(self, rows, cols, values, residual, flags, beta, rms, spread, limit):
+        self.rows, self.cols, self.values, self.residual, self.flags = rows, cols, values, residual, flags
+        self.beta, self.rms, self.spread, self.limit = beta, rms, spread, float(limit)
+
+    def bulk(self, arrays):
+        """The three component arrays with the moved values missing."""
+        return [FlaggedArray(a, f) for a, f in zip(arrays, self.flags)]
+
+
+def _neighbour_mean(matrix, z):
+    """Mean over the valid (finite) neighbours of every site, per column of
+    the block z (n_sites, n_cols): float32, 0 where no neighbour is valid."""
+    v = np.isfinite(z)
+    count = matrix @ v.astype(np.float32)
+    return (matrix @ np.where(v, z, np.float32(0))) / np.maximum(count, 1)
+
+
+def _residual_split(arrays, matrix, limit, cols, min_values, rows, scratch):
+    """Find the values that the form "split_residual" moves (`ResidualSplit`).
+
+    1. First residual. With the values beyond +-limit missing (the bulk of
+       "split_censor"), beta0 is fitted and e0 = z - beta0 x mean of the
+       valid neighbours is formed for every valid value z (the value itself
+       where no neighbour is valid or beta0 is 0).
+    2. A value is moved when |e0| > limit x s, s being the robust standard
+       deviation of e0 over the series (1 where it is zero or undefined).
+    3. The gap model of the bulk is fitted with the moved values missing, and
+       the residual of every moved value is taken again with it:
+       e = z - beta x mean over the neighbours' values that are not moved.
+    A neighbour's value that is itself beyond the limit (step 1) or moved
+    (step 3) never enters a mean.
+    """
+    n_sites, n_times = arrays[0].shape
+    e0 = scratch if scratch is not None else np.empty((n_sites, n_times), dtype=np.float32)
+    beta0, _ = _fit_regression(bulk_arrays(arrays, limit, True), matrix, cols, min_values)
+    flags, spread = [], np.ones((3, n_sites), dtype=np.float64)
+    for c in range(3):
+        b = beta0[c].astype(np.float32)[:, None]
+        for t0 in range(0, n_times, cols):
+            z = np.asarray(arrays[c][:, t0:t0 + cols], dtype=np.float32)
+            bulk = np.where(np.abs(z) > limit, np.float32(np.nan), z)
+            e0[:, t0:t0 + cols] = z - b * _neighbour_mean(matrix, bulk)
+        found_rows, found_cols = [], []
+        for r0 in range(0, n_sites, rows):
+            e = np.asarray(e0[r0:r0 + rows], dtype=np.float32)
+            sd = robust_sd_rows(e)
+            sd = np.where(np.isfinite(sd) & (sd > 0), sd, 1.0)
+            spread[c, r0:r0 + rows] = sd
+            rr, cc = np.nonzero(np.abs(e) > (limit * sd)[:, None])        # NaN compares False
+            found_rows.append(rr.astype(np.int64) + r0)
+            found_cols.append(cc.astype(np.int64))
+        rr, cc = np.concatenate(found_rows), np.concatenate(found_cols)
+        flags.append(sparse.csr_matrix((np.ones(len(rr), dtype=bool), (rr, cc)), shape=(n_sites, n_times)))
+    bulk = [FlaggedArray(a, f) for a, f in zip(arrays, flags)]
+    beta, rms = _fit_regression(bulk, matrix, cols, min_values)
+    out_rows, out_cols, values, residual = [], [], [], []
+    for c in range(3):
+        b = beta[c].astype(np.float32)[:, None]
+        parts = []
+        for t0 in range(0, n_times, cols):
+            z = np.asarray(arrays[c][:, t0:t0 + cols], dtype=np.float32)
+            rr, cc = np.nonzero(bulk[c].by_col[:, t0:t0 + cols].toarray())
+            if len(rr) == 0:
+                continue
+            e = z - b * _neighbour_mean(matrix, bulk[c][:, t0:t0 + cols])
+            parts.append((rr.astype(np.int64), cc.astype(np.int64) + t0, z[rr, cc], e[rr, cc].astype(np.float32)))
+        if parts:
+            rr, cc, zz, ee = (np.concatenate([p[i] for p in parts]) for i in range(4))
+            order = np.lexsort((cc, rr))
+            rr, cc, zz, ee = rr[order], cc[order], zz[order], ee[order]
+        else:
+            rr = cc = np.zeros(0, dtype=np.int64)
+            zz = ee = np.zeros(0, dtype=np.float32)
+        out_rows.append(rr), out_cols.append(cc), values.append(zz), residual.append(ee)
+    return ResidualSplit(out_rows, out_cols, values, residual, flags, beta, rms, spread, limit)
+
+
+def _land_residuals(arrays, model, out, moves, rows=512, cols=512):
+    """Last step of a copy in the form "split_residual", in place in `out`.
+
+    arrays : the field (its pattern of valid times gives the ring of every
+        series); model : its `GapModel` with `residual`
+    out : three float32 arrays holding the copy of the bulk at unit robust
+        spread, NaN where the field is missing
+    moves : float (n_sites,) from `draw_moves`
+
+    Every moved value goes around the ring of its series' valid times by
+    `move_steps` (as in `moved_large`; the three components of a site use
+    the same entry of `moves`). At the time it lands on, the copy becomes
+        beta x (mean over the valid neighbours of the copy of the bulk) + residual,
+    the residual alone where no neighbour is valid; a value at the clip limit
+    of z (|value| >= COPY_CLIP), whose true size is not known, lands whole.
+    The means are taken from the copy of the bulk before any value has
+    landed. The copy is clipped at +-COPY_CLIP.
+    """
+    split = model.residual
+    n_sites, n_times = out[0].shape
+    for c in range(3):
+        rr, cc = split.rows[c], split.cols[c]
+        new_cols = np.empty(len(rr), dtype=np.int64)
+        for r0 in range(0, n_sites, rows):                              # where every value lands
+            i0, i1 = np.searchsorted(rr, [r0, r0 + rows])
+            if i0 == i1:
+                continue
+            valid = ~np.isnan(np.asarray(arrays[c][r0:r0 + rows], dtype=np.float32))
+            n_rows = valid.shape[0]
+            cum = np.cumsum(valid, axis=1, dtype=np.int64)
+            count = cum[:, -1]
+            steps = move_steps(moves[r0:r0 + rows], count)
+            local = rr[i0:i1] - r0
+            position = (cum[local, cc[i0:i1]] - 1 + steps[local]) % count[local]
+            base = np.arange(n_rows, dtype=np.int64) * (n_times + 1)
+            flat = np.searchsorted((cum + base[:, None]).ravel(), position + 1 + base[local], side="left")
+            new_cols[i0:i1] = flat - local * n_times
+        order = np.argsort(new_cols, kind="stable")
+        lr, lc = rr[order], new_cols[order]
+        whole = np.abs(split.values[c][order]) >= COPY_CLIP
+        landed = np.where(whole, split.values[c][order], split.residual[c][order]).astype(np.float32)
+        b = np.where(whole, np.float32(0), model.beta[c][lr]).astype(np.float32)
+        for t0 in range(0, n_times, cols):
+            y = np.asarray(out[c][:, t0:t0 + cols], dtype=np.float32)
+            i0, i1 = np.searchsorted(lc, [t0, t0 + y.shape[1]])
+            if i1 > i0:
+                m = _neighbour_mean(model.matrix, y)
+                y = y.copy()
+                y[lr[i0:i1], lc[i0:i1] - t0] = b[i0:i1] * m[lr[i0:i1], lc[i0:i1] - t0] + landed[i0:i1]
+            out[c][:, t0:t0 + cols] = np.clip(y, -COPY_CLIP, COPY_CLIP)
+    return out
 
 
 def complete_arrays(arrays, model, seed, out, rounds=COMPLETION_ROUNDS, rows=512, cols=512, scratch=None):
@@ -758,7 +1331,8 @@ def complete_arrays(arrays, model, seed, out, rounds=COMPLETION_ROUNDS, rows=512
     return out
 
 
-def n2_copy(arrays, model, seed, out, rounds=COMPLETION_ROUNDS, rescale="unit", rows=512, cols=512, scratch=None):
+def n2_copy(arrays, model, seed, out, rounds=COMPLETION_ROUNDS, rescale="unit", rows=512, cols=512, scratch=None,
+            move_seed=None):
     """One N2 copy of a field, written into `out` (three float32 arrays).
 
     The gaps are completed (`complete_arrays`, phases of seed + [1], seed + [2],
@@ -767,12 +1341,71 @@ def n2_copy(arrays, model, seed, out, rounds=COMPLETION_ROUNDS, rescale="unit", 
     `fourier_surrogate`; with "rank" every site and component gets back its
     own measured values, by rank). rounds = 0 gives the plain surrogate of
     the zero-filled field. model may be None then.
+
+    The split forms (moves from `move_seed`, which is needed for these forms
+    only): the bulk of the field is completed and transformed as above, at
+    unit robust spread, and every value beyond +-SPLIT_LIMIT is moved whole
+    within its site's valid times (`moved_large`) and replaces the copy's
+    value where it lands. What the bulk is at the times of those values:
+    * "split": the value clipped to +-SPLIT_LIMIT;
+    * "split_censor": nothing; the value is treated as missing and filled by
+      the gap completion like a gap (with rounds = 0, set to zero like a
+      gap), so no part of it stays at its original time and the completion
+      never sees it.
+    The gap model has to be that of the bulk of the form,
+    `fit_gap_model(..., **gap_model_settings(rescale))`; another model is
+    refused, as is a model of a bulk for the other forms.
+
+    With rounds > 0 `out` must not be `arrays`: the completion writes into
+    `out` and the last step still needs the field with its gaps.
     """
     seed = list(np.atleast_1d(seed))
     factors = draw_phases(arrays[0].shape[1], seed)
+    moves = _split_moves(rescale, arrays[0].shape[0], move_seed)
+    censor = rescale == "split_censor"
+    residual = rescale == "split_residual"
+    want = gap_model_settings(rescale)
+    fits = model is not None and (model.limit, model.censor, model.residual is not None) == (
+        want["limit"], want["censor"], want.get("residual", False))
+    if residual and (not fits or any(np.may_share_memory(a, o) for a in arrays for o in out)):
+        raise ValueError("a copy in the form 'split_residual' needs the gap model of that form "
+                         "(fit_gap_model with **gap_model_settings('split_residual')) and cannot be written "
+                         "into the arrays of the field")
     if rounds <= 0:
-        surrogate_arrays(arrays, factors, out, rescale, rows)
+        if residual:
+            surrogate_arrays(model.residual.bulk(arrays), factors, out, "unit", rows, like=arrays)
+            _land_residuals(arrays, model, out, moves, rows, cols)
+        elif censor:
+            surrogate_arrays(bulk_arrays(arrays, censor=True), factors, out, rescale, rows, like=arrays, moves=moves)
+        else:
+            surrogate_arrays(arrays, factors, out, rescale, rows, moves=moves)
         return out
-    complete_arrays(arrays, model, seed, out, rounds, rows, cols, scratch)
-    surrogate_arrays(out, factors, out, rescale, rows, like=arrays)
+    if any(np.may_share_memory(a, o) for a in arrays for o in out):
+        raise ValueError("an N2 copy with gap completion cannot be written into the arrays of the field")
+    if not fits:
+        raise ValueError("the gap model does not fit the form of the copy: a split form needs the model of its "
+                         "bulk (fit_gap_model with **gap_model_settings(rescale)), the other forms the model of "
+                         "the field")
+    if residual:
+        complete_arrays(model.residual.bulk(arrays), model, seed, out, rounds, rows, cols, scratch)
+        surrogate_arrays(out, factors, out, "unit", rows, like=arrays)
+        _land_residuals(arrays, model, out, moves, rows, cols)
+        return out
+    field = bulk_arrays(arrays, censor=censor) if rescale in SPLIT_FORMS else arrays
+    complete_arrays(field, model, seed, out, rounds, rows, cols, scratch)
+    surrogate_arrays(out, factors, out, rescale, rows, like=arrays, moves=moves)
     return out
+
+
+def gap_model_settings(rescale):
+    """Keyword arguments of `fit_gap_model` for the N2 copies of a form:
+    the model of the field for "unit", "original", "rank" and None; that of
+    the bulk clipped to +-SPLIT_LIMIT for "split"; that of the field with the
+    values beyond +-SPLIT_LIMIT missing for "split_censor"."""
+    if rescale == "split":
+        return {"limit": SPLIT_LIMIT, "censor": False}
+    if rescale == "split_censor":
+        return {"limit": SPLIT_LIMIT, "censor": True}
+    if rescale == "split_residual":
+        return {"limit": SPLIT_LIMIT, "censor": True, "residual": True}
+    return {"limit": None, "censor": False}

@@ -152,6 +152,12 @@ class TestNoise(unittest.TestCase):
         self.assertAlmostEqual(float(hit.mean()), want, delta=0.002)
         self.assertAlmostEqual(float(hit[:, :width].mean()), want, delta=0.006)
         self.assertAlmostEqual(float(hit[:, -width:].mean()), want, delta=0.006)
+        # ... sharply, on many short series: the first and the last grid time alone (offset times
+        # only from the first grid time on would give 5/8 of the rate there)
+        short = np.zeros((60000, 3 * width), dtype=np.float32)
+        self.script.add_offsets(short, width, rate, (3.0, 13.0), np.random.default_rng(3))
+        for column in (0, -1):
+            self.assertAlmostEqual(float((short[:, column] != 0).mean()), want, delta=0.12 * want)
         # a series with one offset away from the ends: one lag of +h, then one lag of -h
         signs, heights = [], []
         for row in x[hit.sum(axis=1) == 2 * width]:
@@ -212,6 +218,43 @@ class TestNoise(unittest.TestCase):
         self.assertGreater(float((np.abs(y) == ns.Z_CLIP).mean()), 0.003)      # lobes above the limit are clipped
         self.assertLess(float((np.abs(x) == ns.Z_CLIP).mean()), 1e-5)
 
+    def test_heavy_tails_shared_by_a_region(self):
+        script = self.script
+        lat, lon = lattice(8, 10)
+        xyz = ns.unit_vectors(lat, lon)
+        region = script.site_regions(xyz)
+        want = 2 * (lat > np.median(lat)) + (lon > np.median(lon))
+        np.testing.assert_array_equal(region, want)
+        np.testing.assert_array_equal(np.bincount(region), [20, 20, 20, 20])
+        plain = script.NoiseModel(xyz, [100.0], [0.3], 0.0)
+        model = script.NoiseModel(xyz, [100.0], [0.3], 0.0, regional_tail_df=3.0)
+        self.assertIsNone(plain.regional_scale(500, np.random.default_rng(1)))
+        scale = model.regional_scale(4000, np.random.default_rng(1))
+        self.assertEqual((scale.shape, scale.dtype), ((script.N_REGIONS, 4000), np.float32))
+        np.testing.assert_array_equal(scale, model.regional_scale(4000, np.random.default_rng(1)))
+        self.assertTrue((scale > 0).all())
+        np.testing.assert_allclose(np.median(scale ** -2.0, axis=1), 0.789, atol=0.05)   # chi-square(3) / 3
+        self.assertLess(abs(float(np.corrcoef(scale[0], scale[1])[0, 1])), 0.1)
+        # the field: the series at unit spread times the factor of its region, at unit spread again
+        base = plain.component(4000, 4, np.random.default_rng(2))
+        same = model.component(4000, 4, np.random.default_rng(2))            # without factors: the plain field
+        np.testing.assert_array_equal(same, base)
+        x = model.component(4000, 4, np.random.default_rng(2), regional=scale)
+        raw = base * scale[region]
+        raw = np.clip(raw / script.ref.robust_sd_rows(raw)[:, None], -ns.Z_CLIP, ns.Z_CLIP)
+        np.testing.assert_allclose(x, raw, atol=2e-5)
+        np.testing.assert_allclose(script.ref.robust_sd_rows(x), 1.0, atol=1e-4)
+        # large values come at the same times at the sites of a region, not across regions
+        big = np.abs(x) > 3.0
+        self.assertGreater(float(big.mean()), 3.0 * float((np.abs(base) > 3.0).mean()))
+        a, b, other = (np.flatnonzero(region == 0)[[0, -1]].tolist() + [int(np.flatnonzero(region == 3)[-1])])
+        together = float((big[a] & big[b]).sum()) / float(big[a].sum())
+        apart = float((big[a] & big[other]).sum()) / float(big[a].sum())
+        self.assertGreater(together, 0.15)
+        self.assertLess(apart, 0.5 * together)
+        with self.assertRaises(ValueError):
+            script.NoiseModel(xyz, [100.0], [0.3], 0.0, regional_tail_df=-1.0)
+
     def test_bad_settings_are_refused(self):
         for args in (([130.0], [0.6], 0.5), ([130.0, 30.0], [0.2], 0.1), ([130.0], [-0.1], 0.1)):
             with self.assertRaises(ValueError):
@@ -241,6 +284,12 @@ class TestTable(unittest.TestCase):
         self.assertTrue(math.isnan(ratio) and math.isnan(se))
         ratio, se = self.script.jackknife_ratio([3, 1], [4, 0])
         self.assertTrue(ratio == 1.0 and math.isnan(se))
+        # a negative sum (a gain from injected events can be negative): no ratio, no error
+        ratio, se = self.script.jackknife_ratio([3, 1, 2], [-2, 1, -1])
+        self.assertTrue(math.isnan(ratio) and math.isnan(se))
+        # a positive sum with a realisation whose removal leaves a sum that is not positive
+        ratio, se = self.script.jackknife_ratio([3, 1, 2], [5, -1, -1])
+        self.assertTrue(ratio == 2.0 and math.isnan(se))
 
     def test_rows_and_verdicts(self):
         def block(events_low, events_high):
@@ -271,14 +320,160 @@ class TestTable(unittest.TestCase):
         self.assertAlmostEqual(ok["n2_over_oracle"], 0.9)
         self.assertAlmostEqual(ok["oracle_over_real"], 1.0)
         self.assertAlmostEqual(ok["n2_over_real_detections"], 0.9)
+        # the same rule on the detections (here three per event), with their own count and spread
+        self.assertEqual((low["real_detections"], low["verdict_detections"]), (900.0, "no_reference"))
+        self.assertTrue(math.isnan(low["correction_detections"]))
+        self.assertEqual((ok["verdict_detections"], ok["real_detections"]), ("ok", 900.0))
+        self.assertAlmostEqual(ok["correction_detections"], 1.0 / 0.9)
+        self.assertAlmostEqual(ok["n2_over_real_detections_se"], ok["n2_over_real_se"])
+        few = by["local", "C1H", 99.9]                                   # 15 events, but 45 detections
+        self.assertEqual((few["verdict"], few["verdict_detections"], few["correction_detections"]),
+                         ("undetermined", "ok", 1.0))
+        self.assertEqual(self.script.verdict_of(0.69, 100.0, 3, 0.7, 30.0)[0], "no_reference")
+        self.assertEqual(self.script.verdict_of(0.7, 100.0, 3, 0.7, 30.0), ("ok", 1.0 / 0.7))
+        self.assertEqual(self.script.verdict_of(0.0, 100.0, 3, 0.7, 30.0)[0], "undetermined")
+        self.assertEqual(self.script.verdict_of(1.0, 100.0, 1, 0.7, 30.0)[0], "undetermined")
         high = by["regional", "C1H", 99.9]
         self.assertAlmostEqual(high["n2_over_real"], 0.9)
         self.assertGreater(high["n2_over_real_se"], 0.05)
         self.assertEqual(by["regional", "all", 99.0]["n2_over_real"], ok["n2_over_real"])
+        # the written table: four digits, empty where not defined, the percentile in full
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.csv")
+            far = self.script.table_rows(60, counts, [99.99, 99.999], 0.7, 30.0)
+            self.script.write_table(path, far)
+            with open(path, newline="") as f:
+                written = list(csv.DictReader(f))
+        self.assertEqual(tuple(written[0].keys()), self.script.COLUMNS)
+        self.assertEqual(sorted({r["percentile"] for r in written}), ["99.99", "99.999"])
+        self.assertEqual((written[0]["n2_over_real"], written[0]["correction"], written[0]["real_events"]),
+                         ("0.6", "", "300"))
         # one realisation: no spread, no verdict
         single = {k: {s: v[:1] for s, v in a.items()} for k, a in counts.items()}
         self.assertEqual({r["verdict"] for r in self.script.table_rows(60, single, [99.0, 99.9], 0.7, 30.0)},
                          {"undetermined"})
+
+
+class TestInjectedEvents(unittest.TestCase):
+    """Coherent events added to a field, and the table of the gain from them."""
+
+    @classmethod
+    def setUpClass(cls):
+        scripts = os.path.abspath(os.path.join(ROOT, "scripts"))
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        cls.script = importlib.import_module("lineA_reference_check")
+        lat, lon = lattice(5, 5)                                  # 20 km apart; site 12 is the middle
+        cls.xyz = ns.unit_vectors(lat, lon)
+
+    def test_draw_events(self):
+        site, start = self.script.draw_events(4000, 25, 100, 7, np.random.default_rng(1))
+        self.assertEqual((len(site), len(start)), (4000, 4000))
+        self.assertEqual((int(site.min()), int(site.max())), (0, 24))
+        self.assertEqual((int(start.min()), int(start.max())), (0, 93))        # the whole duration fits
+        np.testing.assert_allclose(np.bincount(site) / 4000.0, 1.0 / 25.0, atol=0.015)
+        again = self.script.draw_events(4000, 25, 100, 7, np.random.default_rng(1))
+        np.testing.assert_array_equal(again[0], site)
+        np.testing.assert_array_equal(again[1], start)
+        # a duration longer than the grid: the event starts at the first time
+        self.assertEqual(set(self.script.draw_events(50, 25, 5, 9, np.random.default_rng(2))[1].tolist()), {0})
+        self.assertEqual(len(self.script.draw_events(0, 25, 100, 7, np.random.default_rng(1))[0]), 0)
+
+    def field(self, n_times=40):
+        rng = np.random.default_rng(3)
+        field = [rng.standard_normal((25, n_times)).astype(np.float32) for _ in range(3)]
+        field[0][12, 10:13] = np.nan                              # gaps inside the first event
+        field[2][7] = np.nan
+        field[1][11, 11] = 7.5                                    # near the limit
+        return field
+
+    def test_one_event(self):
+        field = self.field()
+        before = [a.copy() for a in field]
+        changed = self.script.inject_events(field, self.xyz, [12], [10], 4, 25.0, 5.0)
+        rows = [7, 11, 12, 13, 17]                                # the middle and its four neighbours
+        expected = [a.copy() for a in before]
+        for c in range(3):
+            expected[c][rows, 10:14] += np.float32(5.0)
+            np.clip(expected[c], -ns.Z_CLIP, ns.Z_CLIP, out=expected[c])
+            np.testing.assert_array_equal(field[c], expected[c])
+            np.testing.assert_array_equal(np.isnan(field[c]), np.isnan(before[c]))
+        self.assertEqual(field[1][11, 11], ns.Z_CLIP)
+        self.assertEqual(changed, [5 * 4 - 3, 5 * 4, 4 * 4])
+        # the radius decides the sites: none but the centre, or the diagonal neighbours too
+        for radius, n_rows in ((0.0, 1), (19.0, 1), (30.0, 9), (1000.0, 25)):
+            field = [np.zeros((25, 40), dtype=np.float32) for _ in range(3)]
+            self.script.inject_events(field, self.xyz, [12], [10], 4, radius, 3.0)
+            for c in range(3):
+                self.assertEqual(int((field[c] != 0).any(axis=1).sum()), n_rows)
+                self.assertTrue((field[c][12, 10:14] == 3.0).all())
+                self.assertFalse(field[c][:, :10].any() or field[c][:, 14:].any())
+
+    def test_events_that_overlap_and_the_end_of_the_grid(self):
+        field = [np.zeros((25, 40), dtype=np.float32) for _ in range(3)]
+        changed = self.script.inject_events(field, self.xyz, [12, 13, 0], [10, 12, 38], 4, 25.0, 3.0)
+        for c in range(3):
+            self.assertEqual(field[c][12, 11], 3.0)
+            self.assertEqual(field[c][12, 13], 6.0)               # both events: the heights add
+            self.assertEqual(field[c][13, 15], 3.0)
+            self.assertEqual(field[c][14, 13], 3.0)               # neighbour of site 13 only
+            np.testing.assert_array_equal(field[c][0, 36:], [0.0, 0.0, 3.0, 3.0])     # cut by the end of the grid
+            # two events of five sites and four times that share four cells; site 0 has two neighbours
+            self.assertEqual(int((field[c] != 0).sum()), 5 * 4 + 5 * 4 - 4 + 3 * 2)
+        self.assertEqual(changed, [46, 46, 46])
+        # a negative height, and heights beyond the limit are clipped
+        self.script.inject_events(field, self.xyz, [12], [10], 4, 0.0, -20.0)
+        self.assertEqual(float(field[0][12, 13]), -ns.Z_CLIP)
+
+    def test_gain_rows(self):
+        def block(events):
+            # (realisations, [events, detections], levels)
+            return np.array([[[lo, hi], [2 * lo, 2 * hi]] for lo, hi in events], dtype=float)
+
+        plain = {"real": {"local_C1H": block([(100, 10), (120, 12), (80, 8)]),
+                          "local_C1U": block([(50, 5), (50, 5), (50, 5)])},
+                 "n2": {"local_C1H": block([(90, 9), (110, 11), (70, 7)]),
+                        "local_C1U": block([(40, 4), (40, 4), (40, 4)])},
+                 "oracle": {}}
+        injected = {"real": {"local_C1H": block([(140, 30), (160, 32), (120, 28)]),
+                             "local_C1U": block([(60, 5), (60, 5), (60, 5)])},
+                    "n2": {"local_C1H": block([(110, 9), (130, 13), (90, 9)]),
+                           "local_C1U": block([(45, 4), (45, 4), (45, 4)])}}
+        rows = self.script.gain_rows(60, plain, injected, [99.0, 99.9])
+        self.assertEqual(len(rows), 6)                            # (C1H, C1U, all) x 2 levels, one neighbourhood
+        for r in rows:
+            self.assertEqual(tuple(r.keys()), self.script.GAIN_COLUMNS)
+        by = {(r["neighbourhood"], r["statistic"], r["percentile"]): r for r in rows}
+        r = by["local", "C1H", 99.0]
+        self.assertEqual((r["lag"], r["field_events"], r["field_events_injected"]), (60, 300.0, 420.0))
+        self.assertEqual((r["copy_events"], r["copy_events_injected"]), (270.0, 330.0))
+        self.assertEqual((r["gain_field"], r["gain_copies"]), (120.0, 60.0))
+        self.assertAlmostEqual(r["gain_copies_over_gain_field"], 0.5)
+        self.assertAlmostEqual(r["gain_ratio_se"], 0.0)           # the same ratio in every realisation
+        r = by["local", "C1H", 99.9]
+        self.assertEqual((r["gain_field"], r["gain_copies"]), (60.0, 4.0))
+        self.assertAlmostEqual(r["gain_copies_over_gain_field"], 4.0 / 60.0)
+        self.assertGreater(r["gain_ratio_se"], 0.01)
+        r = by["local", "all", 99.0]
+        self.assertEqual((r["field_events"], r["gain_field"], r["gain_copies"]), (450.0, 150.0, 75.0))
+        self.assertAlmostEqual(r["gain_copies_over_gain_field"], 0.5)
+        r = by["local", "C1U", 99.9]                              # no gain of the field: no ratio
+        self.assertEqual(r["gain_field"], 0.0)
+        self.assertTrue(math.isnan(r["gain_copies_over_gain_field"]))
+        # a gain of the field that is negative in a realisation (the events can join noise events
+        # into fewer linked events): the ratio of the sums stands, its error is not defined ...
+        injected["real"]["local_C1U"] = block([(35, 5), (60, 5), (60, 5)])
+        rows = self.script.gain_rows(60, plain, injected, [99.0, 99.9])
+        r = {(r["neighbourhood"], r["statistic"], r["percentile"]): r for r in rows}["local", "C1U", 99.0]
+        self.assertEqual(r["gain_field"], 5.0)
+        self.assertTrue(r["gain_copies_over_gain_field"] == 3.0 and math.isnan(r["gain_ratio_se"]))
+        injected["real"]["local_C1U"] = block([(45, 5), (45, 5), (50, 5)])
+        rows = self.script.gain_rows(60, plain, injected, [99.0, 99.9])
+        r = {(r["neighbourhood"], r["statistic"], r["percentile"]): r for r in rows}["local", "C1U", 99.0]
+        # ... and a negative sum gives no ratio either; written as null in the JSON file
+        self.assertEqual(r["gain_field"], -10.0)
+        self.assertTrue(math.isnan(r["gain_copies_over_gain_field"]) and math.isnan(r["gain_ratio_se"]))
+        self.assertIsNone(self.script.json_ready(r)["gain_copies_over_gain_field"])
 
 
 class TestScript(unittest.TestCase):
@@ -313,7 +508,8 @@ class TestScript(unittest.TestCase):
         write_run(cls.run_dir, cls.lat, cls.lon, cls.grids, pattern,
                   lambda lag, comp, shape: np.random.default_rng([12, lag, ord(comp)]).standard_normal(shape),
                   descriptive=[(7, 2)])
-        cls.args = ["--run", cls.run_dir, "--realisations", "3", "--copies", "2", "--seed", "5"]
+        cls.args = ["--run", cls.run_dir, "--realisations", "3", "--copies", "2", "--percentiles", "99,99.9",
+                    "--seed", "5"]
         with mock.patch("sys.stdout"):
             cls.summary = cls.script.main(cls.args)
 
@@ -412,7 +608,7 @@ class TestScript(unittest.TestCase):
         other = os.path.join(self.tmp.name, "other")
         write_run(other, self.lat, self.lon, self.grids, self.pattern,
                   lambda lag, comp, shape: 1000.0 + np.zeros(shape), descriptive=[(7, 2)])
-        got = self.run_quiet(["--run", other, "--realisations", "3", "--copies", "2", "--seed", "5"])
+        got = self.run_quiet(["--run", other] + self.args[2:])
         for lag in ("14", "60"):
             self.assertEqual(got["lags"][lag]["counts"], self.summary["lags"][lag]["counts"])
             self.assertEqual(got["lags"][lag]["thresholds"], self.summary["lags"][lag]["thresholds"])
@@ -422,7 +618,7 @@ class TestScript(unittest.TestCase):
         again = self.run_quiet(self.args + ["--out", out2, "--lags", "60"])
         self.assertEqual(sorted(again["lags"]), ["60"])
         self.assertEqual(again["lags"]["60"]["counts"], self.summary["lags"]["60"]["counts"])
-        other = self.run_quiet(self.args[:-1] + ["6", "--out", out2, "--lags", "60"])
+        other = self.run_quiet(self.args[:-1] + ["6", "--out", out2, "--lags", "60", "--force"])
         self.assertNotEqual(other["lags"]["60"]["counts"]["real"], self.summary["lags"]["60"]["counts"]["real"])
         with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
             self.script.main(self.args[:-1] + [str(2 ** 32)])
@@ -613,17 +809,477 @@ class TestScript(unittest.TestCase):
             self.assertGreater(r["real_events"], 1000)
             self.assertAlmostEqual(r["n2_over_real"], 1.0, delta=0.12)
             self.assertAlmostEqual(r["oracle_over_real"], 1.0, delta=0.12)
-        again = self.run_quiet(self.args + ["--out", out, "--rescale", "rank", "--rounds", "0"] + independent)
+        again = self.run_quiet(self.args + ["--out", out, "--rescale", "rank", "--rounds", "0", "--force"]
+                               + independent)
         self.assertEqual(again["lags"]["14"]["counts"], got["lags"]["14"]["counts"])
         # with unit spread the copies lose the tails of the sites: far too few events
-        unit = self.run_quiet(self.args + ["--out", out] + independent)
+        unit = self.run_quiet(self.args + ["--out", out + "_unit"] + independent)
         self.assertEqual(unit["lags"]["14"]["counts"]["real"], got["lags"]["14"]["counts"]["real"])
         self.assertLess(self.by_row(unit)[14, "regional", "all", 99.0]["n2_over_real"], 0.4)
         # noise shared between sites is not kept by these copies
-        shared = self.run_quiet(self.args + ["--out", out, "--lags", "14", "--reference", "n1", "--rescale", "rank"])
+        shared = self.run_quiet(self.args + ["--out", out + "_shared", "--lags", "14", "--reference", "n1",
+                                             "--rescale", "rank"])
         self.assertEqual(shared["lags"]["14"]["counts"]["real"], self.summary["lags"]["14"]["counts"]["real"])
         self.assertLess(self.by_row(shared)[14, "regional", "all", 99.0]["n2_over_real"], 0.3)
         self.assertNotEqual(shared["lags"]["14"]["counts"]["n2"], self.summary["lags"]["14"]["counts"]["n2"])
+        # ... nor by their oracle copies, which have phases per site too (an oracle with common
+        # phases would have the events of the field)
+        self.assertLess(self.by_row(shared)[14, "regional", "all", 99.0]["oracle_over_real"], 0.3)
+        self.assertGreater(self.by_row(self.summary)[14, "regional", "all", 99.0]["oracle_over_real"], 0.8)
+
+    def test_split_copies(self):
+        out = os.path.join(self.tmp.name, "split")
+        got = self.run_quiet(self.args + ["--out", out, "--lags", "14", "--rescale", "split"])
+        stored = strict_json(os.path.join(out, "reference_check.json"))
+        s = stored["settings"]
+        self.assertEqual((s["rescale"], s["split_limit"], s["split_move"]), ("split", ref.SPLIT_LIMIT, "whole"))
+        self.assertEqual(stored["settings"]["seed_lists"]["moves"], "[seed, 8, realisation, copy, lag]")
+        self.assertIsNone(self.summary["settings"]["split_limit"])
+        self.assertIsNone(self.summary["settings"]["split_move"])
+        e, e0 = got["lags"]["14"], self.summary["lags"]["14"]
+        self.assertEqual(e["counts"]["real"], e0["counts"]["real"])            # the same fields
+        self.assertEqual(e["thresholds"], e0["thresholds"])
+        self.assertNotEqual(e["counts"]["n2"], e0["counts"]["n2"])             # other copies
+        # Gaussian noise has next to nothing beyond the limit: the level of the first form
+        r, r0 = self.by_row(got)[14, "regional", "all", 99.0], self.by_row(self.summary)[14, "regional", "all", 99.0]
+        self.assertAlmostEqual(r["n2_over_real"], r0["n2_over_real"], delta=0.06)
+        self.assertAlmostEqual(r["oracle_over_real"], r0["oracle_over_real"], delta=0.06)
+        # reproducible
+        again = self.run_quiet(self.args + ["--out", out + "_again", "--lags", "14", "--rescale", "split"])
+        self.assertEqual(again["lags"]["14"]["counts"], e["counts"])
+        # the second treatment of the bulk: the same fields, other copies, the oracle copies of "split"
+        censor = self.run_quiet(self.args + ["--out", out + "_censor", "--lags", "14", "--rescale", "split_censor"])
+        s = censor["settings"]
+        self.assertEqual((s["rescale"], s["split_limit"], s["split_move"]), ("split_censor", ref.SPLIT_LIMIT, "whole"))
+        e2 = censor["lags"]["14"]
+        self.assertEqual(e2["counts"]["real"], e["counts"]["real"])
+        self.assertEqual(e2["counts"]["oracle"], e["counts"]["oracle"])
+        self.assertNotEqual(e2["counts"]["n2"], e["counts"]["n2"])
+        r2 = self.by_row(censor)[14, "regional", "all", 99.0]
+        self.assertAlmostEqual(r2["n2_over_real"], r0["n2_over_real"], delta=0.06)
+        # N1 has no gap completion: the second treatment is refused there
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr") as err:
+            self.script.main(self.args + ["--out", out + "_n1c", "--lags", "14", "--rescale", "split_censor",
+                                          "--reference", "n1"])
+        self.assertIn("is for N2 copies only", "".join(c.args[0] for c in err.write.call_args_list))
+        self.assertFalse(os.path.exists(out + "_n1c"))
+        # complete coverage: the copy is the oracle copy in this form too
+        full = os.path.join(self.tmp.name, "full_split")
+        lat, lon = lattice(6, 6)
+        write_run(full, lat, lon, {60: 49353 + 15 * np.arange(292)},
+                  lambda lag, grid: np.ones((len(lat), len(grid)), dtype=bool),
+                  lambda lag, comp, shape: np.zeros(shape))
+        got = self.run_quiet(["--run", full, "--realisations", "2", "--copies", "2", "--noise", "student",
+                              "--rescale", "split"])
+        self.assertEqual(got["lags"]["60"]["counts"]["n2"], got["lags"]["60"]["counts"]["oracle"])
+        # heavy-tailed noise without a shared part, phases per site: the split form runs
+        independent = ["--corr-length-km", "100", "--corr-share", "0", "--common-share", "0", "--noise", "student",
+                       "--lags", "14", "--reference", "n1"]
+        ratio = {}
+        for mode in ("unit", "split"):
+            n1 = self.run_quiet(self.args + ["--out", os.path.join(self.tmp.name, "n1_" + mode), "--rescale", mode]
+                                + independent)
+            ratio[mode] = self.by_row(n1)[14, "regional", "all", 99.0]["n2_over_real"]
+        self.assertTrue(0.0 < ratio["split"] < 1.5 and 0.0 < ratio["unit"] < 1.5)
+
+    def test_one_form_of_copies_per_output_directory(self):
+        out = os.path.join(self.tmp.name, "forms")
+        args = self.args + ["--out", out, "--lags", "60"]
+        first = self.run_quiet(args + ["--rescale", "rank"])
+        stored = os.path.join(out, "reference_check.json")
+        before = os.path.getmtime(stored)
+        for other in (["--rescale", "unit"], ["--rescale", "split"], ["--rescale", "split_censor"],
+                      ["--rescale", "split_residual"], ["--rescale", "rank", "--reference", "n1"], [],
+                      # ... and every other setting: copies, seed, noise, levels, rule, lags, events
+                      ["--rescale", "rank", "--copies", "3"], ["--rescale", "rank", "--seed", "6"],
+                      ["--rescale", "rank", "--noise", "student"], ["--rescale", "rank", "--percentiles", "99,99.5"],
+                      ["--rescale", "rank", "--min-ratio", "0.8"], ["--rescale", "rank", "--lags", "14,60"],
+                      ["--rescale", "rank", "--regional-tail-df", "3"],
+                      ["--rescale", "rank", "--inject-events", "2"]):
+            with self.assertRaises(SystemExit), mock.patch("sys.stderr") as err:
+                self.script.main(args + other)
+            self.assertIn("holds a check made with other settings",
+                          "".join(c.args[0] for c in err.write.call_args_list))
+        self.assertEqual(os.path.getmtime(stored), before)        # nothing was written
+        self.assertEqual(self.script.settings_changed({"a": 1, "b": [1.0, 2.0], "own_share": 0.3, "c": None},
+                                                      {"a": 1, "b": (1, 2), "own_share": 0.4, "d": None}), ["c", "d"])
+        self.assertEqual(strict_json(stored)["settings"]["rescale"], "rank")
+        # the same form again is no problem; another form needs --force
+        again = self.run_quiet(args + ["--rescale", "rank"])
+        self.assertEqual(again["lags"]["60"]["counts"], first["lags"]["60"]["counts"])
+        forced = self.run_quiet(args + ["--force"])
+        self.assertEqual(forced["settings"]["rescale"], "unit")
+        self.assertEqual(forced["lags"]["60"]["counts"], self.summary["lags"]["60"]["counts"])
+        self.assertEqual(strict_json(stored)["settings"]["rescale"], "unit")
+        # a split form stored with another kind of move (as before whole moves) counts as another form
+        self.run_quiet(args + ["--rescale", "split", "--force"])
+        with open(stored, encoding="utf-8") as f:
+            old = json.load(f)
+        del old["settings"]["split_move"]
+        with open(stored, "w", encoding="utf-8") as f:
+            json.dump(old, f)
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr") as err:
+            self.script.main(args + ["--rescale", "split"])
+        self.assertIn("holds a check made with other settings", "".join(c.args[0] for c in err.write.call_args_list))
+
+    def test_injected_events_option(self):
+        e0 = self.summary["lags"]["60"]
+        self.assertEqual(self.summary["settings"]["inject_events"], 0)
+        self.assertEqual(self.summary["settings"]["seed_lists"]["injected_events"], "[seed, 9, realisation, lag]")
+        self.assertNotIn("injected", e0)
+        self.assertNotIn("gain_rows", self.summary)
+        self.assertFalse(os.path.exists(os.path.join(self.run_dir, "reference_check", "event_gain.csv")))
+        # with events: the part without them is what it is without the option
+        out = os.path.join(self.tmp.name, "inject")
+        args = self.args + ["--out", out, "--lags", "60"]
+        got = self.run_quiet(args + ["--inject-events", "4", "--inject-height", "5", "--inject-radius-km", "50",
+                                     "--inject-duration-lags", "2"])
+        stored = strict_json(os.path.join(out, "reference_check.json"))
+        s = stored["settings"]
+        self.assertEqual((s["inject_events"], s["inject_height"], s["inject_radius_km"], s["inject_duration_lags"]),
+                         (4, 5.0, 50.0, 2.0))
+        e = stored["lags"]["60"]
+        self.assertEqual(e["counts"], e0["counts"])
+        self.assertEqual(e["thresholds"], e0["thresholds"])
+        plain_rows = [r for r in self.summary["rows"] if r["lag"] == 60]
+        self.assertEqual(stored["rows"], json.loads(json.dumps(plain_rows)))
+        inj = e["injected"]
+        self.assertEqual((inj["events_per_realisation"], inj["duration_grid_times"]), (4, 8))
+        changed = np.array(inj["valid_values_changed_per_realisation_and_component"])
+        self.assertEqual(changed.shape, (3, 3))
+        self.assertTrue((changed > 4 * 8).all())                   # more than the centre sites alone
+        self.assertEqual(sorted(inj["counts"]), ["n2", "real"])
+        for field, copies in (("real", 1), ("n2", 2)):
+            for stream, c in inj["counts"][field].items():
+                self.assertEqual(np.array(c).shape, (3, copies, 2, 2))
+                self.assertNotEqual(c, e["counts"][field][stream])
+        # the table of the gain
+        with open(os.path.join(out, "event_gain.csv"), newline="") as f:
+            table = list(csv.DictReader(f))
+        self.assertEqual(tuple(table[0].keys()), self.script.GAIN_COLUMNS)
+        self.assertEqual(len(table), 2 * 5 * 2)                    # kinds x (4 statistics + all) x levels
+        self.assertEqual(len(stored["gain_rows"]), len(table))
+        by = {(r["lag"], r["neighbourhood"], r["statistic"], r["percentile"]): r for r in got["gain_rows"]}
+        plain = self.by_row(self.summary)
+        for key, r in by.items():
+            self.assertEqual(r["field_events"], plain[key]["real_events"])
+            self.assertAlmostEqual(r["gain_field"], r["field_events_injected"] - r["field_events"])
+            self.assertAlmostEqual(r["gain_copies"], r["copy_events_injected"] - r["copy_events"])
+        r = by[60, "regional", "all", 99.0]
+        self.assertNotEqual(r["field_events_injected"], r["field_events"])
+        if r["gain_copies_over_gain_field"] is not None:
+            self.assertAlmostEqual(r["gain_copies_over_gain_field"], r["gain_copies"] / r["gain_field"])
+        self.assertAlmostEqual(r["copy_events"], plain[60, "regional", "all", 99.0]["n2_over_real"] * r["field_events"])
+        # reproducible; no events: no table, an earlier one is removed, the result is that without the option
+        again = self.run_quiet(args + ["--inject-events", "4", "--inject-height", "5", "--inject-radius-km", "50",
+                                       "--inject-duration-lags", "2"])
+        self.assertEqual(again["lags"]["60"]["injected"], got["lags"]["60"]["injected"])
+        none = self.run_quiet(args + ["--inject-events", "0", "--inject-height", "7", "--inject-radius-km", "10",
+                                      "--force"])
+        self.assertFalse(os.path.exists(os.path.join(out, "event_gain.csv")))
+        self.assertNotIn("injected", none["lags"]["60"])
+        self.assertEqual(none["lags"]["60"]["counts"], e0["counts"])
+        self.assertEqual(none["rows"], got["rows"])
+        for bad in (["--inject-events", "-1"], ["--inject-radius-km", "-1"], ["--inject-duration-lags", "0"]):
+            with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+                self.script.main(args + bad)
+
+    def test_split_residual_copies(self):
+        out = os.path.join(self.tmp.name, "residual")
+        args = self.args + ["--out", out, "--lags", "60"]
+        seen = []
+        n2_copy = self.script.ref.n2_copy
+
+        def recording(arrays, model, seed, out_arrays, rounds=self.script.ref.COMPLETION_ROUNDS, rescale="unit",
+                      **kwargs):
+            seen.append((rescale, model.residual is not None, list(kwargs["move_seed"])))
+            return n2_copy(arrays, model, seed, out_arrays, rounds, rescale, **kwargs)
+
+        with mock.patch.object(self.script.ref, "n2_copy", recording):
+            got = self.run_quiet(args + ["--rescale", "split_residual"])
+        self.assertEqual([x[:2] for x in seen], [("split_residual", True)] * 6)
+        self.assertEqual([x[2] for x in seen], [[5, 8, r, k, 60] for r in range(3) for k in range(2)])
+        s = strict_json(os.path.join(out, "reference_check.json"))["settings"]
+        self.assertEqual((s["rescale"], s["split_move"], s["split_limit"]), ("split_residual", "residual", 3.0))
+        censor = self.run_quiet(args + ["--rescale", "split_censor", "--force"])
+        self.assertEqual(censor["settings"]["split_move"], "whole")
+        e, c = got["lags"]["60"]["counts"], censor["lags"]["60"]["counts"]
+        self.assertEqual((e["real"], e["oracle"]), (c["real"], c["oracle"]))     # the oracle is "split" for both
+        self.assertNotEqual(e["n2"], c["n2"])
+        for kind in ns.NEIGHBOURHOODS:
+            self.assertAlmostEqual(self.by_row(got)[60, kind, "all", 99.0]["n2_over_real"], 1.0, delta=0.3)
+        # without rounds of completion the form still has its gap model
+        zero = self.run_quiet(args + ["--rescale", "split_residual", "--rounds", "0", "--force"])
+        self.assertNotEqual(zero["lags"]["60"]["counts"]["n2"], e["n2"])
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr") as err:
+            self.script.main(args + ["--rescale", "split_residual", "--reference", "n1", "--force"])
+        self.assertIn("is for N2 copies only", "".join(c.args[0] for c in err.write.call_args_list))
+
+    def test_limit_model_option(self):
+        s0 = self.summary["settings"]
+        self.assertEqual((s0["regional_tail_df"], s0["limit_model"], s0["regional_tail_regions"]), (0.0, False, None))
+        self.assertEqual(s0["seed_lists"]["regional_scale"], "[seed, 10, realisation, lag]")
+        out = os.path.join(self.tmp.name, "limit")
+        got = self.run_quiet(self.args + ["--out", out, "--lags", "60", "--regional-tail-df", "3"])
+        s = strict_json(os.path.join(out, "reference_check.json"))["settings"]
+        self.assertEqual((s["regional_tail_df"], s["limit_model"], s["regional_tail_regions"]),
+                         (3.0, True, "quadrants"))
+        self.assertNotEqual(got["lags"]["60"]["counts"]["real"], self.summary["lags"]["60"]["counts"]["real"])
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            self.script.main(self.args + ["--out", out, "--regional-tail-df", "-1"])
+
+    def test_copies_of_the_field_with_events_are_paired(self):
+        # events of height zero change nothing: the copies of the field "with events" are made with
+        # the phases and moves of the copies of the field without them, and give the same counts
+        out = os.path.join(self.tmp.name, "paired")
+        args = self.args + ["--out", out, "--lags", "60", "--rescale", "split_censor", "--inject-events", "4"]
+        seen = []
+        n2_copy = self.script.ref.n2_copy
+
+        def recording(arrays, model, seed, out_arrays, *a, **kwargs):
+            seen.append((tuple(seed), tuple(kwargs["move_seed"])))
+            return n2_copy(arrays, model, seed, out_arrays, *a, **kwargs)
+
+        with mock.patch.object(self.script.ref, "n2_copy", recording):
+            got = self.run_quiet(args + ["--inject-height", "0"])
+        e = got["lags"]["60"]
+        self.assertEqual(e["injected"]["counts"]["real"], e["counts"]["real"])
+        self.assertEqual(e["injected"]["counts"]["n2"], e["counts"]["n2"])
+        for r in got["gain_rows"]:
+            self.assertEqual((r["gain_field"], r["gain_copies"]), (0.0, 0.0))
+        # per realisation: the copies without events, then the same seeds for those with events;
+        # moves from their own stream, one list per realisation and copy
+        want = [((5, 5, r, k, 60), (5, 8, r, k, 60)) for r in range(3) for _ in range(2) for k in range(2)]
+        self.assertEqual(seen, want)
+        self.assertEqual(len(set(seen)), 6)
+        self.assertEqual(self.script.MOVE_STREAM, 8)
+        self.assertNotEqual(self.script.MOVE_STREAM, self.script.ref.MOVE_KIND)   # not those of the network stage
+
+    def test_recall_option(self):
+        script = self.script
+        for bad in (["--recall"], ["--recall", "--recall-events-series", "2"],
+                    ["--inject-events", "4", "--recall-events-series", "2"],
+                    ["--inject-events", "4", "--recall", "--recall-events-series", "4"],
+                    ["--inject-events", "4", "--recall", "--recall-events-series", "0"],
+                    ["--inject-events", "4", "--recall", "--percentiles", "99"]):
+            with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+                script.main(self.args + ["--out", os.path.join(self.tmp.name, "bad")] + bad)
+        self.assertEqual((self.summary["settings"]["recall"], self.summary["settings"]["recall_min_sites"],
+                          self.summary["settings"]["recall_drop_allowed"]), (False, 3, 0.02))
+        self.assertNotIn("recall_rows", self.summary)
+        self.assertFalse(os.path.exists(os.path.join(self.run_dir, "reference_check", "event_recall.csv")))
+        inject = ["--lags", "60", "--inject-events", "6", "--inject-height", "5", "--inject-radius-km", "50",
+                  "--inject-duration-lags", "2"]
+        out0, out = os.path.join(self.tmp.name, "recall0"), os.path.join(self.tmp.name, "recall")
+        plain = self.run_quiet(self.args + ["--out", out0] + inject)
+        self.assertFalse(os.path.exists(os.path.join(out0, "event_recall.csv")))
+        # the run with the option, with everything it looks at recorded
+        seen = {"fields": [], "sites": [], "draws": []}
+        count_field, event_sites, draw_events = script.count_field, script.event_sites, script.draw_events
+
+        def counting(field, neighbourhoods, levels, grid, lag, chunk=None, tables_out=None):
+            got = count_field(field, neighbourhoods, levels, grid, lag, chunk, tables_out)
+            if tables_out is not None:
+                seen["fields"].append((np.isfinite(np.asarray(field[0])),
+                                       {k: {name: np.array(t[name]) for name in ("site", "t", "value")}
+                                        for k, t in tables_out.items()}))
+            return got
+
+        def sites_of(xyz, site, radius_km):
+            seen["sites"].append(event_sites(xyz, site, radius_km))
+            return seen["sites"][-1]
+
+        def drawing(*a):
+            seen["draws"].append(draw_events(*a))
+            return seen["draws"][-1]
+
+        with mock.patch.object(script, "count_field", counting), mock.patch.object(script, "event_sites", sites_of), \
+                mock.patch.object(script, "draw_events", drawing):
+            got = self.run_quiet(self.args + ["--out", out, "--recall"] + inject)
+        # nothing else changes
+        for key in ("rows", "gain_rows"):
+            self.assertEqual(got[key], plain[key])
+        self.assertEqual({k: v for k, v in got["lags"]["60"].items() if k not in ("seconds", "recall_events_used")},
+                         {k: v for k, v in plain["lags"]["60"].items() if k != "seconds"})
+        with open(os.path.join(out, "event_recall.csv"), newline="") as f:
+            table = list(csv.DictReader(f))
+        self.assertEqual(tuple(table[0].keys()), script.RECALL_COLUMNS)
+        self.assertEqual(len(table), 2 * 5)                        # kinds x (4 statistics + all), one level
+        self.assertEqual(len(strict_json(os.path.join(out, "reference_check.json"))["recall_rows"]), len(table))
+        # the same numbers from a plain computation on the recorded detections
+        n_real, n_copies, duration = 3, 2, got["lags"]["60"]["injected"]["duration_grid_times"]
+        self.assertEqual(len(seen["fields"]), n_real * 2 * (1 + n_copies))
+        # inject_events and the recall both ask for the sites: one list per realisation is enough
+        sites = seen["sites"][1::2]
+        self.assertEqual((len(sites), len(seen["draws"])), (n_real, n_real))
+        hits, used = {}, []
+        fields = [seen["fields"][6 * r:6 * r + 6] for r in range(n_real)]
+        for r in range(n_real):
+            centre, start = seen["draws"][r]
+            valid_e = fields[r][3][0]
+            used.append([int(valid_e[rows, t0].sum()) >= 3 for rows, t0 in zip(sites[r], start.tolist())])
+            for stream, t in fields[r][3][1].items():
+                best = []
+                for rows, t0 in zip(sites[r], start.tolist()):
+                    values = [float(v) for i, tt, v in zip(t["site"], t["t"], t["value"])
+                              if i in set(rows.tolist()) and t0 <= tt < t0 + duration]
+                    best.append(max(values) if values else -np.inf)
+                hits.setdefault(stream, []).append(best)
+        self.assertEqual(got["lags"]["60"]["recall_events_used"], {"6": int(np.sum(used))})
+        self.assertGreater(int(np.sum(used)), 12)
+        by = {(r["neighbourhood"], r["statistic"]): r for r in got["recall_rows"]}
+        n_defined = 0
+        for (kind, stat), row in by.items():
+            self.assertEqual((row["lag"], row["percentile"], row["events_per_field"], row["events_used"]),
+                             (60, 99.9, 6, int(np.sum(used))))
+            if stat == "all":
+                continue
+            stream = "%s_%s" % (kind, stat)
+            level = got["lags"]["60"]["thresholds"][kind][stat][1]
+            K = np.mean([(fields[r][0][1][stream]["value"] > level).sum() for r in range(n_real)])
+            self.assertAlmostEqual(row["false_alarms_per_field"], K)
+            maxima = np.array([h for r in range(n_real) for h, u in zip(hits[stream][r], used[r]) if u])
+            self.assertAlmostEqual(row["recall_field_level"], float((maxima > level).mean()))
+            for tag, first in (("plain", 1), ("with_events", 4)):
+                pool = np.sort(np.concatenate([fields[r][first + k][1][stream]["value"]
+                                               for r in range(n_real) for k in range(n_copies)]))[::-1]
+                k = int(np.floor(K * n_real * n_copies))
+                if k >= len(pool):
+                    self.assertIsNone(row["level_" + tag])
+                    continue
+                self.assertAlmostEqual(row["level_" + tag], float(pool[k]), places=6)
+                self.assertLessEqual(float((pool > pool[k]).sum()) / (n_real * n_copies), K)
+                self.assertAlmostEqual(row["recall_" + tag], float((maxima > pool[k]).mean()))
+                self.assertAlmostEqual(row["false_alarm_factor_" + tag],
+                                       np.mean([(fields[r][0][1][stream]["value"] > pool[k]).sum()
+                                                for r in range(n_real)]) / K)
+                n_defined += 1
+            if row["recall_drop"] is not None:
+                self.assertAlmostEqual(row["recall_drop"], row["recall_plain"] - row["recall_with_events"])
+                self.assertIn(row["criterion"], ("met", "not_met"))
+        self.assertGreaterEqual(n_defined, 12)
+        # a series of event densities: the first rows are those of the run without it
+        series = self.run_quiet(self.args + ["--out", out, "--recall", "--recall-events-series", "2,12", "--force"]
+                                + inject)
+        self.assertEqual(series["gain_rows"], got["gain_rows"])
+        self.assertEqual(series["lags"]["60"]["injected"], got["lags"]["60"]["injected"])
+        self.assertEqual([r["events_per_field"] for r in series["recall_rows"]], [6] * 10 + [2] * 10 + [12] * 10)
+        self.assertEqual(series["recall_rows"][:10], got["recall_rows"])
+        self.assertEqual(sorted(series["lags"]["60"]["recall_events_used"]), ["12", "2", "6"])
+        self.assertEqual(series["rows"], plain["rows"])
+
+
+class TestRecall(unittest.TestCase):
+    """The recall of injected events at the level of the copies, on numbers small enough to follow."""
+
+    @classmethod
+    def setUpClass(cls):
+        scripts = os.path.abspath(os.path.join(ROOT, "scripts"))
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        cls.script = importlib.import_module("lineA_reference_check")
+
+    def test_event_sites_and_maxima(self):
+        lat, lon = lattice(5, 5)                                  # 20 km apart; site 12 is the middle
+        xyz = ns.unit_vectors(lat, lon)
+        rows = self.script.event_sites(xyz, [12, 0], 25.0)
+        np.testing.assert_array_equal(rows[0], [7, 11, 12, 13, 17])
+        np.testing.assert_array_equal(rows[1], [0, 1, 5])
+        self.assertEqual(self.script.event_sites(xyz, [], 25.0), [])
+        table = {"site": np.array([12, 7, 3, 12, 0, 5, 5]), "t": np.array([10, 12, 11, 13, 4, 30, 33]),
+                 "value": np.array([4.0, 6.0, 9.0, 8.0, 5.0, 2.0, 7.0])}
+        best = self.script.event_maxima({"a": table, "b": {k: v[:0] for k, v in table.items()}}, rows, [10, 30], 3)
+        # event 0: sites 7..17 at times 10..12 (the 9 is at another site, the 8 too late);
+        # event 1: sites 0, 1, 5 at times 30..32 (the 7 is too late)
+        np.testing.assert_array_equal(best["a"], [6.0, 2.0])
+        np.testing.assert_array_equal(best["b"], [-np.inf, -np.inf])
+
+    def test_level_of_copies(self):
+        values, owner = self.script.pooled([[np.array([5.0, 1.0]), np.array([4.0])],
+                                            [np.array([3.0, 6.0]), np.zeros(0)]])
+        np.testing.assert_array_equal(values, [6.0, 5.0, 4.0, 3.0, 1.0])
+        np.testing.assert_array_equal(owner, [1, 0, 0, 1, 0])
+        level = self.script.level_of_copies
+        # 4 copies: at most 0.5 per copy = at most 2 above the level -> the third largest value
+        self.assertEqual(level(values, owner, 0.5, 4), 4.0)
+        self.assertEqual(level(values, owner, 0.0, 4), 6.0)
+        self.assertEqual(level(values, owner, 0.74, 4), 4.0)
+        self.assertEqual(level(values, owner, 0.75, 4), 3.0)
+        self.assertTrue(math.isnan(level(values, owner, 1.25, 4)))          # the copies have too few values
+        self.assertEqual(level(values, owner, 0.5, 2, leave_out=1), 4.0)   # of 5, 4, 1: the second
+        self.assertEqual(level(values, owner, 0.5, 2, leave_out=0), 3.0)
+        self.assertEqual(self.script.pooled([])[0].shape, (0,))
+
+    def test_recall_of_a_stream(self):
+        plain = [np.array([1.0, 2.0, 9.0, 9.5]), np.array([1.5, 8.0, 3.0])]          # above 7: 2 and 1 -> K = 1.5
+        copies_plain = self.script.pooled([[np.array([7.5, 6.0, 2.0])], [np.array([5.0, 4.0])]])
+        copies_events = self.script.pooled([[np.array([9.0, 8.5, 2.0])], [np.array([8.2, 4.0])]])
+        maxima = [np.array([5.5, 8.4, 20.0]), np.array([6.5, -np.inf])]
+        used = [np.array([True, True, False]), np.array([True, True])]
+        res = self.script.recall_of_stream(7.0, plain, copies_plain, copies_events, maxima, used, 1)
+        self.assertEqual((res["K"], res["events_used"]), (1.5, 4))
+        self.assertEqual(res["recall_field_level"], 0.25)
+        # 2 copies x 1.5 = 3 allowed above the level: the fourth largest value of the copies
+        self.assertEqual((res["level_plain"], res["level_with_events"]), (4.0, 4.0))
+        self.assertEqual((res["recall_plain"], res["recall_with_events"], res["drop"]), (0.75, 0.75, 0.0))
+        self.assertAlmostEqual(res["factor_plain"], 1.5 / 1.5)             # above 4: 2 and 1 of the plain fields
+        # with one realisation left out: K = 1 (2), one copy -> the second (third) largest of its copy
+        first, second = res["parts"]
+        self.assertEqual((first["K"], first["level_plain"], first["level_with_events"]), (1.0, 4.0, 4.0))
+        self.assertEqual((second["K"], second["level_plain"], second["level_with_events"]), (2.0, 2.0, 2.0))
+        self.assertEqual((first["recall_plain"], second["recall_plain"]), (0.5, 1.0))
+        self.assertAlmostEqual(res["recall_plain_se"], math.sqrt(0.5 * 2 * 0.25 ** 2))
+        self.assertEqual(res["drop_se"], 0.0)
+        # copies that carry the events: a higher level, and events are lost
+        copies_events = self.script.pooled([[np.array([9.0, 8.5, 8.4, 8.3])], [np.array([8.2, 4.0])]])
+        res = self.script.recall_of_stream(7.0, plain, copies_plain, copies_events, maxima, used, 1)
+        self.assertEqual((res["level_with_events"], res["recall_with_events"], res["drop"]), (8.3, 0.25, 0.5))
+        self.assertAlmostEqual(res["factor_with_events"], 1.0 / 1.5)      # above 8.3: 2 and 0
+        # too few values in the copies: no level, no recall; one realisation: no spread
+        res = self.script.recall_of_stream(0.5, plain, copies_plain, copies_events, maxima, used, 1)
+        self.assertTrue(math.isnan(res["level_plain"]) and math.isnan(res["recall_plain"]) and math.isnan(res["drop"]))
+        res = self.script.recall_of_stream(7.0, plain[:1], copies_plain, copies_events, maxima[:1], used[:1], 1)
+        self.assertEqual(res["parts"], [])
+        self.assertTrue(math.isnan(res["drop_se"]))
+
+    def test_rows_and_criterion(self):
+        row = self.script._recall_row
+        base = {"K": 2.0, "events_used": 10, "recall_field_level": 0.5, "level_plain": 4.0, "level_with_events": 4.5,
+                "factor_plain": 1.0, "factor_with_events": 0.8, "recall_plain": 0.6, "recall_plain_se": 0.1,
+                "recall_with_events": 0.58, "recall_with_events_se": 0.1}
+        self.assertEqual(row(7, "local", "C1H", 99.9, 5, dict(base, drop=0.02, drop_se=0.001))["criterion"], "met")
+        self.assertEqual(row(7, "local", "C1H", 99.9, 5, dict(base, drop=0.03, drop_se=0.001))["criterion"], "not_met")
+        self.assertEqual(row(7, "local", "C1H", 99.9, 5, dict(base, drop=0.03, drop_se=0.015))["criterion"], "met")
+        self.assertEqual(row(7, "local", "C1H", 99.9, 5, dict(base, drop=0.03, drop_se=float("nan")))["criterion"],
+                         "not_met")
+        self.assertEqual(row(7, "local", "C1H", 99.9, 5, dict(base, drop=-0.2, drop_se=0.0))["criterion"], "met")
+        self.assertEqual(row(7, "local", "C1H", 99.9, 5, dict(base, drop=float("nan"), drop_se=0.0))["criterion"],
+                         "undetermined")
+        got = row(7, "local", "C1H", 99.9, 5, dict(base, drop=0.02, drop_se=0.001))
+        self.assertEqual(set(got), set(self.script.RECALL_COLUMNS))
+        # rows of two streams of a kind and their mean
+        plain = [np.array([1.0, 2.0, 9.0, 9.5]), np.array([1.5, 8.0, 3.0])]
+        kept = {"plain": {"local_C1H": plain, "local_C2H": plain},
+                "copies_plain": {"local_C1H": [[np.array([7.5, 6.0, 2.0])], [np.array([5.0, 4.0])]],
+                                 "local_C2H": [[np.array([7.5, 6.0, 2.0])], [np.array([5.0, 4.0])]]},
+                "copies_events": {"local_C1H": [[np.array([9.0, 8.5, 2.0])], [np.array([8.2, 4.0])]],
+                                  "local_C2H": [[np.array([9.0, 8.5, 8.4, 8.3])], [np.array([8.2, 4.0])]]},
+                "maxima": {"local_C1H": [np.array([5.5, 8.4, 20.0]), np.array([6.5, -np.inf])],
+                           "local_C2H": [np.array([5.5, 8.4, 20.0]), np.array([6.5, -np.inf])]},
+                "valid": [np.array([3, 5, 2]), np.array([4, 3])]}
+        levels = {"local": {"C1H": np.array([1.0, 7.0]), "C2H": np.array([1.0, 7.0])}}
+        rows = self.script.recall_rows(7, levels, [99.0, 99.9], kept, 3, 1)
+        self.assertEqual([(r["statistic"], r["percentile"]) for r in rows],
+                         [("C1H", 99.9), ("C2H", 99.9), ("all", 99.9)])
+        one, two, both = rows
+        self.assertEqual((one["events_used"], one["recall_drop"], two["recall_drop"]), (4, 0.0, 0.5))
+        self.assertEqual((both["recall_drop"], both["false_alarms_per_field"], both["recall_plain"]), (0.25, 3.0, 0.75))
+        self.assertAlmostEqual(both["recall_with_events"], 0.5)
+        self.assertTrue(math.isnan(both["level_plain"]))
+        self.assertEqual(one["criterion"], "met")
+        # the second stream loses half of the events, but two realisations leave that within two standard errors
+        self.assertGreater(2.0 * two["recall_drop_se"], 0.5)
+        self.assertEqual(two["criterion"], "met")
 
 
 if __name__ == "__main__":

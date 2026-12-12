@@ -847,6 +847,26 @@ class TestRankCopies(unittest.TestCase):
                                                      [-8.0, -8.0, 0.5, nan, 8.0],
                                                      [8.0, 8.0, 8.0, 0.1, -8.0]], dtype=np.float32))
 
+    def test_equal_values_on_a_long_row_keep_the_order_of_time(self):
+        # many equal values of y on a row long enough that an unstable sort would reorder them
+        n_t = 5000
+        y = np.tile(np.array([2.0, 1.0, 1.0, 1.0, 3.0]), n_t // 5)[None, :]
+        reference = np.random.default_rng(60).standard_normal((1, n_t)).astype(np.float32)
+        got = ref.values_by_rank(y, reference)[0]
+        values = np.sort(reference[0])
+        ones = np.flatnonzero(y[0] == 1.0)
+        np.testing.assert_array_equal(got[ones], values[:len(ones)])            # in the order of time
+        np.testing.assert_array_equal(got[y[0] == 2.0], values[len(ones):len(ones) + n_t // 5])
+        np.testing.assert_array_equal(got[y[0] == 3.0], values[len(ones) + n_t // 5:])
+
+    def test_rows_with_other_gaps_are_refused(self):
+        y = np.array([[1.0, np.nan, 2.0], [1.0, 2.0, 3.0]])
+        reference = np.array([[1.0, 2.0, 3.0], [1.0, 2.0, 3.0]], dtype=np.float32)
+        with self.assertRaisesRegex(ValueError, "same number of valid values"):
+            ref.values_by_rank(y, reference)
+        with self.assertRaisesRegex(ValueError, "same number of valid values"):
+            ref.values_by_rank(reference, y)
+
     def test_each_row_keeps_its_values_exactly(self):
         n, n_t = 24, 1001
         full = heavy_field(61, n, n_t)
@@ -940,7 +960,8 @@ class TestRankCopies(unittest.TestCase):
                     np.testing.assert_array_equal(out[c][r0:r0 + rows],
                                                   plain(completed[c][r0:r0 + rows], f[None, :], mode,
                                                         arrays[c][r0:r0 + rows]))
-        self.assertEqual(ref.RESCALE_MODES, ("unit", "original", "rank"))
+        self.assertEqual(ref.RESCALE_MODES, ("unit", "original", "rank", "split", "split_censor",
+                                             "split_residual"))
 
     def test_spectrum_and_cross_correlation_of_a_complete_field(self):
         # What the rank step costs, on complete fields of 40 sites and 4096 times with a pair
@@ -1055,6 +1076,755 @@ class TestRankCopies(unittest.TestCase):
         ref.n2_copy(arrays, None, [71, 2, 2, 7], again, rounds=0, rescale="rank")
         np.testing.assert_array_equal(again[1], ref.fourier_surrogate(arrays[1], ref.draw_phases(n_t, [71, 2, 2, 7]),
                                                                       "rank"))
+
+
+def with_excess(arrays, seed, rate=0.01):
+    """The arrays with large values put in: at about `rate` of the cells of every component a
+    value of 3.5 to 13 with a random sign is added, and short runs of them at a few sites; clipped
+    at the z limit again. NaN stays NaN."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for a in arrays:
+        a = a.copy()
+        hit = rng.random(a.shape) < rate
+        a[hit] += (rng.uniform(3.5, 13.0, a.shape) * rng.choice([-1.0, 1.0], a.shape))[hit].astype(np.float32)
+        for row in range(0, a.shape[0], 5):
+            t0 = int(rng.integers(0, a.shape[1] - 12))
+            a[row, t0:t0 + 12] += np.float32(6.0)
+        out.append(np.clip(a, -ns.Z_CLIP, ns.Z_CLIP).astype(np.float32))
+    return out
+
+
+def ring_move(row, steps, limit):
+    """The values of one row beyond the limit moved whole by `steps` places within its valid
+    times, written out plainly: NaN except at the times the values land on."""
+    out = np.full(row.shape, np.nan, dtype=np.float32)
+    valid = np.flatnonzero(~np.isnan(row))
+    if len(valid):
+        values = row[valid]
+        out[valid] = np.roll(np.where(np.abs(values) > limit, values, np.nan), steps)
+    return out
+
+
+def landed_values(z, moves):
+    """`ref.moved_large` and the mask of the times on which a value lands."""
+    m = ref.moved_large(z, moves)
+    return m, ~np.isnan(m)
+
+
+def large_part(a, limit=None):
+    """The values of every row beyond the limit, sorted, NaN after them (to compare rows)."""
+    limit = ref.SPLIT_LIMIT if limit is None else limit
+    return np.sort(np.where(np.abs(a) > limit, a, np.nan), axis=1)
+
+
+class TestSplitCopies(unittest.TestCase):
+    """The split forms: values beyond the limit move whole per site; the bulk goes through the phases."""
+
+    def test_constants(self):
+        self.assertEqual(ref.COPY_CLIP, ns.Z_CLIP)
+        self.assertEqual(ref.SPLIT_LIMIT, 3.0)
+        self.assertLess(ref.SPLIT_LIMIT, ref.COPY_CLIP)
+        self.assertEqual(ref.SPLIT_FORMS, ("split", "split_censor", "split_residual"))
+        self.assertEqual(ref.WHOLE_FORMS, ("split", "split_censor"))
+        self.assertEqual(ref.N2_ONLY_FORMS, ("split_censor", "split_residual"))
+        self.assertEqual(ref.SPLIT_MOVE, "whole")
+        self.assertEqual(ref.SPLIT_MOVES, {"split": "whole", "split_censor": "whole", "split_residual": "residual"})
+        self.assertEqual(ref.gap_model_settings("split_residual"), {"limit": 3.0, "censor": True, "residual": True})
+        self.assertEqual(ref.gap_model_settings("split"), {"limit": 3.0, "censor": False})
+        self.assertEqual(ref.gap_model_settings("split_censor"), {"limit": 3.0, "censor": True})
+        for mode in ("unit", "original", "rank", None):
+            self.assertEqual(ref.gap_model_settings(mode), {"limit": None, "censor": False})
+
+    def test_move_steps(self):
+        np.testing.assert_array_equal(ref.move_steps([0.0, 0.24, 0.25, 0.5, 0.999999], 5), [1, 1, 2, 3, 4])
+        np.testing.assert_array_equal(ref.move_steps([0.0, 0.7, 0.999999], [0, 1, 2]), [0, 0, 1])
+        # uniform over 1 .. count - 1: never the identity, never a full turn
+        steps = ref.move_steps(ref.draw_moves(60000, 81), 7)
+        np.testing.assert_array_equal(np.unique(steps), np.arange(1, 7))
+        np.testing.assert_allclose(np.bincount(steps)[1:] / 60000.0, 1.0 / 6.0, atol=0.006)
+        # the number of a site depends on the seed and the index only
+        np.testing.assert_array_equal(ref.draw_moves(10, [3, 7, 2, 0, 14]), ref.draw_moves(40, [3, 7, 2, 0, 14])[:10])
+        self.assertFalse(np.array_equal(ref.draw_moves(10, [3, 7, 2, 0, 14]), ref.draw_moves(10, [3, 7, 2, 1, 14])))
+
+    def test_moved_large_by_hand(self):
+        nan = np.nan
+        z = np.array([[4.0, nan, 1.0, -5.0, 0.0, nan, 2.0],       # five valid times: a ring of five
+                      [4.0, nan, 1.0, -5.0, 0.0, nan, 2.0],
+                      [nan, nan, nan, 8.0, nan, nan, nan],        # a single value stays where it is
+                      [nan, nan, nan, nan, nan, nan, nan],
+                      [3.0, -3.0, 2.5, nan, 0.0, 1.0, -1.0],      # nothing beyond the limit (3 is not)
+                      [nan, 7.0, nan, nan, nan, -3.5, nan]],      # two values: they change places
+                     dtype=np.float32)
+        moves = np.array([0.3, 0.9, 0.5, 0.5, 0.5, 0.0])          # steps 2, 4, 0, 0, ., 1
+        got = ref.moved_large(z, moves)
+        self.assertEqual(got.dtype, np.float32)
+        np.testing.assert_array_equal(got, np.array([[nan, nan, nan, 4.0, nan, nan, -5.0],
+                                                     [nan, nan, -5.0, nan, nan, nan, 4.0],
+                                                     [nan, nan, nan, 8.0, nan, nan, nan],
+                                                     [nan, nan, nan, nan, nan, nan, nan],
+                                                     [nan, nan, nan, nan, nan, nan, nan],
+                                                     [nan, -3.5, nan, nan, nan, 7.0, nan]], dtype=np.float32))
+        np.testing.assert_array_equal(ref.moved_large(z[:1], moves[:1], limit=4.5),
+                                      np.array([[nan, nan, nan, nan, nan, nan, -5.0]], dtype=np.float32))
+
+    def test_large_values_are_kept_per_row_and_moved_around_the_ring(self):
+        n, n_t = 24, 1001
+        arrays = with_gaps(with_excess(heavy_field(82, n, n_t), 83), 84)
+        moves = ref.draw_moves(n, [82, 7, 2, 0, 7])
+        for c in range(3):
+            z = arrays[c]
+            got = ref.moved_large(z, moves)
+            self.assertTrue((np.isnan(got) | np.isfinite(z)).all())          # lands on valid times only
+            large = np.abs(np.nan_to_num(z)) > ref.SPLIT_LIMIT
+            self.assertGreater(int(large.sum()), 150)
+            # every row keeps its values beyond the limit: their number and each value
+            np.testing.assert_array_equal(np.isfinite(got).sum(axis=1), large.sum(axis=1))
+            np.testing.assert_array_equal(np.sort(got, axis=1), large_part(z))
+            # the move is a rotation of the ring of valid times: the order in time is kept
+            steps = ref.move_steps(moves, np.isfinite(z).sum(axis=1))
+            for i in range(n):
+                np.testing.assert_array_equal(got[i], ring_move(z[i], int(steps[i]), ref.SPLIT_LIMIT))
+                v = np.flatnonzero(np.isfinite(z[i]))
+                if large[i].any():
+                    back = np.roll(got[i][v], -int(steps[i]))
+                    np.testing.assert_array_equal(back[np.isfinite(back)], z[i][v][np.abs(z[i][v]) > ref.SPLIT_LIMIT])
+            # hardly any value lands where a large value was
+            moved = np.isfinite(got)
+            self.assertLess(int((moved & large).sum()), 0.1 * int(moved.sum()))
+            # a block of rows gives the rows of the whole
+            np.testing.assert_array_equal(ref.moved_large(z[5:11], moves[5:11]), got[5:11])
+
+    def test_components_of_a_site_move_together(self):
+        n, n_t = 12, 800
+        arrays = with_gaps(heavy_field(85, n, n_t, df=0), 86)
+        rng = np.random.default_rng(87)
+        marks = rng.random((n, n_t)) < 0.02                       # large values at the same times in E, N and U
+        for c, a in enumerate(arrays):
+            a[~marks & (np.abs(a) > ref.SPLIT_LIMIT)] = np.float32(1.0)
+            a[marks & np.isfinite(a)] = np.float32(5.0 + c)
+        moves = ref.draw_moves(n, [85, 7, 2, 0, 7])
+        landed = [ref.moved_large(a, moves) for a in arrays]
+        self.assertGreater(int(np.isfinite(landed[0]).sum()), 80)
+        for c in (1, 2):
+            np.testing.assert_array_equal(np.isfinite(landed[c]), np.isfinite(landed[0]))   # the same times
+            np.testing.assert_array_equal(landed[c][np.isfinite(landed[c])], np.float32(5.0 + c))
+        # ... and every site by its own amount
+        steps = ref.move_steps(moves, np.isfinite(arrays[0]).sum(axis=1))
+        self.assertGreater(len(set(steps.tolist())), n // 2)
+        # in the copies of both forms the three components carry the values at the same times
+        for form in ref.WHOLE_FORMS:
+            out = [np.empty_like(a) for a in arrays]
+            bulk = ref.bulk_arrays(arrays, censor=form == "split_censor")
+            ref.surrogate_arrays(bulk, ref.draw_phases(n_t, [85, 2, 0, 7]), out, form, like=arrays, moves=moves)
+            for c in range(3):
+                np.testing.assert_array_equal(out[c] == np.float32(5.0 + c), np.isfinite(landed[0]))
+        # components with other gaps: each keeps its own values exactly
+        other = [a.copy() for a in arrays]
+        other[2][:, ::7] = np.nan
+        for c in range(3):
+            got = ref.moved_large(other[c], ref.draw_moves(n, 5))
+            np.testing.assert_array_equal(np.sort(got, axis=1), large_part(other[c]))
+
+    def test_copy_of_the_split_form(self):
+        n, n_t = 24, 1001
+        full = with_excess(heavy_field(88, n, n_t), 89)
+        arrays = with_gaps(full, 90)
+        f = ref.draw_phases(n_t, [5, 2, 0, 7])
+        rows = np.exp(2j * np.pi * np.random.default_rng(91).random((n, n_t // 2 + 1)))
+        rows[:, 0] = 1.0
+        moves = ref.draw_moves(n, [5, 7, 2, 0, 7])
+        for c in range(3):
+            z = arrays[c]
+            bulk = np.clip(z, -ref.SPLIT_LIMIT, ref.SPLIT_LIMIT)
+            landed, put = landed_values(z, moves)
+            for factors in (f, rows):
+                y = ref.fourier_surrogate(z, factors, "split", moves=moves)
+                self.assertEqual(y.dtype, np.float32)
+                np.testing.assert_array_equal(np.isnan(y), np.isnan(z))
+                self.assertTrue(np.isnan(y[2]).all())
+                # the bulk goes the path of the first form and is not touched elsewhere
+                first = ref.fourier_surrogate(bulk, factors, "unit")
+                np.testing.assert_array_equal(y[~put], np.clip(first[~put], -ns.Z_CLIP, ns.Z_CLIP))
+                # where a value lands, the copy is that value, exactly
+                np.testing.assert_array_equal(y[put], landed[put])
+                np.testing.assert_array_equal(np.sort(np.where(put, y, np.nan), axis=1), large_part(z))
+                self.assertLessEqual(float(np.nanmax(np.abs(y))), ns.Z_CLIP)
+            # the gaps and the moved values come from `like` when a completed field is transformed
+            y = ref.fourier_surrogate(np.clip(full[c], -ref.SPLIT_LIMIT, ref.SPLIT_LIMIT), f, "split", like=z,
+                                      moves=moves)
+            first = ref.fourier_surrogate(np.clip(full[c], -ref.SPLIT_LIMIT, ref.SPLIT_LIMIT), f, "unit", like=z)
+            np.testing.assert_array_equal(y, np.clip(np.where(put, landed, first), -ns.Z_CLIP, ns.Z_CLIP))
+            # values beyond the limit in the transformed field do not enter: it is clipped first
+            np.testing.assert_array_equal(ref.fourier_surrogate(full[c], f, "split", like=z, moves=moves), y)
+        np.testing.assert_array_equal(ref.fourier_surrogate(arrays[0].astype(np.float64), f, "split", moves=moves),
+                                      ref.fourier_surrogate(arrays[0], f, "split", moves=moves))
+        with self.assertRaisesRegex(ValueError, "one move per row"):
+            ref.fourier_surrogate(arrays[0], f, "split")
+        with self.assertRaisesRegex(ValueError, "needs `like`"):
+            ref.fourier_surrogate(arrays[0], f, "split_censor", moves=moves)
+        with self.assertRaisesRegex(ValueError, "rescale must be"):
+            ref.fourier_surrogate(arrays[0], f, "other")
+
+    def test_bulk_arrays(self):
+        nan = np.nan
+        a = np.array([[4.0, nan, -3.0, 3.5, -8.0, 2.0]], dtype=np.float32)
+        np.testing.assert_array_equal(ref.BulkArray(a)[:, :], [[3.0, nan, -3.0, 3.0, -3.0, 2.0]])
+        np.testing.assert_array_equal(ref.BulkArray(a, censor=True)[:, :], [[nan, nan, -3.0, nan, nan, 2.0]])
+        np.testing.assert_array_equal(ref.BulkArray(a, censor=True)[0, 2:4], [-3.0, nan])
+        self.assertEqual(ref.BulkArray(a).shape, (1, 6))
+        self.assertEqual(ref.BulkArray(a)[:, :].dtype, np.float32)
+
+    def test_short_records_keep_their_values(self):
+        n_t = 300
+        z = np.full((4, n_t), np.nan, dtype=np.float32)
+        z[0, [10, 150, 290]] = [8.0, 0.5, -1.0]                   # three values, one beyond the limit
+        z[1, 100:104] = [0.0, 6.0, 7.0, 1.0]                      # four values, a run of two
+        z[2, 7] = -8.0
+        z[3] = np.random.default_rng(92).standard_normal(n_t)
+        for seed in range(6):
+            moves = ref.draw_moves(4, seed)
+            y = ref.fourier_surrogate(z, ref.draw_phases(n_t, seed + 1), "split", moves=moves)
+            np.testing.assert_array_equal(np.isnan(y), np.isnan(z))
+            landed = ref.moved_large(z, moves)
+            self.assertEqual(int(np.isfinite(landed[0]).sum()), 1)
+            self.assertTrue(np.isnan(landed[0, 10]))              # it never stays where it was
+            self.assertEqual(float(np.nanmax(landed[0])), 8.0)
+            self.assertIn(8.0, y[0].tolist())
+            run = tuple(np.flatnonzero(np.isfinite(landed[1, 100:104])).tolist())
+            self.assertIn(run, ((0, 1), (1, 2), (2, 3), (0, 3)))  # the run stays a run on the ring
+            self.assertEqual(landed[1, 100:104][list(run)].tolist(), [7.0, 6.0] if run == (0, 3) else [6.0, 7.0])
+            self.assertEqual(landed[2, 7], -8.0)
+            self.assertEqual(y[2, 7], -8.0)
+
+    def test_arrays_in_blocks_and_seeds(self):
+        n, n_t = 24, 1001
+        arrays = with_gaps(with_excess(heavy_field(93, n, n_t), 94), 95)
+        f = ref.draw_phases(n_t, [5, 2, 0, 7])
+        moves = ref.draw_moves(n, [5, 7, 2, 0, 7])
+        other = ref.draw_moves(n, [5, 7, 2, 1, 7])
+        for form in ref.WHOLE_FORMS:
+            bulk = ref.bulk_arrays(arrays, censor=form == "split_censor")
+            out = [np.empty_like(a) for a in arrays]
+            ref.surrogate_arrays(bulk, f, out, form, like=arrays, moves=moves)
+            again = [np.empty_like(a) for a in arrays]
+            ref.surrogate_arrays(bulk, f, again, form, rows=5, like=arrays, moves=moves)
+            for c in range(3):
+                np.testing.assert_array_equal(again[c], out[c])
+                np.testing.assert_array_equal(out[c], ref.fourier_surrogate(bulk[c][:, :], f, form, like=arrays[c],
+                                                                            moves=moves))
+            # other moves change the copy only where values land
+            ref.surrogate_arrays(bulk, f, again, form, like=arrays, moves=other)
+            for c in range(3):
+                touched = np.isfinite(ref.moved_large(arrays[c], moves)) | \
+                    np.isfinite(ref.moved_large(arrays[c], other))
+                self.assertFalse(np.array_equal(again[c], out[c], equal_nan=True))
+                np.testing.assert_array_equal(again[c][~touched], out[c][~touched])
+        # the moves are not used by the other forms
+        unit = [np.empty_like(a) for a in arrays]
+        ref.surrogate_arrays(arrays, f, unit, "unit")
+        again = [np.empty_like(a) for a in arrays]
+        ref.surrogate_arrays(arrays, f, again, "unit", moves=moves)
+        for c in range(3):
+            np.testing.assert_array_equal(again[c], unit[c])
+
+    def test_n1_copy(self):
+        n, n_t = 24, 1001
+        arrays = with_gaps(with_excess(heavy_field(96, n, n_t), 97), 98)
+        out = [np.empty_like(a) for a in arrays]
+        ref.site_phase_arrays(arrays, [5, 1, 0, 7], out, "split", move_seed=[5, 7, 1, 0, 7])
+        first = [np.empty_like(a) for a in arrays]
+        ref.site_phase_arrays([np.clip(a, -ref.SPLIT_LIMIT, ref.SPLIT_LIMIT) for a in arrays], [5, 1, 0, 7], first,
+                              "unit")
+        moves = ref.draw_moves(n, [5, 7, 1, 0, 7])
+        for c in range(3):
+            landed, put = landed_values(arrays[c], moves)
+            np.testing.assert_array_equal(out[c], np.clip(np.where(put, landed, first[c]), -ns.Z_CLIP, ns.Z_CLIP))
+            np.testing.assert_array_equal(np.sort(np.where(put, out[c], np.nan), axis=1), large_part(arrays[c]))
+        # relations between sites are removed
+        rows = [0, 4, 5, 6, 7, 8, 9, 10]
+        self.assertGreater(mean_pair_correlation(arrays[2], rows, rows), 0.2)
+        self.assertLess(abs(mean_pair_correlation(out[2], rows, rows)), 0.05)
+        # seeded, and independent of the block size; another seed of the moves moves the large values only
+        again = [np.empty_like(a) for a in arrays]
+        ref.site_phase_arrays(arrays, [5, 1, 0, 7], again, "split", rows=5, move_seed=[5, 7, 1, 0, 7])
+        for c in range(3):
+            np.testing.assert_array_equal(again[c], out[c])
+        ref.site_phase_arrays(arrays, [5, 1, 0, 7], again, "split", move_seed=[5, 7, 1, 1, 7])
+        self.assertFalse(np.array_equal(again[0], out[0], equal_nan=True))
+        self.assertGreater(float(np.mean((again[0] == out[0]) | np.isnan(out[0]))), 0.95)
+        with self.assertRaisesRegex(ValueError, "move_seed"):
+            ref.site_phase_arrays(arrays, [5, 1, 0, 7], again, "split")
+        with self.assertRaisesRegex(ValueError, "'split' only"):
+            ref.site_phase_arrays(arrays, [5, 1, 0, 7], again, "split_censor", move_seed=[5, 7, 1, 0, 7])
+        # with `like`: the copy of a complete field with the gaps and the large values of the field with gaps
+        full = heavy_field(96, n, n_t)
+        ref.site_phase_arrays(full, [5, 1, 0, 7], again, "split", like=arrays, move_seed=[5, 7, 1, 0, 7])
+        ref.site_phase_arrays([np.clip(a, -ref.SPLIT_LIMIT, ref.SPLIT_LIMIT) for a in full], [5, 1, 0, 7], first,
+                              "unit", like=arrays)
+        for c in range(3):
+            landed, put = landed_values(arrays[c], moves)
+            np.testing.assert_array_equal(again[c], np.clip(np.where(put, landed, first[c]), -ns.Z_CLIP, ns.Z_CLIP))
+
+    def gappy_field(self):
+        # as for the rank form: 15 sites cover the whole grid, 15 only the last fifth
+        n, n_t = 30, 3000
+        arrays = with_excess(heavy_field(99, n, n_t), 100)
+        rng = np.random.default_rng(101)
+        for a in arrays:
+            a[15:, :2400] = np.nan
+            a[rng.random(a.shape) < 0.05] = np.nan
+        members = np.column_stack([np.arange(n)] + [(np.arange(n) + k) % n for k in range(1, n)])
+        return arrays, members
+
+    def test_n2_copy_split(self):
+        arrays, members = self.gappy_field()
+        n, n_t = arrays[0].shape
+        bulk = [np.clip(a, -ref.SPLIT_LIMIT, ref.SPLIT_LIMIT) for a in arrays]
+        model = ref.fit_gap_model(arrays, members, **ref.gap_model_settings("split"))
+        self.assertEqual((model.limit, model.censor), (ref.SPLIT_LIMIT, False))
+        plain = ref.fit_gap_model(bulk, members)                  # the model of the bulk, fitted plainly
+        self.assertEqual((plain.limit, plain.censor), (None, False))
+        np.testing.assert_array_equal(model.beta, plain.beta)
+        np.testing.assert_array_equal(model.rms, plain.rms)
+        self.assertFalse(np.array_equal(model.beta, ref.fit_gap_model(arrays, members).beta))
+        seed, move_seed = [99, 2, 1, 7], [99, 7, 2, 1, 7]
+        copy = [np.empty_like(a) for a in arrays]
+        ref.n2_copy(arrays, model, seed, copy, rescale="split", move_seed=move_seed)
+        # the bulk goes the way of the first form: the clipped field is completed and transformed
+        # with the common phases at unit spread; the values filled into the gaps are clipped to the
+        # limit as well, so that the bulk is within the limit everywhere
+        completed = [np.empty_like(a) for a in arrays]
+        ref.complete_arrays(bulk, plain, seed, completed)
+        self.assertGreater(float(np.abs(completed[0]).max()), ref.SPLIT_LIMIT)
+        first = [ref.fourier_surrogate(np.clip(completed[c], -ref.SPLIT_LIMIT, ref.SPLIT_LIMIT),
+                                       ref.draw_phases(n_t, seed), "unit", like=arrays[c]) for c in range(3)]
+        moves = ref.draw_moves(n, move_seed)
+        for c in range(3):
+            self.assertEqual(copy[c].dtype, np.float32)
+            np.testing.assert_array_equal(np.isnan(copy[c]), np.isnan(arrays[c]))
+            landed, put = landed_values(arrays[c], moves)
+            np.testing.assert_array_equal(np.sort(np.where(put, copy[c], np.nan), axis=1), large_part(arrays[c]))
+            np.testing.assert_array_equal(copy[c], np.clip(np.where(put, landed, first[c]), -ns.Z_CLIP, ns.Z_CLIP))
+        # the correlation between the two groups of sites, within the limit, is that of the bulk
+        long_rows, short_rows = range(0, 15), range(15, 30)
+        real = mean_pair_correlation(bulk[0], long_rows, short_rows)
+        self.assertGreater(real, 0.3)
+        got = []
+        again = [np.empty_like(a) for a in arrays]
+        for k in range(3):
+            ref.n2_copy(arrays, model, [99, 2, k, 7], again, rescale="split", move_seed=[99, 7, 2, k, 7])
+            got.append(mean_pair_correlation(np.where(np.abs(again[0]) <= ref.SPLIT_LIMIT, again[0], np.nan),
+                                             long_rows, short_rows))
+        self.assertAlmostEqual(float(np.mean(got)), real, delta=0.06)
+        # seeded: the same copy again, also with other block sizes (up to the rounding of the completion)
+        ref.n2_copy(arrays, model, seed, again, rescale="split", move_seed=move_seed)
+        for c in range(3):
+            np.testing.assert_array_equal(again[c], copy[c])
+        ref.n2_copy(arrays, model, seed, again, rescale="split", rows=7, cols=100,
+                    scratch=np.empty_like(arrays[0]), move_seed=move_seed)
+        np.testing.assert_allclose(again[0], copy[0], atol=2e-4)
+        landed, put = landed_values(arrays[0], moves)
+        np.testing.assert_array_equal(again[0][put], copy[0][put])   # the moved values exactly
+        ref.n2_copy(arrays, model, [99, 2, 2, 7], again, rescale="split", move_seed=move_seed)
+        self.assertFalse(np.array_equal(again[0][0], copy[0][0]))
+        # no rounds: the plain split surrogate of the zero-filled field; no model needed
+        ref.n2_copy(arrays, None, seed, again, rounds=0, rescale="split", move_seed=move_seed)
+        np.testing.assert_array_equal(again[1], ref.fourier_surrogate(arrays[1], ref.draw_phases(n_t, seed), "split",
+                                                                      moves=moves))
+        # refused: no seed for the moves, a gap model that does not fit the form, a copy with
+        # completion written into the field itself
+        with self.assertRaisesRegex(ValueError, "move_seed"):
+            ref.n2_copy(arrays, model, seed, again, rescale="split")
+        censored = ref.fit_gap_model(arrays, members, **ref.gap_model_settings("split_censor"))
+        for m in (ref.fit_gap_model(arrays, members), censored):
+            with self.assertRaisesRegex(ValueError, "gap model does not fit"):
+                ref.n2_copy(arrays, m, seed, again, rescale="split", move_seed=move_seed)
+        for mode in ("unit", "original", "rank", None):
+            for m in (model, censored):
+                with self.assertRaisesRegex(ValueError, "gap model does not fit"):
+                    ref.n2_copy(arrays, m, seed, again, rescale=mode)
+        keep = [a.copy() for a in arrays]
+        for mode, m in (("unit", ref.fit_gap_model(arrays, members)), ("split", model), ("split_censor", censored)):
+            with self.assertRaisesRegex(ValueError, "cannot be written into the arrays of the field"):
+                ref.n2_copy(arrays, m, seed, arrays, rescale=mode, move_seed=move_seed)
+            with self.assertRaisesRegex(ValueError, "cannot be written into the arrays of the field"):
+                ref.n2_copy(arrays, m, seed, [arrays[0][:], again[1], again[2]], rescale=mode, move_seed=move_seed)
+        for c in range(3):
+            np.testing.assert_array_equal(arrays[c], keep[c])     # nothing was written
+        with self.assertRaisesRegex(ValueError, "censor=True needs"):
+            ref.fit_gap_model(arrays, members, censor=True)
+
+    def test_n2_copy_split_censor(self):
+        arrays, members = self.gappy_field()
+        n, n_t = arrays[0].shape
+        large = [np.abs(np.nan_to_num(a)) > ref.SPLIT_LIMIT for a in arrays]
+        censored = [np.where(lg, np.float32(np.nan), a) for a, lg in zip(arrays, large)]
+        model = ref.fit_gap_model(arrays, members, **ref.gap_model_settings("split_censor"))
+        self.assertEqual((model.limit, model.censor), (ref.SPLIT_LIMIT, True))
+        plain = ref.fit_gap_model(censored, members)              # the large values as gaps, fitted plainly
+        np.testing.assert_array_equal(model.beta, plain.beta)
+        np.testing.assert_array_equal(model.rms, plain.rms)
+        clipped = ref.fit_gap_model(arrays, members, **ref.gap_model_settings("split"))
+        self.assertFalse(np.array_equal(model.rms, clipped.rms))
+        seed, move_seed = [99, 2, 1, 7], [99, 7, 2, 1, 7]
+        copy = [np.empty_like(a) for a in arrays]
+        ref.n2_copy(arrays, model, seed, copy, rescale="split_censor", move_seed=move_seed)
+        # the field with its large values missing is completed like a field with gaps, then
+        # transformed as the bulk of "split"; the moved values replace the copy where they land
+        completed = [np.empty_like(a) for a in arrays]
+        ref.complete_arrays(censored, plain, seed, completed)
+        first = [ref.fourier_surrogate(np.clip(completed[c], -ref.SPLIT_LIMIT, ref.SPLIT_LIMIT),
+                                       ref.draw_phases(n_t, seed), "unit", like=arrays[c]) for c in range(3)]
+        moves = ref.draw_moves(n, move_seed)
+        for c in range(3):
+            self.assertGreater(int(large[c].sum()), 500)
+            np.testing.assert_array_equal(np.isnan(copy[c]), np.isnan(arrays[c]))
+            landed, put = landed_values(arrays[c], moves)
+            np.testing.assert_array_equal(np.isfinite(landed).sum(axis=1), large[c].sum(axis=1))
+            np.testing.assert_array_equal(np.sort(np.where(put, copy[c], np.nan), axis=1), large_part(arrays[c]))
+            np.testing.assert_array_equal(copy[c], np.clip(np.where(put, landed, first[c]), -ns.Z_CLIP, ns.Z_CLIP))
+        # the bulk never sees a value beyond the limit: other large values at the same times (other
+        # heights, other signs) give the same model and the same copy except where they land
+        other = [np.where(lg, np.float32(-7.5) * np.sign(a), a).astype(np.float32) for a, lg in zip(arrays, large)]
+        model2 = ref.fit_gap_model(other, members, **ref.gap_model_settings("split_censor"))
+        np.testing.assert_array_equal(model2.beta, model.beta)
+        np.testing.assert_array_equal(model2.rms, model.rms)
+        copy2 = [np.empty_like(a) for a in arrays]
+        ref.n2_copy(other, model2, seed, copy2, rescale="split_censor", move_seed=move_seed)
+        for c in range(3):
+            landed, put = landed_values(arrays[c], moves)
+            np.testing.assert_array_equal(copy2[c][~put], copy[c][~put])
+            np.testing.assert_array_equal(np.sort(np.where(put, copy2[c], np.nan), axis=1), large_part(other[c]))
+        # ... which "split" does not do: there the clipped part stays, and its sign matters
+        copy3 = [np.empty_like(a) for a in arrays]
+        ref.n2_copy(arrays, clipped, seed, copy3, rescale="split", move_seed=move_seed)
+        ref.n2_copy(other, ref.fit_gap_model(other, members, **ref.gap_model_settings("split")), seed, copy2,
+                    rescale="split", move_seed=move_seed)
+        landed, put = landed_values(arrays[0], moves)
+        self.assertFalse(np.array_equal(copy2[0][~put], copy3[0][~put]))
+        # seeded, also with other block sizes (up to the rounding of the completion)
+        again = [np.empty_like(a) for a in arrays]
+        ref.n2_copy(arrays, model, seed, again, rescale="split_censor", move_seed=move_seed)
+        for c in range(3):
+            np.testing.assert_array_equal(again[c], copy[c])
+        ref.n2_copy(arrays, model, seed, again, rescale="split_censor", rows=7, cols=100,
+                    scratch=np.empty_like(arrays[0]), move_seed=move_seed)
+        np.testing.assert_allclose(again[0], copy[0], atol=2e-4)
+        np.testing.assert_array_equal(again[0][put], copy[0][put])
+        # no rounds: the large values are treated like the gaps (set to zero before the transform)
+        ref.n2_copy(arrays, None, seed, again, rounds=0, rescale="split_censor", move_seed=move_seed)
+        bulk1 = ref.fourier_surrogate(censored[1], ref.draw_phases(n_t, seed), "unit", like=arrays[1])
+        landed, put = landed_values(arrays[1], moves)
+        np.testing.assert_array_equal(again[1], np.clip(np.where(put, landed, bulk1), -ns.Z_CLIP, ns.Z_CLIP))
+        # refused: a model of another bulk
+        for m in (clipped, ref.fit_gap_model(arrays, members)):
+            with self.assertRaisesRegex(ValueError, "gap model does not fit"):
+                ref.n2_copy(arrays, m, seed, again, rescale="split_censor", move_seed=move_seed)
+        # the correlation between the two groups of sites, within the limit, is kept
+        long_rows, short_rows = range(0, 15), range(15, 30)
+        real = mean_pair_correlation(censored[0], long_rows, short_rows)
+        got = []
+        for k in range(3):
+            ref.n2_copy(arrays, model, [99, 2, k, 7], again, rescale="split_censor", move_seed=[99, 7, 2, k, 7])
+            got.append(mean_pair_correlation(np.where(np.abs(again[0]) <= ref.SPLIT_LIMIT, again[0], np.nan),
+                                             long_rows, short_rows))
+        self.assertAlmostEqual(float(np.mean(got)), real, delta=0.06)
+
+    def test_level_under_gaussian_noise(self):
+        # Gaussian fields have next to nothing beyond the limit: the copies of both split forms
+        # keep the spread and about the pair correlations; "split" is the unit copy up to a few values
+        n, n_t = 40, 4096
+        arrays = heavy_field(102, n, n_t, df=0)
+        f = ref.draw_phases(n_t, [102, 2, 0, 7])
+        unit = [np.empty_like(a) for a in arrays]
+        ref.surrogate_arrays(arrays, f, unit, "unit")
+        moves = ref.draw_moves(n, [102, 7, 2, 0, 7])
+        for form in ref.WHOLE_FORMS:
+            split = [np.empty_like(a) for a in arrays]
+            ref.surrogate_arrays(ref.bulk_arrays(arrays, censor=form == "split_censor"), f, split, form,
+                                 like=arrays, moves=moves)
+            for c in range(3):
+                if form == "split":
+                    # clipping changes the few large values by little; with "split_censor" (here
+                    # without completion, so the large values are set to zero) the change spreads
+                    # over all times like that of any gap
+                    self.assertLess(float(np.mean(np.abs(split[c] - unit[c]))), 0.04)
+                    self.assertLess(float(np.mean(np.abs(split[c] - unit[c]) > 0.25)), 0.01)
+                beyond = [float(np.mean(np.abs(a[c]) > ref.SPLIT_LIMIT)) for a in (arrays, unit, split)]
+                # the moved values plus the few values of the bulk copy beyond the limit
+                self.assertAlmostEqual(beyond[2], beyond[0] + beyond[1], delta=0.3 * beyond[1])
+                np.testing.assert_allclose(ref.robust_sd_rows(split[c]), 1.0, atol=0.015)
+                # pair correlations: slightly lower, because the moved values (about 3 % of the
+                # variance) no longer meet at the same times (with "split_censor" without completion
+                # also because the large values are set to zero in the bulk)
+                diffs = [correlation(split[c][i], split[c][j]) - correlation(arrays[c][i], arrays[c][j])
+                         for i in range(0, n, 7) for j in range(i + 1, n, 9)]
+                self.assertLess(max(np.abs(diffs)), 0.05)
+                self.assertLess(float(np.mean(diffs)), 0.0)
+                self.assertGreater(float(np.mean(diffs)), -0.045)
+
+    def test_large_values_of_different_sites_are_not_kept_together(self):
+        # an event: the same large values at the same times at every site. In the copy every site
+        # carries it at another time
+        n, n_t = 30, 2000
+        arrays = [np.clip(a, -2.9, 2.9) for a in heavy_field(103, n, n_t, df=0, rho=0.0)]
+        for a in arrays:
+            a[:, 700:720] = np.float32(7.0)
+        moves = ref.draw_moves(n, [103, 7, 2, 0, 7])
+        f = ref.draw_phases(n_t, [103, 2, 0, 7])
+        landed = ref.moved_large(arrays[0], moves)
+        np.testing.assert_array_equal(np.isfinite(landed).sum(axis=1), 20)
+        starts = np.argmax(np.isfinite(landed), axis=1)
+        self.assertGreater(len(set(starts.tolist())), n - 3)      # nearly every site at its own time
+        self.assertLessEqual(int(np.isfinite(landed).sum(axis=0).max()), 4)
+        # the field has a correlation near 0.33 from the event. In "split" the sites still share
+        # the clipped part of the event (20 values of 3 in 2000, a correlation near 0.06 in the
+        # copy), which goes through the common phases with the bulk; in "split_censor" (here
+        # without completion: set to zero) nothing of it is left
+        self.assertGreater(mean_pair_correlation(arrays[0], range(0, 15), range(15, 30)), 0.25)
+        corr = {}
+        for form in ref.WHOLE_FORMS:
+            y = ref.fourier_surrogate(ref.BulkArray(arrays[0], censor=form == "split_censor")[:, :], f, form,
+                                      like=arrays[0], moves=moves)
+            corr[form] = mean_pair_correlation(y, range(0, 15), range(15, 30))
+        self.assertLess(corr["split"], 0.13)
+        self.assertGreater(corr["split"], 0.03)
+        self.assertLess(abs(corr["split_censor"]), 0.03)
+
+
+def plain_neighbour_mean(matrix, z):
+    """Mean over the valid neighbours of every site and time (0 where there is none), and their number."""
+    v = np.isfinite(z)
+    count = matrix @ v.astype(np.float64)
+    return (matrix @ np.where(v, z, 0.0).astype(np.float64)) / np.maximum(count, 1), count
+
+
+def plain_regression(matrix, z, min_values=30):
+    """beta of every site on the mean of its valid neighbours (the rule of `fit_gap_model`)."""
+    m, count = plain_neighbour_mean(matrix, z)
+    v = np.isfinite(z)
+    m = np.where(v, m, 0.0)
+    sxm, smm = (np.where(v, z, 0.0) * m).sum(axis=1), (m * m).sum(axis=1)
+    ok = ((v & (count > 0.5)).sum(axis=1) >= min_values) & (smm > 0)
+    return np.where(ok, sxm / np.where(ok, smm, 1.0), 0.0)
+
+
+def plain_landing(valid, flags, moves):
+    """For every flagged cell (row, col) the column it lands on: `move_steps` places on, around
+    the ring of the row's valid times. Returns the list of (row, col, landing col)."""
+    out = []
+    for i in range(valid.shape[0]):
+        times = np.flatnonzero(valid[i])
+        if len(times) == 0:
+            continue
+        step = int(ref.move_steps(moves[i:i + 1], np.array([len(times)]))[0])
+        place = {int(t): k for k, t in enumerate(times)}
+        for t in np.flatnonzero(flags[i]):
+            out.append((i, int(t), int(times[(place[int(t)] + step) % len(times)])))
+    return out
+
+
+class TestResidualSplit(unittest.TestCase):
+    """The form "split_residual": what the neighbours do not explain moves, where it is large."""
+
+    @classmethod
+    def setUpClass(cls):
+        n, n_t = 24, 3000
+        arrays = heavy_field(310, n, n_t, df=3.0, rho=0.6)
+        rng = np.random.default_rng(311)
+        for a in arrays:
+            a[rng.random(a.shape) < 0.05] = np.nan
+            a[12:, :1200] = np.nan                                # half of the sites start late
+            a[5, 40] = np.float32(ns.Z_CLIP)                      # two values at the clip limit
+            a[7, 2000] = np.float32(-ns.Z_CLIP)
+        arrays[0][3] = np.nan                                     # a site without values in one component
+        missing = np.isnan(arrays[0][6]) | np.isnan(arrays[1][6]) | np.isnan(arrays[2][6])
+        for a in arrays:
+            a[6, missing] = np.nan                                # a site with the same valid times in all three
+        members = np.column_stack([np.arange(n)] + [(np.arange(n) + k) % n for k in (1, 2, 3, n - 3, n - 2, n - 1)])
+        members[20, 1:] = -1                                      # a site without neighbours
+        cls.arrays, cls.members, cls.n, cls.n_t = arrays, members, n, n_t
+        cls.matrix = ref.neighbour_matrix(members).toarray().astype(np.float64)
+        cls.model = ref.fit_gap_model(arrays, members, **ref.gap_model_settings("split_residual"))
+        cls.seed, cls.move_seed = [310, 2, 1, 7], [310, 7, 2, 1, 7]
+        cls.copy = [np.empty_like(a) for a in arrays]
+        ref.n2_copy(arrays, cls.model, cls.seed, cls.copy, rescale="split_residual", move_seed=cls.move_seed)
+
+    def test_what_is_moved_against_a_plain_computation(self):
+        model, split = self.model, self.model.residual
+        self.assertEqual((model.limit, model.censor, split.limit), (ref.SPLIT_LIMIT, True, ref.SPLIT_LIMIT))
+        for c, z in enumerate(self.arrays):
+            z = z.astype(np.float64)
+            censored = np.where(np.abs(z) > ref.SPLIT_LIMIT, np.nan, z)
+            beta0 = plain_regression(self.matrix, censored)
+            e0 = z - beta0[:, None] * plain_neighbour_mean(self.matrix, censored)[0]
+            sd = ref.robust_sd_rows(e0)
+            sd = np.where(np.isfinite(sd) & (sd > 0), sd, 1.0)
+            flags = np.abs(e0) > ref.SPLIT_LIMIT * sd[:, None]
+            np.testing.assert_array_equal(split.flags[c].toarray(), flags)
+            np.testing.assert_allclose(split.spread[c], sd, rtol=1e-5)
+            self.assertGreater(int(flags.sum()), 300)
+            rows, cols = np.nonzero(flags)                          # ordered by site, then time
+            np.testing.assert_array_equal(split.rows[c], rows)
+            np.testing.assert_array_equal(split.cols[c], cols)
+            np.testing.assert_array_equal(split.values[c], self.arrays[c][rows, cols])
+            bulk = np.where(flags, np.nan, z)
+            beta = plain_regression(self.matrix, bulk)
+            np.testing.assert_allclose(model.beta[c], beta, rtol=2e-5, atol=1e-6)
+            e = z - beta[:, None] * plain_neighbour_mean(self.matrix, bulk)[0]
+            np.testing.assert_allclose(split.residual[c], e[rows, cols], rtol=2e-4, atol=2e-5)
+            np.testing.assert_allclose(model.rms[c], np.sqrt(np.nansum(bulk ** 2, axis=1)
+                                                             / np.maximum(np.isfinite(bulk).sum(axis=1), 1)), rtol=1e-5)
+            # the bulk as the module reads it: the field with the moved values missing
+            got = split.bulk(self.arrays)[c]
+            np.testing.assert_array_equal(got[:, 100:900], np.where(flags, np.nan, self.arrays[c])[:, 100:900])
+            np.testing.assert_array_equal(got[3:11], np.where(flags, np.nan, self.arrays[c])[3:11])
+            with self.assertRaises(IndexError):
+                got[3, 4]
+        # the site without neighbours: its own values decide (the rule of "split_censor", in units of
+        # its own spread); the site without values has nothing to move
+        self.assertEqual(float(model.beta[1][20]), 0.0)
+        z = self.arrays[1][20].astype(np.float64)
+        np.testing.assert_array_equal(split.flags[1].toarray()[20], np.abs(z) > 3.0 * ref.robust_sd_rows(z[None])[0])
+        self.assertEqual(int(split.flags[0].toarray()[3].sum()), 0)
+        # a large value that the neighbours explain stays in the bulk; one they do not explain moves
+        # although it is within the limit
+        flags, z = split.flags[2].toarray(), self.arrays[2]
+        self.assertGreater(int((~flags & (np.abs(z) > ref.SPLIT_LIMIT)).sum()), 20)
+        self.assertGreater(int((flags & (np.abs(z) <= ref.SPLIT_LIMIT)).sum()), 20)
+
+    def test_copy_against_a_plain_computation(self):
+        model, split = self.model, self.model.residual
+        bulk = split.bulk(self.arrays)
+        completed = [np.empty_like(a) for a in self.arrays]
+        ref.complete_arrays(bulk, model, self.seed, completed)
+        factors = ref.draw_phases(self.n_t, self.seed)
+        moves = ref.draw_moves(self.n, self.move_seed)
+        for c in range(3):
+            first = ref.fourier_surrogate(completed[c], factors, "unit", like=self.arrays[c])
+            want = first.astype(np.float64).copy()
+            mean = plain_neighbour_mean(self.matrix, first)[0]
+            flags = split.flags[c].toarray()
+            landing = plain_landing(np.isfinite(self.arrays[c]), flags, moves)
+            self.assertEqual(len(landing), int(flags.sum()))
+            self.assertEqual(len({(i, t) for i, _, t in landing}), len(landing))     # one value per place
+            resid = dict(zip(zip(split.rows[c].tolist(), split.cols[c].tolist()), split.residual[c].tolist()))
+            n_whole = 0
+            for i, t0, t1 in landing:
+                value = float(self.arrays[c][i, t0])
+                if abs(value) >= ref.COPY_CLIP:                    # at the clip limit: lands whole
+                    want[i, t1] = value
+                    n_whole += 1
+                else:
+                    want[i, t1] = float(model.beta[c][i]) * mean[i, t1] + resid[i, t0]
+            self.assertGreaterEqual(n_whole, 2)
+            want = np.clip(want, -ref.COPY_CLIP, ref.COPY_CLIP)
+            np.testing.assert_array_equal(np.isnan(self.copy[c]), np.isnan(self.arrays[c]))
+            np.testing.assert_allclose(self.copy[c], want, atol=3e-5)
+            self.assertEqual(self.copy[c].dtype, np.float32)
+            # every series keeps the number of values it moves, and no moved value stays in place
+            put = np.zeros(flags.shape, dtype=bool)
+            put[[i for i, _, _ in landing], [t for _, _, t in landing]] = True
+            np.testing.assert_array_equal(put.sum(axis=1), flags.sum(axis=1))
+            self.assertTrue(all(t0 != t1 for _, t0, t1 in landing))
+        # the three components of a site move by the same number of places where their valid times agree
+        valid = [np.isfinite(a[6]) for a in self.arrays]
+        self.assertTrue(np.array_equal(valid[0], valid[1]) and np.array_equal(valid[1], valid[2]))
+        steps = set()
+        for c in range(3):
+            times = np.flatnonzero(valid[c])
+            place = {int(t): k for k, t in enumerate(times)}
+            steps |= {(place[t1] - place[t0]) % len(times)
+                      for i, t0, t1 in plain_landing(np.isfinite(self.arrays[c]),
+                                                     self.model.residual.flags[c].toarray(), moves) if i == 6}
+        self.assertEqual(len(steps), 1)
+
+    def test_seeds_blocks_and_refusals(self):
+        arrays, members, model = self.arrays, self.members, self.model
+        again = [np.empty_like(a) for a in arrays]
+        ref.n2_copy(arrays, model, self.seed, again, rescale="split_residual", move_seed=self.move_seed)
+        for c in range(3):
+            np.testing.assert_array_equal(again[c], self.copy[c])
+        # other blocks: the same moved values and landings, the copy up to the rounding of the completion
+        model2 = ref.fit_gap_model(arrays, members, cols=97, rows=5, scratch=np.empty_like(arrays[0]),
+                                   **ref.gap_model_settings("split_residual"))
+        for c in range(3):
+            np.testing.assert_array_equal(model2.residual.rows[c], model.residual.rows[c])
+            np.testing.assert_array_equal(model2.residual.cols[c], model.residual.cols[c])
+            np.testing.assert_allclose(model2.residual.residual[c], model.residual.residual[c], atol=2e-5)
+        np.testing.assert_allclose(model2.beta, model.beta, rtol=1e-5, atol=1e-7)
+        ref.n2_copy(arrays, model2, self.seed, again, rescale="split_residual", rows=7, cols=100,
+                    scratch=np.empty_like(arrays[0]), move_seed=self.move_seed)
+        for c in range(3):
+            np.testing.assert_allclose(again[c], self.copy[c], atol=5e-4)
+        # other moves: other landings, the same bulk
+        ref.n2_copy(arrays, model, self.seed, again, rescale="split_residual", move_seed=[310, 7, 2, 2, 7])
+        differs = again[1] != self.copy[1]
+        self.assertGreater(int((differs & np.isfinite(again[1])).sum()), 300)
+        self.assertLess(float(differs[np.isfinite(again[1])].mean()), 0.06)
+        # without rounds: the moved values are treated like the gaps (zero before the transform)
+        ref.n2_copy(arrays, model, self.seed, again, rounds=0, rescale="split_residual", move_seed=self.move_seed)
+        np.testing.assert_array_equal(np.isnan(again[2]), np.isnan(arrays[2]))
+        self.assertFalse(np.array_equal(again[2], self.copy[2]))
+        # refused: the model of another form, no model, no moves, the arrays of the field as output,
+        # the form anywhere but in n2_copy
+        for m in (ref.fit_gap_model(arrays, members, **ref.gap_model_settings("split_censor")),
+                  ref.fit_gap_model(arrays, members), None):
+            for rounds in (ref.COMPLETION_ROUNDS, 0):
+                with self.assertRaisesRegex(ValueError, "needs the gap model of that form"):
+                    ref.n2_copy(arrays, m, self.seed, again, rounds, "split_residual", move_seed=self.move_seed)
+        with self.assertRaisesRegex(ValueError, "gap model does not fit"):
+            ref.n2_copy(arrays, model, self.seed, again, rescale="split_censor", move_seed=self.move_seed)
+        with self.assertRaisesRegex(ValueError, "cannot be written into the arrays of the field"):
+            ref.n2_copy(arrays, model, self.seed, arrays, rescale="split_residual", move_seed=self.move_seed)
+        with self.assertRaises(ValueError):
+            ref.n2_copy(arrays, model, self.seed, again, rescale="split_residual")
+        with self.assertRaisesRegex(ValueError, "made by n2_copy only"):
+            ref.surrogate_arrays(arrays, ref.draw_phases(self.n_t, self.seed), again, "split_residual",
+                                 moves=ref.draw_moves(self.n, self.move_seed))
+        with self.assertRaisesRegex(ValueError, "N1 copies use the split form 'split' only"):
+            ref.site_phase_arrays(arrays, self.seed, again, "split_residual", move_seed=self.move_seed)
+        with self.assertRaisesRegex(ValueError, "residual=True needs"):
+            ref.fit_gap_model(arrays, members, limit=3.0, residual=True)
+
+    def test_coherent_event_does_not_come_back_coherent(self):
+        # the same large values at the same times at every site: no neighbour within the limit is
+        # left to explain them, so every site moves them on its own
+        n, n_t = 30, 2000
+        arrays = [np.clip(a, -2.9, 2.9) for a in heavy_field(103, n, n_t, df=0, rho=0.0)]
+        for a in arrays:
+            a[:, 700:720] = np.float32(7.0)
+        members = np.column_stack([np.arange(n)] + [(np.arange(n) + k) % n for k in range(1, 9)])
+        model = ref.fit_gap_model(arrays, members, **ref.gap_model_settings("split_residual"))
+        for c in range(3):
+            flags = model.residual.flags[c].toarray()
+            self.assertTrue(flags[:, 700:720].all())
+            np.testing.assert_allclose(model.residual.residual[c][np.isin(model.residual.cols[c], np.arange(700, 720))],
+                                       7.0)
+        copy = [np.empty_like(a) for a in arrays]
+        ref.n2_copy(arrays, model, [103, 2, 0, 7], copy, rescale="split_residual", move_seed=[103, 7, 2, 0, 7])
+        self.assertGreater(mean_pair_correlation(arrays[0], range(0, 15), range(15, 30)), 0.25)
+        self.assertLess(abs(mean_pair_correlation(copy[0], range(0, 15), range(15, 30))), 0.03)
+        large = copy[0] > 5.0
+        np.testing.assert_array_equal(large.sum(axis=1) >= 18, True)       # every site still has its values ...
+        self.assertLessEqual(int(large.sum(axis=0).max()), 5)             # ... but not at the same times
+
+    def test_level_under_gaussian_noise(self):
+        # Gaussian noise: few values move, and the copy is close to the first form in spread and in
+        # the correlation between sites
+        n, n_t = 40, 4096
+        arrays = heavy_field(102, n, n_t, df=0)
+        members = np.column_stack([np.arange(n)] + [(np.arange(n) + k) % n for k in range(1, 9)])
+        model = ref.fit_gap_model(arrays, members, **ref.gap_model_settings("split_residual"))
+        copy = [np.empty_like(a) for a in arrays]
+        ref.n2_copy(arrays, model, [102, 2, 0, 7], copy, rescale="split_residual", move_seed=[102, 7, 2, 0, 7])
+        for c in range(3):
+            self.assertLess(len(model.residual.rows[c]) / (n * n_t), 0.006)
+            np.testing.assert_allclose(ref.robust_sd_rows(copy[c]), 1.0, atol=0.03)
+            diffs = [correlation(copy[c][i], copy[c][j]) - correlation(arrays[c][i], arrays[c][j])
+                     for i in range(0, n, 7) for j in range(i + 1, n, 9)]
+            self.assertLess(max(np.abs(diffs)), 0.05)
 
 
 if __name__ == "__main__":

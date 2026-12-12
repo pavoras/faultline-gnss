@@ -42,7 +42,26 @@ Method, per lag
      statistic of the station stage), of a height drawn uniformly from
      `--offset-height` with a random sign. They are added after the scaling
      to unit robust spread and before the clip. Offsets shared between
-     sites are not part of the noise.
+     sites are not part of the noise. A lobe is as wide as the noise is
+     coloured: round(lag / grid step) grid times, which is the lag itself
+     except at lags that are not a multiple of the grid step (15 instead of
+     14 days and 28 instead of 30 days on the grids of the station stage);
+     the width is stored as `noise_width_grid_times`. The offsets of the
+     three components of a site are independent of each other. A real
+     equipment change moves all components of a station at once; this is
+     not modelled, and its effect on the ratio is not measured (with the
+     leave-one-out rule one site alone cannot make a detection, so it could
+     act only through coincidences of two sites).
+     Heavy tails shared by a region (`--regional-tail-df D`, default 0 =
+     none; a limit model, see below): the sites are divided into four
+     regions (the quadrants made by the median latitude and longitude). For
+     every region and grid time one scale factor sqrt(D / chi-square(D)) is
+     drawn, white in time and shared by the three components; every site's
+     series, at unit robust spread, is multiplied with the factor of its
+     region and brought to unit robust spread again (before offsets and the
+     clip). With Gaussian noise the sites of a region then have Student
+     tails with D degrees of freedom whose large values fall on the same
+     grid times.
   3. Thresholds: the `--percentiles` of each statistic of the first
      realisation's real field, per neighbourhood kind.
   4. Counts above each threshold (events, linked as in the network stage,
@@ -64,13 +83,108 @@ Verdict per row
   no_reference  ratio below `--min-ratio`: no valid N2 reference there
   undetermined  fewer than `--min-count` real events in all realisations
                 together, or fewer than two realisations
+The same rule is applied to the single detections (columns
+`real_detections`, `n2_over_real_detections` and its standard error,
+`verdict_detections`, `correction_detections`). Linked events and detections
+can disagree: copies with the right number of events can have too few
+detections per event. The reference is right only where both ratios are.
 A statistic that cannot be evaluated anywhere at a lag (no neighbourhood
 with three valid sites, e.g. a small network at a long lag) has no row; it
 is listed under `streams_without_values` in the JSON file.
 
 Form of the copies: `--rescale` is passed to faultline.reference ("unit",
-"original", or "rank" = every site and component keeps its valid values
-exactly, put back by rank after the phase step).
+"original", "rank" = every site and component keeps its valid values
+exactly, put back by rank after the phase step, or one of the three split
+forms). In "split" and "split_censor" every value beyond +-3 is moved whole,
+by a circular move within the site's valid times drawn for every site on its
+own, and replaces the copy's value where it lands; the rest (the bulk) goes
+through the phases as in "unit". The two differ in the bulk at the original
+times of the moved values: "split" keeps the value clipped to +-3 there,
+"split_censor" treats it as missing and fills it by the gap completion. In
+"split_residual" what moves is the part of a value that the site's regional
+neighbours do not explain, where that part is beyond 3 of its robust
+standard deviations; it is added to what the neighbours explain in the copy
+at the time it lands on (faultline.reference). "split_censor" and
+"split_residual" are for N2 only (refused with `--reference n1`). The limit
+and the kind of move are recorded as `split_limit` and `split_move` ("whole"
+or "residual"). The oracle copies of "split_censor" and "split_residual" are
+those of "split" (the complete field, clipped, through the same phases, with
+the moved values of the field with gaps): an exact completion of a value
+that the form removes on purpose is not defined, so n2_over_oracle of these
+two forms contains the effect of the form as well as the error of the
+completion.
+
+One output directory holds one check: a run into a directory whose
+`reference_check.json` was made with other settings (any of them: form of
+the copies, noise, seed, numbers of realisations and copies, percentiles,
+lags, injected events, ...) is refused, and nothing is written, unless
+`--force` is given (the files are then replaced).
+
+Gain of the copies from coherent events (`--inject-events N`, default 0 =
+none). The noise has no events, so the table above cannot show how much of a
+real coherent event comes back in the copies and raises the reference. With
+this option every realisation is used a second time: N events are added to
+the field, each at a site and a start time drawn uniformly, as the value
+`--inject-height` (units of z) added to all three components of all sites
+within `--inject-radius-km` of that site, the same at every one of
+`--inject-duration-lags` x lag consecutive grid times (a box in space and
+time; events that overlap add; the field is clipped again at the z limit).
+The field with the events and copies of it (same seeds as the copies of the
+field without) are counted with the same thresholds. `event_gain.csv` gives
+per lag, neighbourhood kind, statistic and percentile the events of the
+field and of the copies, each without and with the injected events, and the
+gain of the copies as a fraction of the gain of the field, with a jackknife
+standard error over the realisations. A fraction of 0 means the copies do
+not notice the events; at 1 the reference rises by as much as the data, and
+the events cannot be seen against it. The counts are of linked events, so
+the measure compares forms of copies on the same fields and seeds; it is not
+the probability of detecting an injected event. Where the gain of the field
+is zero or negative (possible at the lower percentile: an injected box can
+join noise events nearby into one linked event, so the count of linked
+events need not rise) the fraction is not defined and is left empty (None
+in the JSON file); its standard error is left empty also when the gain of
+the field summed over all realisations but one is not positive for some
+realisation. The first table is not changed by the option. No oracle copies
+are made of the field with events.
+
+Recall of the injected events (`--recall`, with `--inject-events`). The
+gain above counts linked events and does not say whether an event would
+still be found. The recall does: for every statistic and percentile, K is
+the mean number of detections per field without events above the threshold
+of that percentile. The level of the copies is the value that the pooled
+detections of all copies exceed K times per copy (the smallest level at
+which the copies give at most the field's false-alarm count; no level where
+the copies do not have that many detections above the lowest percentile,
+which is the floor of the stored detections). It is taken twice: from the
+copies of the field without events and from the copies of the field with
+events. An injected event is recalled at a level if the field with events
+has a detection above it at one of the event's sites during the event; only
+events with at least 3 valid sites (east component, first grid time of the
+event) count.
+`event_recall.csv` gives per lag, neighbourhood kind, statistic and
+percentile (all but the lowest) K, the recall at the field's own threshold,
+the two levels, the detections of the field without events above each level
+as a fraction of K (`false_alarm_factor_*`: 1 for a reference at the right
+level, above 1 where the level is too low), the two recalls and their
+difference `recall_drop`, with jackknife standard errors over the
+realisations. `criterion` is `met` where the drop is at most 0.02 or at most
+two standard errors (events in the data do not raise the reference enough to
+hide themselves), `not_met` otherwise, `undetermined` where a level does not
+exist. Rows `all` are means over the statistics of a neighbourhood kind (the
+false alarms summed). `--recall-events-series N1,N2,...` repeats the
+injection, the copies and the rows for further numbers of events per field
+(column `events_per_field`); the gain table belongs to `--inject-events`.
+Without `--recall` nothing of this is computed, and with it the other
+tables are unchanged.
+
+Limit models. A check with `--regional-tail-df` is marked `limit_model` in
+its settings. Heavy tails that neighbouring sites share at the same times
+are outside the null of every form of copy (the common phases make the
+shared part Gaussian, and the split forms place large values independently
+per site), so the copies have far too few extremes under this noise by
+construction. The model states that limit in numbers; it is not a noise
+model under which the level has to hold, and the collecting script leaves
+it out of the least favourable model.
 
 `--reference n1` checks the N1 copies instead (independent phases per site,
 `reference.site_phase_arrays`; no gap completion). N1 removes every relation
@@ -84,14 +198,21 @@ Output directory (default <run>/reference_check)
   reference_check.csv    the table
   reference_check.json   settings, seeds, thresholds, coverage and all counts
                          (events and detections, per realisation and copy)
-Both files are rewritten after every lag.
+  event_gain.csv         with `--inject-events`: the gain from injected events
+  event_recall.csv       with `--recall`: the recall of the injected events
+The files are rewritten after every lag.
 
 Random numbers: the field of realisation r at a lag is drawn from the seed
 list [seed, 4, r, lag]; copy k of it uses [seed, 5, r, k, lag] (and
 [seed, 5, r, k, lag, round] in the gap completion); the offsets of
 realisation r come from [seed, 6, r, lag], a stream of their own, so the
-fields without offsets do not depend on the offset settings. The result
-depends only on the settings, not on chunk sizes.
+fields without offsets do not depend on the offset settings. In the split
+forms the moves of copy k come from [seed, 8, r, k, lag]; the injected events
+of realisation r come from [seed, 9, r, lag] (each number of events of a
+series draws from the start of that stream); the regional scale factors of
+realisation r come from [seed, 10, r, lag]. The copies of the field with
+events use the seeds of the copies of the field without. The result depends
+only on the settings, not on chunk sizes.
 
 Memory: arrays of sites x grid times above 64 MB are temporary files under
 <out>/tmp; one such array is held in memory while a component of the
@@ -102,6 +223,7 @@ Example
 """
 import argparse
 import csv
+import json
 import os
 import sys
 import time
@@ -120,12 +242,17 @@ from faultline import reference as ref  # noqa: E402
 from faultline.lock import LOCK_MJD  # noqa: E402
 import lineA_network_stage as net  # noqa: E402
 
-CHECK_VERSION = "lineA-reference-check-0.2"
+CHECK_VERSION = "lineA-reference-check-0.5"
 COMPONENTS = ns.COMPONENTS
 IN_MEMORY_BYTES = 64e6
 FIELD_STREAM = 4                  # seed lists [seed, 4, realisation, lag]
 COPY_STREAM = 5                   # seed lists [seed, 5, realisation, copy, lag]
 OFFSET_STREAM = 6                 # seed lists [seed, 6, realisation, lag]
+MOVE_STREAM = 8                   # seed lists [seed, 8, realisation, copy, lag] (7 is used by the network stage)
+INJECT_STREAM = 9                 # seed lists [seed, 9, realisation, lag]
+REGION_STREAM = 10                # seed lists [seed, 10, realisation, lag]: scale factors shared by a region
+RECALL_MIN_SITES = 3              # an injected event counts for the recall with at least this many valid sites
+RECALL_DROP = 0.02                # recall criterion: the drop may be this large, or two standard errors
 MA_SHARE = 0.7                    # share of the moving-average part of the noise in time
 NODE_SPACING = 1.15               # spacing of the noise nodes in units of the correlation length
 KERNEL_REACH = 3.0                # the kernel is cut at this many correlation lengths
@@ -271,6 +398,8 @@ def add_offsets(x, width, rate, heights, rng):
 
     x : float (n_series, n_times), one component of the field
     width : the lag in grid times; every lobe is `width` grid times wide
+        (the script passes round(lag / grid step), so on a grid whose step
+        does not divide the lag a lobe is not exactly one lag wide)
     rate : expected number of offsets per series and grid time
     heights : (lowest, highest) height of a lobe; drawn uniformly between them
     rng : numpy Generator used for nothing else
@@ -305,10 +434,25 @@ def add_offsets(x, width, rate, heights, rng):
     return int(len(series))
 
 
+N_REGIONS = 4
+
+
+def site_regions(xyz):
+    """Region of every site for the noise with heavy tails shared by a region:
+    the four quadrants made by the median latitude and the median longitude
+    of the sites (0..3 = 2 x [latitude above the median] + [longitude above
+    the median])."""
+    xyz = np.asarray(xyz, dtype=np.float64)
+    lat = np.degrees(np.arcsin(np.clip(xyz[:, 2], -1.0, 1.0)))
+    lon = np.degrees(np.arctan2(xyz[:, 1], xyz[:, 0]))
+    return ((lat > np.median(lat)).astype(np.int64) * 2 + (lon > np.median(lon)).astype(np.int64))
+
+
 class NoiseModel:
     """The synthetic noise of one network: weights of the spatial parts and the settings."""
 
-    def __init__(self, xyz, lengths_km, shares, common_share, noise="gaussian", student_df=3.0):
+    def __init__(self, xyz, lengths_km, shares, common_share, noise="gaussian", student_df=3.0,
+                 regional_tail_df=0.0):
         lengths_km = [float(x) for x in lengths_km]
         shares = [float(x) for x in shares]
         if len(lengths_km) != len(shares):
@@ -325,8 +469,22 @@ class NoiseModel:
         self.weights = [kernel_weights(self.xyz, L) for L in lengths_km]
         self.shares, self.common_share, self.own_share = shares, float(common_share), own
         self.noise, self.student_df = noise, float(student_df)
+        self.regional_tail_df = float(regional_tail_df)
+        if self.regional_tail_df < 0:
+            raise ValueError("the degrees of freedom of the regional scale factor must not be negative")
+        self.region = site_regions(self.xyz)
 
-    def component(self, n_times, width, rng, rows=1000, cols=1024, offsets=None):
+    def regional_scale(self, n_times, rng):
+        """Scale factors shared by the sites of a region: float32 (N_REGIONS,
+        n_times), sqrt(df / chi-square(df)) drawn independently for every
+        region and grid time (white in time); None when the model has none.
+        One draw serves the three components of a realisation."""
+        if self.regional_tail_df <= 0:
+            return None
+        df = self.regional_tail_df
+        return np.sqrt(df / rng.chisquare(df, size=(N_REGIONS, int(n_times)))).astype(np.float32)
+
+    def component(self, n_times, width, rng, rows=1000, cols=1024, offsets=None, regional=None):
         """One component of the complete field: float32 (n_sites, n_times),
         unit robust spread per site, clipped at the z limit. The random
         numbers are drawn in blocks of `rows` series; `cols` only limits the
@@ -335,7 +493,11 @@ class NoiseModel:
         offsets : None, or (rate per grid time, (lowest, highest) height,
         Generator): offsets at single sites (`add_offsets`, lobes `width`
         grid times wide), added after the scaling and before the clip. They
-        use their own Generator, so `rng` is left as without them."""
+        use their own Generator, so `rng` is left as without them.
+        regional : None, or the factors of `regional_scale`: every site's
+        series, at unit robust spread, is multiplied with the factor of its
+        region and brought to unit robust spread again (before the offsets
+        and the clip)."""
         x = np.zeros((self.n_sites, n_times), dtype=np.float32)
         for r0 in range(0, self.n_sites, rows):                 # own noise
             r1 = min(r0 + rows, self.n_sites)
@@ -357,6 +519,11 @@ class NoiseModel:
         for r0 in range(0, self.n_sites, rows):
             sd = ref.robust_sd_rows(x[r0:r0 + rows])
             x[r0:r0 + rows] /= np.where(sd > 0, sd, 1.0)[:, None].astype(np.float32)
+        if regional is not None:
+            for r0 in range(0, self.n_sites, rows):
+                block = x[r0:r0 + rows] * regional[self.region[r0:r0 + rows]]
+                sd = ref.robust_sd_rows(block)
+                x[r0:r0 + rows] = block / np.where(sd > 0, sd, 1.0)[:, None].astype(np.float32)
         if offsets is not None:
             add_offsets(x, width, *offsets)
         np.clip(x, -ns.Z_CLIP, ns.Z_CLIP, out=x)
@@ -395,11 +562,13 @@ def percentile_levels(field, neighbourhoods, percentiles, max_cells=LEVEL_CELLS,
     return levels
 
 
-def count_field(field, neighbourhoods, levels, grid, lag, chunk=None):
+def count_field(field, neighbourhoods, levels, grid, lag, chunk=None, tables_out=None):
     """Events and detections above every threshold, per stream.
 
     Returns stream -> int array (2, n_levels): row 0 events (detections
-    linked as in the network stage), row 1 detections.
+    linked as in the network stage), row 1 detections. tables_out : None, or
+    a dict that receives stream -> table of the detections above the lowest
+    threshold (`network_stage.detect_field`).
     """
     out = {}
     for kind, nb in neighbourhoods.items():
@@ -408,6 +577,8 @@ def count_field(field, neighbourhoods, levels, grid, lag, chunk=None):
         tables, _ = ns.detect_field(ns.ArrayField(*field), {kind: nb}, levels[kind], chunk, 10 ** 12)
         for stream, t in tables.items():
             thr = levels[kind][t["stat"]]
+            if tables_out is not None:
+                tables_out[stream] = t
             events = ns.event_count_curve(t, nb.members, grid, lag, thr)
             detections = [int((t["value"] > x).sum()) for x in thr]
             out[stream] = np.array([events, detections], dtype=np.int64)
@@ -417,8 +588,12 @@ def count_field(field, neighbourhoods, levels, grid, lag, chunk=None):
 def jackknife_ratio(num, den):
     """Ratio sum(num) / sum(den) over realisations with its jackknife standard error.
 
-    num, den : (n_realisations,). Returns (ratio, standard error); NaN where
-    the denominator is zero or, for the error, with fewer than two realisations.
+    num, den : (n_realisations,). Returns (ratio, standard error); the ratio
+    is NaN where sum(den) is not positive (zero, or negative, which a gain
+    from injected events can be), the error also with fewer than two
+    realisations or where the sum of den over all realisations but one is
+    not positive for some realisation. NaN is written as an empty cell and as
+    null (None) in the JSON file.
     """
     num, den = np.asarray(num, dtype=np.float64), np.asarray(den, dtype=np.float64)
     n = len(num)
@@ -452,26 +627,34 @@ def table_rows(lag, counts, percentiles, min_ratio, min_count):
                 ratio, se = jackknife_ratio(n2[:, 0], real[:, 0])
                 ratio_o, se_o = jackknife_ratio(n2[:, 0], oracle[:, 0])
                 oracle_real, _ = jackknife_ratio(oracle[:, 0], real[:, 0])
-                ratio_d, _ = jackknife_ratio(n2[:, 1], real[:, 1])
+                ratio_d, se_d = jackknife_ratio(n2[:, 1], real[:, 1])
                 ratio_od, _ = jackknife_ratio(n2[:, 1], oracle[:, 1])
-                n_real = float(real[:, 0].sum())
-                if len(real) < 2 or n_real < min_count or not np.isfinite(ratio) or ratio <= 0:
-                    verdict, correction = "undetermined", float("nan")
-                elif ratio < min_ratio:
-                    verdict, correction = "no_reference", float("nan")
-                else:
-                    verdict, correction = "ok", 1.0 / ratio
+                n_real, n_real_d = float(real[:, 0].sum()), float(real[:, 1].sum())
+                verdict, correction = verdict_of(ratio, n_real, len(real), min_ratio, min_count)
+                verdict_d, correction_d = verdict_of(ratio_d, n_real_d, len(real), min_ratio, min_count)
                 rows.append({"lag": int(lag), "neighbourhood": kind, "statistic": stat, "percentile": float(pct),
                              "real_events": n_real, "n2_over_real": ratio, "n2_over_real_se": se,
                              "n2_over_oracle": ratio_o, "n2_over_oracle_se": se_o,
                              "oracle_over_real": oracle_real, "n2_over_real_detections": ratio_d,
-                             "n2_over_oracle_detections": ratio_od, "verdict": verdict, "correction": correction})
+                             "n2_over_oracle_detections": ratio_od, "verdict": verdict, "correction": correction,
+                             "real_detections": n_real_d, "n2_over_real_detections_se": se_d,
+                             "verdict_detections": verdict_d, "correction_detections": correction_d})
     return rows
+
+
+def verdict_of(ratio, n_real, n_realisations, min_ratio, min_count):
+    """Verdict and correction of one ratio copies/field (see the docstring of the module)."""
+    if n_realisations < 2 or n_real < min_count or not np.isfinite(ratio) or ratio <= 0:
+        return "undetermined", float("nan")
+    if ratio < min_ratio:
+        return "no_reference", float("nan")
+    return "ok", 1.0 / ratio
 
 
 COLUMNS = ("lag", "neighbourhood", "statistic", "percentile", "real_events", "n2_over_real", "n2_over_real_se",
            "n2_over_oracle", "n2_over_oracle_se", "oracle_over_real", "n2_over_real_detections",
-           "n2_over_oracle_detections", "verdict", "correction")
+           "n2_over_oracle_detections", "verdict", "correction", "real_detections", "n2_over_real_detections_se",
+           "verdict_detections", "correction_detections")
 
 
 def json_ready(o):
@@ -487,15 +670,268 @@ def json_ready(o):
     return o
 
 
-def write_table(path, rows):
+def write_table(path, rows, columns=COLUMNS):
     tmp = path + ".tmp"
     with open(tmp, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
-        w.writerow(COLUMNS)
-        for r in rows:
+        w.writerow(columns)
+        for r in rows:                                          # four digits, the percentile in full (99.999)
             w.writerow(["" if isinstance(r[k], float) and not np.isfinite(r[k])
-                        else ("%.4g" % r[k] if isinstance(r[k], float) else r[k]) for k in COLUMNS])
+                        else (("%.10g" if k == "percentile" else "%.4g") % r[k] if isinstance(r[k], float) else r[k])
+                        for k in columns])
     os.replace(tmp, path)
+
+
+# ---------------------------------------------------------------------------
+# injected coherent events
+# ---------------------------------------------------------------------------
+
+def draw_events(n_events, n_sites, n_times, duration, rng):
+    """Centre sites and first grid times of `n_events` events, both uniform:
+    the site over all sites, the first time over the times at which the
+    whole duration fits into the grid. Returns two int arrays; all sites are
+    drawn before all times."""
+    site = rng.integers(0, n_sites, int(n_events))
+    start = rng.integers(0, max(1, n_times - int(duration) + 1), int(n_events))
+    return site, start
+
+
+def event_sites(xyz, site, radius_km):
+    """The sites of every event: sorted indices of the sites within
+    `radius_km` of the centre site (the centre included), one array per event."""
+    xyz = np.asarray(xyz, dtype=np.float64)
+    tree = cKDTree(xyz)
+    reach = float(ns.chord_of_km(radius_km))
+    return [np.sort(np.asarray(tree.query_ball_point(xyz[i], reach), dtype=np.int64))
+            for i in np.asarray(site).tolist()]
+
+
+def inject_events(field, xyz, site, start, duration, radius_km, height):
+    """Add coherent events to a field, in place.
+
+    field : three float32 arrays (n_sites, n_times), NaN where missing
+    xyz : unit vectors of the sites; site, start : from `draw_events`
+    Every event adds `height` to the three components of all sites within
+    `radius_km` of its centre site (the centre included) at the grid times
+    start .. start + duration - 1. Missing values stay missing, events that
+    overlap add, and the field is clipped at the z limit again. Returns the
+    number of valid values that were changed, per component.
+    """
+    changed = [0, 0, 0]
+    n_times = field[0].shape[1]
+    for rows, t0 in zip(event_sites(xyz, site, radius_km), np.asarray(start).tolist()):
+        t1 = min(t0 + int(duration), n_times)
+        for c in range(3):
+            block = np.asarray(field[c][rows, t0:t1], dtype=np.float32) + np.float32(height)
+            field[c][rows, t0:t1] = np.clip(block, -ns.Z_CLIP, ns.Z_CLIP)
+            changed[c] += int(np.isfinite(block).sum())
+    return changed
+
+
+GAIN_COLUMNS = ("lag", "neighbourhood", "statistic", "percentile", "field_events", "field_events_injected",
+                "copy_events", "copy_events_injected", "gain_field", "gain_copies", "gain_copies_over_gain_field",
+                "gain_ratio_se")
+
+
+def gain_rows(lag, plain, injected, percentiles):
+    """Rows of the table of the gain from injected events, one lag.
+
+    plain, injected : kind of field ("real", "n2") -> stream -> array
+        (n_realisations, 2, n_levels), for the copies the mean over the
+        copies of a realisation; the fields without and with the events.
+    The event counts are sums over the realisations. The gain is the count
+    with the events minus the count without; the ratio of the two gains has
+    a jackknife standard error over the realisations. The ratio is NaN where
+    the gain of the field is not positive (`jackknife_ratio`), its error also
+    where a sum over all realisations but one is not positive.
+    """
+    rows = []
+    streams = sorted(plain["real"])
+    for kind in ns.NEIGHBOURHOODS:
+        groups = [(s[len(kind) + 1:], [s]) for s in streams if s.startswith(kind + "_")]
+        groups.append(("all", [s for s in streams if s.startswith(kind + "_")]))
+        for stat, members in groups:
+            if not members:
+                continue
+            for q, pct in enumerate(percentiles):
+                f0, c0 = (sum(plain[k][s][:, 0, q] for s in members) for k in ("real", "n2"))
+                f1, c1 = (sum(injected[k][s][:, 0, q] for s in members) for k in ("real", "n2"))
+                ratio, se = jackknife_ratio(c1 - c0, f1 - f0)
+                rows.append({"lag": int(lag), "neighbourhood": kind, "statistic": stat, "percentile": float(pct),
+                             "field_events": float(f0.sum()), "field_events_injected": float(f1.sum()),
+                             "copy_events": float(c0.sum()), "copy_events_injected": float(c1.sum()),
+                             "gain_field": float((f1 - f0).sum()), "gain_copies": float((c1 - c0).sum()),
+                             "gain_copies_over_gain_field": ratio, "gain_ratio_se": se})
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# recall of injected events at the level of the copies
+# ---------------------------------------------------------------------------
+
+RECALL_COLUMNS = ("lag", "neighbourhood", "statistic", "percentile", "events_per_field", "events_used",
+                  "false_alarms_per_field", "recall_field_level", "level_plain", "level_with_events",
+                  "false_alarm_factor_plain", "false_alarm_factor_with_events", "recall_plain", "recall_plain_se",
+                  "recall_with_events", "recall_with_events_se", "recall_drop", "recall_drop_se", "criterion")
+
+
+def event_maxima(tables, sites_of_events, start, duration):
+    """Largest detection value of every stream inside the box of every event.
+
+    tables : stream -> table of `detect_field` (of the field with the events)
+    Returns stream -> float array (n_events,): the largest value among the
+    detections whose centre site is one of the event's sites and whose grid
+    time is start .. start + duration - 1; -inf where there is none.
+    """
+    out = {}
+    for stream, t in tables.items():
+        best = np.full(len(sites_of_events), -np.inf)
+        for i, (rows, t0) in enumerate(zip(sites_of_events, np.asarray(start).tolist())):
+            inside = (t["t"] >= t0) & (t["t"] < t0 + int(duration))
+            if inside.any():
+                inside &= np.isin(t["site"], rows)
+                if inside.any():
+                    best[i] = float(t["value"][inside].max())
+        out[stream] = best
+    return out
+
+
+def level_of_copies(values, owner, count_per_field, n_fields, leave_out=None):
+    """The level at which copies give `count_per_field` detections per field.
+
+    values : detection values of all copies of all realisations, sorted
+        downwards; owner : the realisation of each; n_fields : number of
+        copies pooled (realisations x copies), after leaving one realisation
+        out if `leave_out` is given
+    Returns the value at the (0-based) index floor(count_per_field x
+    n_fields) of the sorted values: the smallest level at which the mean
+    number of detections per copy is at most `count_per_field`. NaN when the
+    copies do not have that many detections above the floor.
+    """
+    if leave_out is not None:
+        values = values[owner != leave_out]
+    k = int(np.floor(count_per_field * n_fields))
+    return float(values[k]) if k < len(values) else float("nan")
+
+
+def recall_of_stream(level, plain, copies_plain, copies_events, maxima, used, n_copies):
+    """Recall of the injected events in one stream at one percentile.
+
+    level : the threshold of the percentile (from the first field without events)
+    plain : list over realisations of the detection values of the field
+        without events
+    copies_plain, copies_events : (values sorted downwards, realisation of
+        each) of the copies of the field without and with the events
+    maxima : list over realisations of the largest detection value inside
+        each event's box (field with events); used : the same shape, True for
+        the events that count
+    Returns a dict: K (detections of the field without events above `level`,
+    mean per realisation), the recall at `level`, the two levels of the
+    copies, the number of detections of the field without events above each
+    as a fraction of K, the two recalls and their difference, each with a
+    jackknife standard error over the realisations.
+    """
+    n = len(plain)
+
+    def measure(leave_out=None):
+        keep = [r for r in range(n) if r != leave_out]
+        K = float(np.mean([(plain[r] > level).sum() for r in keep]))
+        hit = np.concatenate([maxima[r][used[r]] for r in keep])
+        res = {"K": K, "events_used": len(hit),
+               "recall_field_level": float((hit > level).mean()) if len(hit) else float("nan")}
+        for tag, (values, owner) in (("plain", copies_plain), ("with_events", copies_events)):
+            T = level_of_copies(values, owner, K, len(keep) * n_copies, leave_out)
+            res["level_" + tag] = T
+            ok = np.isfinite(T) and len(hit) > 0
+            res["recall_" + tag] = float((hit > T).mean()) if ok else float("nan")
+            res["factor_" + tag] = (float(np.mean([(plain[r] > T).sum() for r in keep])) / K
+                                    if np.isfinite(T) and K > 0 else float("nan"))
+        res["drop"] = res["recall_plain"] - res["recall_with_events"]
+        return res
+
+    out = measure()
+    out["parts"] = [measure(r) for r in range(n)] if n > 1 else []
+    out.update(_jackknife_se(out["parts"]))
+    return out
+
+
+def _jackknife_se(parts):
+    """Jackknife standard errors of the recalls and of their difference from
+    the estimates with one realisation left out (NaN with fewer than two, or
+    where one of them is not defined)."""
+    n, out = len(parts), {}
+    for key in ("recall_plain", "recall_with_events", "drop"):
+        v = np.array([p[key] for p in parts], dtype=np.float64)
+        out[key + "_se"] = (float(np.sqrt((n - 1.0) / n * ((v - v.mean()) ** 2).sum()))
+                            if n > 1 and np.isfinite(v).all() else float("nan"))
+    return out
+
+
+def pooled(values):
+    """values : list over realisations of lists over copies of value arrays.
+    Returns (all values sorted downwards, the realisation of each)."""
+    owner = np.concatenate([np.full(len(v), r, dtype=np.int64) for r, lst in enumerate(values) for v in lst]
+                           or [np.zeros(0, dtype=np.int64)])
+    allv = np.concatenate([v for lst in values for v in lst] or [np.zeros(0, dtype=np.float32)])
+    order = np.argsort(-allv, kind="stable")
+    return allv[order], owner[order]
+
+
+def recall_rows(lag, levels, percentiles, kept, n_events, n_copies):
+    """Rows of the recall table of one lag and one number of events per field.
+
+    levels : kind -> statistic -> thresholds; kept : dict with, per stream,
+        "plain" [realisation] values, "copies_plain" and "copies_events"
+        [realisation][copy] values, "maxima" [realisation] (n_events,), and
+        "valid" [realisation] (n_events,) number of valid sites of each event
+    The lowest percentile is the floor of the detections and has no row. The
+    row `all` of a neighbourhood kind is the mean over its statistics of the
+    recalls and factors (the false alarms per field are summed, the levels
+    left empty); its standard errors come from the same jackknife, applied to
+    the mean.
+    """
+    rows = []
+    used = [v >= RECALL_MIN_SITES for v in kept["valid"]]
+    for kind in ns.NEIGHBOURHOODS:
+        streams = [s for s in sorted(kept["plain"]) if s.startswith(kind + "_")]
+        if not streams:
+            continue
+        pools = {s: (pooled(kept["copies_plain"][s]), pooled(kept["copies_events"][s])) for s in streams}
+        for q, pct in enumerate(percentiles):
+            if q == 0:
+                continue
+            got = []
+            for s in streams:
+                res = recall_of_stream(float(levels[kind][s[len(kind) + 1:]][q]), kept["plain"][s], pools[s][0],
+                                       pools[s][1], kept["maxima"][s], used, n_copies)
+                got.append(res)
+                rows.append(_recall_row(lag, kind, s[len(kind) + 1:], pct, n_events, res))
+            keys = ("recall_field_level", "recall_plain", "recall_with_events", "drop", "factor_plain",
+                    "factor_with_events")
+            mean = {"K": float(np.sum([g["K"] for g in got])), "events_used": got[0]["events_used"],
+                    "level_plain": float("nan"), "level_with_events": float("nan")}
+            mean.update({key: float(np.mean([g[key] for g in got])) for key in keys})
+            mean.update(_jackknife_se([{key: float(np.mean([g["parts"][r][key] for g in got])) for key in keys}
+                                       for r in range(len(got[0]["parts"]))]))
+            rows.append(_recall_row(lag, kind, "all", pct, n_events, mean))
+    return rows
+
+
+def _recall_row(lag, kind, stat, pct, n_events, res):
+    drop, se = res["drop"], res["drop_se"]
+    if not np.isfinite(drop) or res["events_used"] < 1:
+        criterion = "undetermined"
+    else:
+        criterion = "met" if drop <= max(RECALL_DROP, 2.0 * se if np.isfinite(se) else 0.0) else "not_met"
+    return {"lag": int(lag), "neighbourhood": kind, "statistic": stat, "percentile": float(pct),
+            "events_per_field": int(n_events), "events_used": int(res["events_used"]),
+            "false_alarms_per_field": res["K"], "recall_field_level": res["recall_field_level"],
+            "level_plain": res["level_plain"], "level_with_events": res["level_with_events"],
+            "false_alarm_factor_plain": res["factor_plain"],
+            "false_alarm_factor_with_events": res["factor_with_events"],
+            "recall_plain": res["recall_plain"], "recall_plain_se": res["recall_plain_se"],
+            "recall_with_events": res["recall_with_events"], "recall_with_events_se": res["recall_with_events_se"],
+            "recall_drop": drop, "recall_drop_se": se, "criterion": criterion}
 
 
 # ---------------------------------------------------------------------------
@@ -524,58 +960,157 @@ def check_lag(run, lag, sites, neighbourhoods, model, settings, work, masks=None
     copy = [work.array("copy_%s" % c, shape) for c in COMPONENTS]
     n1 = settings.get("reference", "n2") == "n1"
     completion = settings["rounds"] > 0 and not n1
-    scratch = work.array("scratch", shape) if completion else None
+    residual_form = settings["rescale"] == "split_residual"
+    scratch = work.array("scratch", shape) if completion or residual_form else None
     percentiles = settings["percentiles"]
     seed = settings["seed"]
     offset_rate = float(settings.get("offset_rate_per_year", 0.0)) * step / ref.DAYS_PER_YEAR   # per grid time
+    rescale = settings["rescale"]
+    split = rescale in ref.SPLIT_FORMS
+    oracle_form = "split" if rescale in ref.N2_ONLY_FORMS else rescale   # see the docstring of the module
+    n_inject = int(settings.get("inject_events", 0))
+    recall = bool(settings.get("recall", False)) and n_inject > 0
+    densities = [n_inject] + [int(x) for x in settings.get("recall_events_series", [])] if recall else []
+    kept = {d: {k: {} for k in ("plain", "copies_plain", "copies_events", "maxima")} for d in densities}
+    for d in densities:
+        kept[d]["valid"] = []
+    duration = min(n_times, max(1, int(round(float(settings.get("inject_duration_lags", 1.0)) * width))))
     levels = None
     acc = {k: {} for k in ("real", "n2", "oracle")}
+    acc_injected = {k: {} for k in ("real", "n2")}
+    injected_values = []
+
+    def count(field, tables=None):
+        return count_field(field, neighbourhoods, levels, grid, lag, settings["chunk"], tables)
+
+    def values_of(tables):
+        return {stream: np.sort(t["value"]) for stream, t in tables.items()}
+
+    def count_copies(r, oracle, values=None):
+        """Counts of the copies of `real` (realisation r) and, if asked for, of the oracle copies.
+        values : None, or a list that receives the detection values of every copy (stream -> array)."""
+        got = {"n2": [], "oracle": []}
+        gap_model = None
+        if completion or residual_form:
+            gap_model = ref.fit_gap_model(real, neighbourhoods["regional"].members, scratch=scratch,
+                                          **ref.gap_model_settings(rescale))
+        for k in range(settings["copies"]):
+            copy_seed = [seed, COPY_STREAM, r, k, lag]
+            move_seed = [seed, MOVE_STREAM, r, k, lag]
+            if n1:
+                ref.site_phase_arrays(real, copy_seed, copy, rescale, move_seed=move_seed)
+            else:
+                ref.n2_copy(real, gap_model, copy_seed, copy, settings["rounds"], rescale, scratch=scratch,
+                            move_seed=move_seed)
+            tables = {} if values is not None else None
+            got["n2"].append(count(copy, tables))
+            if values is not None:
+                values.append(values_of(tables))
+            if not oracle:
+                continue
+            if n1:
+                ref.site_phase_arrays(full, copy_seed, copy, oracle_form, like=real, move_seed=move_seed)
+            else:
+                ref.surrogate_arrays(full, ref.draw_phases(n_times, copy_seed), copy, oracle_form, like=real,
+                                     moves=ref.draw_moves(sites.n_sites, move_seed) if split else None)
+            got["oracle"].append(count(copy))
+        return got
+
+    def keep(target, got):
+        for kind_of_field, lst in got.items():
+            for stream in lst[0]:
+                target[kind_of_field].setdefault(stream, []).append(np.stack([g[stream] for g in lst]))
+
+    def set_gaps():
+        for c in range(3):
+            for r0 in range(0, sites.n_sites, 2048):
+                real[c][r0:r0 + 2048] = np.where(masks[c][r0:r0 + 2048], full[c][r0:r0 + 2048], np.float32(np.nan))
+
+    def add(target, per_stream):
+        for stream, v in per_stream.items():
+            target.setdefault(stream, []).append(v)
+
     for r in range(settings["realisations"]):
         rng = np.random.default_rng([seed, FIELD_STREAM, r, lag])
         offsets = None
         if offset_rate > 0:
             offsets = (offset_rate, settings["offset_height"], np.random.default_rng([seed, OFFSET_STREAM, r, lag]))
+        regional = model.regional_scale(n_times, np.random.default_rng([seed, REGION_STREAM, r, lag]))
         for c in range(3):
-            x = model.component(n_times, width, rng, offsets=offsets)
-            full[c][:] = x
-            for r0 in range(0, sites.n_sites, 2048):
-                real[c][r0:r0 + 2048] = np.where(masks[c][r0:r0 + 2048], x[r0:r0 + 2048], np.float32(np.nan))
-            del x
+            full[c][:] = model.component(n_times, width, rng, offsets=offsets, regional=regional)
+        set_gaps()
         if levels is None:
             levels = percentile_levels(real, neighbourhoods, percentiles)
-        got = {"real": [count_field(real, neighbourhoods, levels, grid, lag, settings["chunk"])],
-               "n2": [], "oracle": []}
-        gap_model = ref.fit_gap_model(real, neighbourhoods["regional"].members) if completion else None
-        for k in range(settings["copies"]):
-            copy_seed = [seed, COPY_STREAM, r, k, lag]
-            if n1:
-                ref.site_phase_arrays(real, copy_seed, copy, settings["rescale"])
-            else:
-                ref.n2_copy(real, gap_model, copy_seed, copy, settings["rounds"], settings["rescale"],
-                            scratch=scratch)
-            got["n2"].append(count_field(copy, neighbourhoods, levels, grid, lag, settings["chunk"]))
-            if n1:
-                ref.site_phase_arrays(full, copy_seed, copy, settings["rescale"], like=real)
-            else:
-                ref.surrogate_arrays(full, ref.draw_phases(n_times, copy_seed), copy, settings["rescale"],
-                                     like=real)
-            got["oracle"].append(count_field(copy, neighbourhoods, levels, grid, lag, settings["chunk"]))
-        for kind_of_field, lst in got.items():
-            for stream in lst[0]:
-                acc[kind_of_field].setdefault(stream, []).append(np.stack([g[stream] for g in lst]))
-    # (realisations, copies, 2, levels); the table uses the mean over the copies
-    counts = {k: {s: np.stack(v) for s, v in a.items()} for k, a in acc.items()}
-    means = {k: {s: v.mean(axis=1) for s, v in a.items()} for k, a in counts.items()}
+        tables = {} if recall else None
+        values = [] if recall else None
+        got = {"real": [count(real, tables)]}
+        got.update(count_copies(r, oracle=True, values=values))
+        keep(acc, got)
+        if recall:
+            plain = values_of(tables)
+            copies_plain = {stream: [v[stream] for v in values] for stream in plain}
+        for i, n_events in enumerate([n_inject] if n_inject > 0 and not recall else densities):
+            if i > 0:
+                set_gaps()                                      # the field without events again
+            where = draw_events(n_events, sites.n_sites, n_times, duration,
+                                np.random.default_rng([seed, INJECT_STREAM, r, lag]))
+            changed = inject_events(real, sites.xyz, *where, duration, settings["inject_radius_km"],
+                                    settings["inject_height"])
+            tables = {} if recall else None
+            values = [] if recall else None
+            got = {"real": [count(real, tables)], "n2": count_copies(r, oracle=False, values=values)["n2"]}
+            if i == 0:                                          # the gain table: the first number of events
+                injected_values.append(changed)
+                keep(acc_injected, got)
+            if recall:
+                rows_of = event_sites(sites.xyz, where[0], settings["inject_radius_km"])
+                k = kept[n_events]
+                add(k["plain"], plain)
+                add(k["copies_plain"], copies_plain)
+                add(k["copies_events"], {stream: [v[stream] for v in values] for stream in plain})
+                add(k["maxima"], event_maxima(tables, rows_of, where[1], duration))
+                k["valid"].append(np.array([int(np.isfinite(np.asarray(real[0][rows, t0])).sum())
+                                            for rows, t0 in zip(rows_of, where[1].tolist())], dtype=np.int64))
+
+    def stacked(a):
+        """(realisations, copies, 2, levels) per stream, and the mean over the copies."""
+        counts = {k: {s: np.stack(v) for s, v in d.items()} for k, d in a.items()}
+        return counts, {k: {s: v.mean(axis=1) for s, v in d.items()} for k, d in counts.items()}
+
+    counts, means = stacked(acc)
     rows = table_rows(lag, means, percentiles, settings["min_ratio"], settings["min_count"])
     missing = ["%s_%s" % (kind, stat) for kind in neighbourhoods for stat in ns.STATISTICS
                if stat not in levels[kind]]
-    return {"lag": int(lag), "n_times": n_times, "grid_step_days": step, "noise_width_grid_times": width,
-            "offsets_per_site_and_grid_time": offset_rate,
-            "coverage": coverage_summary(masks), "streams_without_values": missing,
-            "thresholds": {kind: {s: v.tolist() for s, v in d.items()} for kind, d in levels.items()},
-            "counts_layout": "stream -> [realisation][copy][0 = events, 1 = detections][percentile]",
-            "counts": {k: {s: v.tolist() for s, v in a.items()} for k, a in counts.items()},
-            "rows": rows, "seconds": round(time.perf_counter() - t_start, 1)}
+    entry = {"lag": int(lag), "n_times": n_times, "grid_step_days": step, "noise_width_grid_times": width,
+             "offsets_per_site_and_grid_time": offset_rate,
+             "coverage": coverage_summary(masks), "streams_without_values": missing,
+             "thresholds": {kind: {s: v.tolist() for s, v in d.items()} for kind, d in levels.items()},
+             "counts_layout": "stream -> [realisation][copy][0 = events, 1 = detections][percentile]",
+             "counts": {k: {s: v.tolist() for s, v in a.items()} for k, a in counts.items()},
+             "rows": rows}
+    if n_inject > 0:
+        counts_injected, means_injected = stacked(acc_injected)
+        entry["injected"] = {"events_per_realisation": n_inject, "duration_grid_times": duration,
+                             "valid_values_changed_per_realisation_and_component": injected_values,
+                             "counts": {k: {s: v.tolist() for s, v in a.items()}
+                                        for k, a in counts_injected.items()}}
+        entry["gain_rows"] = gain_rows(lag, means, means_injected, percentiles)
+    if recall:
+        entry["recall_rows"] = [row for d in densities
+                                for row in recall_rows(lag, levels, percentiles, kept[d], d, settings["copies"])]
+        entry["recall_events_used"] = {str(d): int(sum(int((v >= RECALL_MIN_SITES).sum()) for v in kept[d]["valid"]))
+                                       for d in densities}
+    entry["seconds"] = round(time.perf_counter() - t_start, 1)
+    return entry
+
+
+def settings_changed(before, now):
+    """Names of the settings in which a stored check differs from the present
+    one. Everything is compared, the lags included; a setting that one of
+    the two does not have counts as different."""
+    now = json.loads(json.dumps(json_ready(now)))
+    return sorted(k for k in set(before) | set(now)
+                  if k != "own_share" and before.get(k, "<absent>") != now.get(k, "<absent>"))
 
 
 def parse_floats(text):
@@ -596,11 +1131,21 @@ def main(argv=None):
     ap.add_argument("--corr-length-km", default="130,30", help="kernel widths of the spatially correlated parts")
     ap.add_argument("--corr-share", default="0.20,0.15", help="their shares of the variance")
     ap.add_argument("--common-share", type=float, default=0.10, help="share of the common-mode part")
-    ap.add_argument("--percentiles", default="99,99.9", help="threshold levels, percentiles of the real field")
+    ap.add_argument("--regional-tail-df", type=float, default=0.0,
+                    help="heavy tails shared by a region (limit model): degrees of freedom of a scale factor per "
+                         "grid time shared by all sites of a quadrant of the network; 0 = none")
+    ap.add_argument("--percentiles", default="99,99.9,99.99,99.999",
+                    help="threshold levels, percentiles of the real field; the lowest is the floor of the "
+                         "detections")
     ap.add_argument("--rounds", type=int, default=ref.COMPLETION_ROUNDS, help="rounds of the gap completion")
     ap.add_argument("--rescale", default="unit", choices=list(ref.RESCALE_MODES),
-                    help="form of the copies: unit or original robust spread, or rank (every site and "
-                         "component keeps its valid values exactly)")
+                    help="form of the copies: unit or original robust spread, rank (every site and "
+                         "component keeps its valid values exactly), or a split form (values beyond +-%g moved "
+                         "whole in time per site; the bulk through the phases, at their original times "
+                         "clipped (split) or filled by the gap completion (split_censor, N2 only); "
+                         "split_residual, N2 only: the part of a value that the neighbours do not explain is "
+                         "moved where it is beyond %g of its robust standard deviations)"
+                         % (ref.SPLIT_LIMIT, ref.SPLIT_LIMIT))
     ap.add_argument("--reference", default="n2", choices=["n1", "n2"],
                     help="copies to check: n2 (common phases, gaps completed) or n1 (independent phases per "
                          "site; meaningful only with noise that has no part shared between sites, i.e. "
@@ -609,6 +1154,20 @@ def main(argv=None):
                     help="offsets at single sites per site, component and year (Poisson process); 0 = none")
     ap.add_argument("--offset-height", default="3,13",
                     help="lowest and highest height of the two lobes of an offset, in units of z before the clip")
+    ap.add_argument("--inject-events", type=int, default=0,
+                    help="coherent events added to every field for the gain table (event_gain.csv); 0 = none")
+    ap.add_argument("--inject-height", type=float, default=5.0, help="height of an injected event in units of z")
+    ap.add_argument("--inject-radius-km", type=float, default=100.0,
+                    help="an injected event is added at all sites within this distance of its centre site")
+    ap.add_argument("--inject-duration-lags", type=float, default=1.0, help="duration of an injected event in lags")
+    ap.add_argument("--recall", action="store_true",
+                    help="with --inject-events: recall of the injected events at the level of the copies made "
+                         "from the field without and with the events (event_recall.csv)")
+    ap.add_argument("--recall-events-series", default="",
+                    help="with --recall: further numbers of events per field, comma-separated; each gets its "
+                         "own injection, copies and rows of the recall table")
+    ap.add_argument("--force", action="store_true",
+                    help="replace results made with other settings in the output directory")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--min-ratio", type=float, default=0.7, help="below it there is no valid N2 reference")
     ap.add_argument("--min-count", type=float, default=30.0, help="real events needed for a verdict")
@@ -644,43 +1203,98 @@ def main(argv=None):
         ap.error("--offset-height must be two values, lowest,highest, not negative")
     if not 0 <= args.offset_rate_per_year < float("inf"):
         ap.error("--offset-rate-per-year must not be negative")
-    settings = {"version": CHECK_VERSION, "run": run,
+    if args.inject_events < 0 or args.inject_radius_km < 0 or args.inject_duration_lags <= 0:
+        ap.error("--inject-events and --inject-radius-km must not be negative, --inject-duration-lags positive")
+    if args.reference == "n1" and args.rescale in ref.N2_ONLY_FORMS:
+        ap.error("--rescale %s is for N2 copies only (it needs the gap completion or the neighbours); N1 copies "
+                 "use --rescale split" % args.rescale)
+    try:
+        recall_series = [int(x) for x in args.recall_events_series.split(",") if x.strip()]
+    except ValueError:
+        recall_series = [-1]
+    if min(recall_series + [1]) < 1 or len(set(recall_series + [args.inject_events])) != len(recall_series) + 1:
+        ap.error("--recall-events-series must be different positive whole numbers, other than --inject-events")
+    if (args.recall or recall_series) and args.inject_events < 1:
+        ap.error("--recall needs --inject-events")
+    if recall_series and not args.recall:
+        ap.error("--recall-events-series needs --recall")
+    if args.recall and len(percentiles) < 2:
+        ap.error("--recall needs at least two percentiles: the lowest is the floor of the detections")
+    if args.regional_tail_df < 0:
+        ap.error("--regional-tail-df must not be negative")
+    split = args.rescale in ref.SPLIT_FORMS
+    settings = {"version": CHECK_VERSION, "run": run, "lags": [int(x) for x in lags],
                 "network": os.path.abspath(args.network) if args.network else None,
                 "pass": args.pas if args.network else "A", "seed": args.seed,
                 "realisations": args.realisations, "copies": args.copies, "noise": args.noise,
-                "student_df": args.student_df, "corr_length_km": parse_floats(args.corr_length_km),
+                "student_df": args.student_df,
+                "regional_tail_df": args.regional_tail_df, "regional_tail_regions": "quadrants" if
+                args.regional_tail_df > 0 else None, "limit_model": args.regional_tail_df > 0,
+                "corr_length_km": parse_floats(args.corr_length_km),
                 "corr_share": parse_floats(args.corr_share), "common_share": args.common_share,
                 "time_colour": {"moving_average_share": MA_SHARE, "moving_average_lags": 1,
                                 "autoregressive_efolding_lags": 2},
                 "offset_rate_per_year": args.offset_rate_per_year, "offset_height": offset_height,
                 "offset_lobes": "two adjacent lobes of opposite sign, each one lag wide, added before the clip",
                 "percentiles": percentiles, "reference": args.reference, "rounds": args.rounds,
-                "rescale": args.rescale,
+                "rescale": args.rescale, "split_limit": ref.SPLIT_LIMIT if split else None,
+                "split_move": ref.SPLIT_MOVES[args.rescale] if split else None,
+                "inject_events": args.inject_events, "recall": bool(args.recall),
+                "recall_events_series": recall_series, "recall_min_sites": RECALL_MIN_SITES,
+                "recall_drop_allowed": RECALL_DROP, "inject_height": args.inject_height,
+                "inject_radius_km": args.inject_radius_km, "inject_duration_lags": args.inject_duration_lags,
+                "inject_shape": "the height added to the three components of all sites within the radius of a "
+                                "centre site, at consecutive grid times; centre site and first time uniform",
                 "min_ratio": args.min_ratio, "min_count": args.min_count, "chunk": args.chunk,
                 "seed_lists": {"field": "[seed, %d, realisation, lag]" % FIELD_STREAM,
                                "copy": "[seed, %d, realisation, copy, lag]" % COPY_STREAM,
                                "completion_round": "[seed, %d, realisation, copy, lag, round]" % COPY_STREAM,
-                               "offsets": "[seed, %d, realisation, lag]" % OFFSET_STREAM}}
+                               "offsets": "[seed, %d, realisation, lag]" % OFFSET_STREAM,
+                               "moves": "[seed, %d, realisation, copy, lag]" % MOVE_STREAM,
+                               "injected_events": "[seed, %d, realisation, lag]" % INJECT_STREAM,
+                               "regional_scale": "[seed, %d, realisation, lag]" % REGION_STREAM}}
+    stored = os.path.join(out, "reference_check.json")
+    if os.path.isfile(stored) and not args.force:
+        differing = settings_changed(net.read_json(stored).get("settings", {}), settings)
+        if differing:
+            ap.error("the output directory holds a check made with other settings (%s); use another --out, or "
+                     "--force to replace it" % ", ".join(differing))
     os.makedirs(out, exist_ok=True)
     _, lat, lon = net.read_stations(run)
     sites = ns.Sites(lat, lon)
     neighbourhoods = ns.build_neighbourhoods(sites.xyz)
     try:
         model = NoiseModel(sites.xyz, settings["corr_length_km"], settings["corr_share"], args.common_share,
-                           args.noise, args.student_df)
+                           args.noise, args.student_df, args.regional_tail_df)
     except ValueError as e:
         ap.error(str(e))
     settings["own_share"] = model.own_share
     summary = {"settings": settings, "n_stations": len(lat), "n_sites": sites.n_sites, "lags": {}}
-    rows = []
+    if settings["limit_model"]:
+        print("limit model (heavy tails shared by a region): reported, not part of the least favourable model",
+              flush=True)
+    rows, gains, recalls = [], [], []
+    gain_path = os.path.join(out, "event_gain.csv")
+    recall_path = os.path.join(out, "event_recall.csv")
+    for path in (gain_path, recall_path):                       # of an earlier run with injected events
+        if os.path.isfile(path):
+            os.remove(path)
     work = Workspace(os.path.join(out, "tmp"))
     try:
         for lag in lags:
             entry = check_lag(run, lag, sites, neighbourhoods, model, settings, work)
             work.close()
             rows.extend(entry.pop("rows"))
+            gains.extend(entry.pop("gain_rows", []))
+            recalls.extend(entry.pop("recall_rows", []))
             summary["lags"][str(lag)] = entry
             summary["rows"] = rows
+            if args.inject_events > 0:
+                summary["gain_rows"] = gains
+                write_table(gain_path, gains, GAIN_COLUMNS)
+            if args.recall:
+                summary["recall_rows"] = recalls
+                write_table(recall_path, recalls, RECALL_COLUMNS)
             summary["seconds"] = round(time.perf_counter() - t_all, 1)
             net.write_json(os.path.join(out, "reference_check.json"), json_ready(summary))
             write_table(os.path.join(out, "reference_check.csv"), rows)

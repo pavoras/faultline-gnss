@@ -1122,8 +1122,11 @@ class TestScript(unittest.TestCase):
         key0, unit = stored(out)
         self.assertEqual(key0["n2_rescale"], "unit")
         self.assertNotIn("n1_rescale", key0)                  # as before the form of N1 could be chosen
-        # the other form in the same output folder: computed anew
-        got = self.script.main(args + ["--n2-rescale", "rank"])
+        # the other form in the same output folder: refused, and with --force computed anew
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            self.script.main(args + ["--n2-rescale", "rank"])
+        self.assertEqual(stored(out)[0]["n2_rescale"], "unit")
+        got = self.script.main(args + ["--n2-rescale", "rank", "--force"])
         self.assertEqual((got["n1_rescale"], got["n2_rescale"]), ("rank", "rank"))
         key, rank = stored(out)
         self.assertEqual(key["n2_rescale"], "rank")
@@ -1153,19 +1156,19 @@ class TestScript(unittest.TestCase):
                     np.testing.assert_array_equal(rank["%s__%s" % (kind, stream)][copy], curve,
                                                   err_msg="%s %d %s" % (kind, copy, stream))
         # the form of N1 alone: N1 as in the default run, N2 as in the rank run
-        got = self.script.main(args + ["--n2-rescale", "rank", "--n1-rescale", "unit"])
+        got = self.script.main(args + ["--n2-rescale", "rank", "--n1-rescale", "unit", "--force"])
         self.assertEqual((got["n1_rescale"], got["n2_rescale"]), ("unit", "rank"))
         key, mixed = stored(out)
         self.assertEqual((key["n1_rescale"], key["n2_rescale"]), ("unit", "rank"))
         self.assertTrue(same(mixed, unit, "n1") and same(mixed, rank, "n2"))
         # back to the defaults in the same output folder: computed anew, equal to the default run
-        got = self.script.main(args)
+        got = self.script.main(args + ["--force"])
         self.assertEqual((got["n1_rescale"], got["n2_rescale"]), ("unit", "unit"))
         key, back = stored(out)
         self.assertEqual(key, key0)
         self.assertTrue(same(back, unit, "n1") and same(back, unit, "n2"))
         # naming the default form of N1 is the same setting as leaving it out
-        self.script.main(args + ["--n1-rescale", "unit"])
+        self.script.main(args + ["--n1-rescale", "unit", "--force"])
         self.assertEqual(stored(out)[0], key0)
         # ... and the full default run has the same counts
         with np.load(os.path.join(self.run_dir, "network", "lag14", "reference_A.npz")) as f:
@@ -1173,6 +1176,110 @@ class TestScript(unittest.TestCase):
                 np.testing.assert_array_equal(f[k], back[k])
         with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
             self.script.main(args + ["--n1-rescale", "other"])
+
+    def test_split_forms_of_the_copies(self):
+        # the two split forms: N1 copies are "split" in both; the stored N2 counts are those of the
+        # module's copies with the moves from [seed, 7, 2, copy, lag]
+        def stored(out):
+            with np.load(os.path.join(out, "lag14", "reference_A.npz")) as f:
+                return json.loads(str(f["key"])), {k: f[k] for k in f.files if "__" in k}
+
+        def same(a, b, kind):
+            return all(np.array_equal(a[k], b[k]) for k in a if k.startswith(kind + "__"))
+
+        out = os.path.join(self.tmp.name, "net_split")
+        args = self.args + ["--out", out, "--lags", "14", "--passes", "A"]
+        got = self.script.main(args + ["--n2-rescale", "split"])
+        self.assertEqual((got["n1_rescale"], got["n2_rescale"], got["split_limit"], got["split_move"]),
+                         ("split", "split", ref.SPLIT_LIMIT, "whole"))
+        key, split = stored(out)
+        self.assertEqual((key["n2_rescale"], key["split_limit"], key["split_move"]), ("split", ref.SPLIT_LIMIT, "whole"))
+        self.assertIsNone(self.summary["split_move"])
+        # the second form: refused in the same folder, computed anew with --force
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            self.script.main(args + ["--n2-rescale", "split_censor"])
+        got = self.script.main(args + ["--n2-rescale", "split_censor", "--force"])
+        self.assertEqual((got["n1_rescale"], got["n2_rescale"]), ("split", "split_censor"))
+        key, censor = stored(out)
+        self.assertEqual((key["n2_rescale"], key["n1_rescale"], key["split_move"]), ("split_censor", "split", "whole"))
+        self.assertTrue(same(censor, split, "real") and same(censor, split, "n1"))
+        self.assertFalse(same(censor, split, "n2"))
+        grid = np.load(os.path.join(self.run_dir, "lag14", "grid.npy"))
+        members = {name: np.load(os.path.join(out, "members_%s.npy" % name)) for name in ns.NEIGHBOURHOODS}
+        nbs = {name: ns.Neighbourhood(name, m) for name, m in members.items()}
+        arrays = [np.load(os.path.join(out, "lag14", "zA_%s.npy" % c)) for c in "ENU"]
+        model = ref.fit_gap_model(arrays, members["regional"], **ref.gap_model_settings("split_censor"))
+        dst = [np.empty(arrays[0].shape, dtype=np.float32) for _ in range(3)]
+        ref.n2_copy(arrays, model, [7, 2, 1, 14], dst, rescale="split_censor", move_seed=[7, ref.MOVE_KIND, 2, 1, 14])
+        tables, _ = ns.detect_field(ns.ArrayField(*dst), nbs)
+        for stream, t in tables.items():
+            curve = ns.event_count_curve(t, members[t["neighbourhood"]], grid, 14, ns.DEFAULT_THRESHOLDS[t["stat"]])
+            np.testing.assert_array_equal(censor["n2__%s" % stream][1], curve, err_msg=stream)
+        # N1 copies cannot be "split_censor"
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            self.script.main(args + ["--n2-rescale", "split_censor", "--n1-rescale", "split_censor", "--force"])
+        # a split form stored with the earlier kind of move (no split_move in its key) is another form
+        path = os.path.join(out, "lag14", "reference_A.npz")
+        with np.load(path) as f:
+            parts = {k: f[k] for k in f.files}
+        old = json.loads(str(parts["key"]))
+        del old["split_move"]
+        parts["key"] = np.array(json.dumps(old, sort_keys=True))
+        np.savez(path, **parts)
+        found = self.script.other_forms(out, {"n1": 1, "n2": 1, "n1_rescale": "split", "n2_rescale": "split_censor"})
+        self.assertEqual(sorted((kind, form) for _, kind, form, _ in found),
+                         [("n1", "split (move: excess)"), ("n2", "split_censor (move: excess)")])
+
+    def test_residual_form_of_the_n2_copies(self):
+        # "split_residual": N1 copies are "split"; the stored N2 counts are those of the module's
+        # copies, with the gap model of the form (also without rounds of completion)
+        def stored(out):
+            with np.load(os.path.join(out, "lag14", "reference_A.npz")) as f:
+                return json.loads(str(f["key"])), {k: f[k] for k in f.files if "__" in k}
+
+        out = os.path.join(self.tmp.name, "net_residual")
+        args = self.args + ["--out", out, "--lags", "14", "--passes", "A"]
+        got = self.script.main(args + ["--n2-rescale", "split_residual"])
+        self.assertEqual((got["n1_rescale"], got["n2_rescale"], got["split_move"], got["n2_split_move"]),
+                         ("split", "split_residual", "whole", "residual"))
+        self.assertEqual(self.summary["n2_split_move"], None)
+        key, counts = stored(out)
+        self.assertEqual((key["n2_rescale"], key["n1_rescale"], key["split_move"], key["n2_split_move"],
+                          key["split_limit"]), ("split_residual", "split", "whole", "residual", ref.SPLIT_LIMIT))
+        self.assertFalse(os.path.exists(os.path.join(out, "tmp", "gap_model_%d.npy" % os.getpid())))
+        grid = np.load(os.path.join(self.run_dir, "lag14", "grid.npy"))
+        members = {name: np.load(os.path.join(out, "members_%s.npy" % name)) for name in ns.NEIGHBOURHOODS}
+        nbs = {name: ns.Neighbourhood(name, m) for name, m in members.items()}
+        arrays = [np.load(os.path.join(out, "lag14", "zA_%s.npy" % c)) for c in "ENU"]
+        model = ref.fit_gap_model(arrays, members["regional"], **ref.gap_model_settings("split_residual"))
+        dst = [np.empty(arrays[0].shape, dtype=np.float32) for _ in range(3)]
+
+        def curves(rounds):
+            ref.n2_copy(arrays, model, [7, 2, 1, 14], dst, rounds, "split_residual",
+                        move_seed=[7, ref.MOVE_KIND, 2, 1, 14])
+            tables, _ = ns.detect_field(ns.ArrayField(*dst), nbs)
+            return {stream: ns.event_count_curve(t, members[t["neighbourhood"]], grid, 14,
+                                                 ns.DEFAULT_THRESHOLDS[t["stat"]]) for stream, t in tables.items()}
+
+        for stream, curve in curves(ref.COMPLETION_ROUNDS).items():
+            np.testing.assert_array_equal(counts["n2__%s" % stream][1], curve, err_msg=stream)
+        # the work array in a file (a large field) gives the same counts
+        with mock.patch.object(self.script, "IN_MEMORY_BYTES", 0):
+            self.script.main(args + ["--n2-rescale", "split_residual", "--force"])
+        self.assertEqual(os.listdir(os.path.join(out, "tmp")) if os.path.isdir(os.path.join(out, "tmp")) else [], [])
+        again = stored(out)[1]
+        for k in counts:
+            np.testing.assert_array_equal(again[k], counts[k], err_msg=k)
+        # without rounds of completion
+        self.script.main(args + ["--n2-rescale", "split_residual", "--n2-rounds", "0", "--force"])
+        zero = stored(out)[1]
+        for stream, curve in curves(0).items():
+            np.testing.assert_array_equal(zero["n2__%s" % stream][1], curve, err_msg=stream)
+        # N1 copies cannot have the form; another split form in the same folder is refused
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            self.script.main(args + ["--n2-rescale", "split_residual", "--n1-rescale", "split_residual", "--force"])
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            self.script.main(args + ["--n2-rescale", "split_censor", "--n2-rounds", "0"])
 
 
 if __name__ == "__main__":
