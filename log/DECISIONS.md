@@ -157,3 +157,29 @@ Decisions:
 2. Criterion (b) of D017 point 1 is sharpened: a drop of recall fails when drop minus two standard errors exceeds 0.02; a drop above 0.02 that is not significant is "not determined", not "met". In addition the false-alarm factor of the copies made from the field with events must not fall below 0.8 of the factor without events. Both are judged at 6, 20 and 60 events per field, heights 3 to 5, events one and three lags long.
 3. Because a reference built from the data absorbs the data's own events in proportion to their number, an iterated reference is built and checked against criterion (b): the copies of a second pass are made from the field with the detections of a first pass masked. The first pass's level is never used for detections.
 4. The reference level remains a property of the stated null. The design text states the null, the noise models on which the level was verified, the range of percentiles and event densities, and the models under which it fails.
+
+## D019 (2026-12-12) No further forms of the reference copies; Line A gets a two-tier output with a rank-based statistic for the calibrated tier; Line B's stacking track starts without waiting for Line A's level
+
+Context: five forms of the reference copies have been measured (D013 to D018, ledger T008 to T011). None gives a valid far-tail level at lag 120 under noise matched to the tuning data (mixture M7), while lag 7 is valid. An adversarial assessment on synthetic fields with the real coverage of 400 sites (lag 120, 60 fields per model) found:
+- At long lags a site has only about 10 to 25 independent values. The joint far-tail behaviour of neighbouring sites cannot be estimated from that, so any copy has to assume it. Further forms would be tuned to the same handful of synthetic models.
+- Replacing each site's lag differences by rank-based normal scores before the existing statistics makes the margins equal to those of the copies. With first-form copies, the level is then not too low under M2, M5, M7 and pure B, where the five forms failed (ratio copies/field 1.6 to 3.8 at the 99.9th to 99.999th percentile; too strict, so safe). Under Gaussian noise it needs the D008 raise in several rows. Under shared regional volatility (M6) it remains too low.
+- The cost is sensitivity. Recall of height-4 events at the true 99.999 % level falls from 0.70 to 0.37 with per-site scores and to 0.56 with pooled scores (M7). The single-component vertical statistics nearly vanish (0.05 to 0.07 per-site, 0.24 to 0.32 pooled). Ranks saturate: an event takes the top ranks whatever its height.
+- Literal clipping of z at 3 or 2 fails (ratios 0.42 to 0.56 at 99.999 %). A model-based correction factor and an empirical null do not give a defensible far-tail level.
+
+Decisions:
+1. No further forms of the copies are built. The copies keep the first form (D013), which reproduces the spectrum, the spatial correlation and the gaps.
+2. Line A reports in two tiers.
+   - Tier 1 (calibrated): the existing statistics computed on rank-based normal scores, per site or pooled per component, chosen by check (a) below. The level is from first-form copies, and only for lags, statistics and regions where checks (a) and (d) pass.
+   - Tier 2 (ranked): the untransformed statistic, the top K per lag and neighbourhood, with no false-alarm number. K is fixed in `prereg/` before any real field is scored.
+3. Checks, fixed before any real field is scored:
+   - (a) Synthetic validity. Use the D008 classification of the transformed statistic under M1, M2, M5, M7 and pure B, at every lag in use, on the real coverage, for linked events and detections at the 99.9th to 99.999th percentile, with two seeds. Pass: no row "no reference" under M2, M5, M7 or B, and at most "raise" under M1. Lags that fail get tier 2 only.
+   - (b) Recall for heights 3, 4 and 5 and durations of 1 and 3 lags, next to the raw statistic's recall. This is reported and is not a gate; tier-1 recall below one half for height 4 on horizontal statistics is stated in the completeness statement.
+   - (c) Criterion (b) of D018 at 6 and 20 events per field. The failure at 60 is a stated limit.
+   - (d) On tuning data before 2018-01-01:
+     - bulk agreement of the transformed statistic up to its 99th percentile, within the copy-to-copy scatter;
+     - a shared-volatility diagnostic E, the mean over neighbour pairs of corr(u_i², u_j²) − corr(u_i, u_j)² on the normal scores.
+     Its numerical decision rule is written in the ledger before the data are read. Where E is clearly above zero, there is no calibrated level.
+   - (e) Lags of 240 days and more: tier 2 only unless (a) passes there.
+4. The transform is a new detection statistic. It is implemented with tests and reviewed independently before any of the checks above count.
+5. Line B does not need an absolute level from Line A. It compares windows before earthquakes with matched control windows: same places, other times in the same era, matched for season and station density. Alarm fractions are fixed in advance and scored on a Molchan diagram. Exploration (step B1) of hypotheses that do not use Line A output, such as stacked displacement before events, starts now on the exploration set (before 2019-01-01). Hypotheses that use Line A output wait for the Line A freeze (step 2).
+6. Stated limits: shared regional volatility (M6) is not covered by any surrogate null; dense events (about 60 per field) lower the level's sensitivity; vertical single-component statistics have little tier-1 power. All of this evidence is synthetic, from lag 120 and mostly one seed, and is re-measured by check (a).

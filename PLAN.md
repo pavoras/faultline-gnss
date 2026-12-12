@@ -50,6 +50,8 @@ Search the daily GNSS station position time series of the Nevada Geodetic Labora
 
 **Guard against tuning to the answer.** The detector is developed on a fixed set of tuning regions with known events, using only dates before 2019-01-01 (this keeps Line A's tuning out of Line B's hold-out period). Thresholds and settings are then frozen in `prereg/` and the global run is made once. Any later change is a new, logged run, and both are reported. Every variant compared during development is entered in `log/LEDGER.md`.
 
+- **Two tiers (D019).** Calibrated detections use the statistics on rank-based normal scores, where the checks of D019 pass; everything else is a ranked list (top K per lag and neighbourhood, K fixed in advance) without a false-alarm number.
+
 ## 7. Line B: design
 
 - **Split by time.** Earthquakes with origin time before 2019-01-01 UTC are the exploration set. Earthquakes from 2019-01-01 to T0 are the hold-out set. Earthquakes after T0 are the prospective set. A time split was chosen over a random split because it can be enforced in code without overlap problems (aftershock sequences and shared stations would leak across a random split) and because it mimics the only test that finally counts, a forward one. Its cost: the two sets differ in network density; this is reported, not corrected.
@@ -68,7 +70,7 @@ Search the daily GNSS station position time series of the Nevada Geodetic Labora
 | 1 | Line A detector, null calibration, injections, known events in tuning regions | Recovery curves and chance counts for tuning regions; negative controls pass |
 | 2 | Freeze; global run; attribution | Catalogue of events with attribution; counts against chance expectation |
 | 3 | Vetting of unexplained events; sensitivity map | Dossiers; survivors or a documented null |
-| B1 | Line B exploration (can start after step 1) | Hypotheses written or "nothing worth testing" documented |
+| B1 | Line B exploration: hypotheses not using Line A output start at once (D019); those using it after step 2 | Hypotheses written or "nothing worth testing" documented |
 | B2 | Pre-registration, hold-out test | One run, reported |
 | C | Line C looks, as time allows, after step 0 | Notes; hypotheses passed on |
 | 4 | Write-up | Manuscript(s), public code and catalogue |
