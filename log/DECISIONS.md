@@ -69,3 +69,14 @@ What the curve says: at lags up to 60 days a common mode of continental extent c
 
 Limits, accepted and to be stated: pairs are drawn with equal probability, so the dense networks (Japan, western North America, Europe) dominate the curve, and the radii are used everywhere; the decisions at lag 480 rest on fewer than 200 pairs; the curves fall slowly where they cross 0.3, so the outer radius is not sharply determined. The radii are not adjusted further, and not on known events. The noise models of the reference check (ledger T005) are chosen to bracket this curve.
 
+## D011 (2026-12-12) The N2 level fails under heavy-tailed noise; a copy that keeps the distribution of values is to be built and checked on the same noise models
+Result (ledger T005, `experiments/T005_reference_check/`): on the coverage of the real network the N2 level is on the cautious side for the three Gaussian noise models (ratio of event counts, copies over field, 0.87 to 2.2; below 1 only in 10 rows of the model with the strongest common part). Under the model with Student noise at the sites (3 degrees of freedom) it is too low nearly everywhere: at the 99.9th percentile the copies give 40 to 60 % of the field's events for the horizontal energy statistic and 56 to 72 % for the horizontal coherent mean at lags 3 to 120. By the rule fixed beforehand, 31 of 128 rows have no valid N2 reference.
+
+Cause: a phase-randomised copy has a near-Gaussian distribution of values, and the copy is then scaled to unit robust spread. A series with heavy tails therefore loses its tails and part of its variance in the copy. This is a property of the construction, not of the gaps.
+
+Decisions:
+1. The result stands as recorded. The rows without a valid reference stay without one for the present N2; the N2 level is not used there.
+2. The noise models M1 to M4 stay as fixed in T005. A model is not dropped because the reference fails under it. How heavy the tails of the real z are is measured as a description of the station-stage output (new ledger entry), to say which of the models is closest to the data; this does not decide which models count.
+3. A second form of the N2 copy is designed that keeps, for every site and component, the distribution of the valid values (values put back by rank after the phase step, iterated with the spectrum), with the phases still shared across sites. It is reviewed independently and then put through the same reference check with the same four models, seeds and percentiles (new ledger entry). It replaces the present form only if it is not worse under any of the four models; both results are reported.
+4. An excess over N2 alone still never supports a claim (D008).
+
