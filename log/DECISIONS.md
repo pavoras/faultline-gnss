@@ -62,3 +62,10 @@ Changes to `docs/lineA_design.md` after the first implementation of the station 
 ## D009 (2026-12-12) T0 fixed
 The first complete mirror of the NGL IGS20 daily series (23,885 station files, about 17 GB; manifest with size, Last-Modified and SHA-256 per file) was finished on 2026-12-12. T0 of the Line B split (prereg/lineB_split.md) is therefore 2026-12-12T00:00:00Z. The earthquake catalogue was retrieved again with this end bound (56,528 events of magnitude 5.0 and above since 1994-01-01; file comcat_M5_19940101_20261212_retr20261212T011518Z.csv, SHA-256 d10f331c1ab22c433d545edd1df43c2c3a1eb10b62abb9c8dd7c1729d0b712e8). Station data after T0 that later mirrors add belong to the prospective part.
 
+## D010 (2026-12-12) Ring radii of the common-mode pass set from the data
+The correlation-against-distance curve (ledger T004, `experiments/T004_cm_scale/`) was computed once and the rule of design 2.2 applied as written. Outer radii, horizontal / vertical: lag 3 1,500 / 1,250 km; lag 7 2,000 / 1,750; lag 14 2,500 / 1,750; lag 30 2,000 / 1,500; lag 60 2,000 / 1,250; lag 120 800 / 1,000; lag 240 800 / 1,250; lag 480 800 km horizontal and no pass B vertical; lag 960 no pass B. The inner radius stays at 400 km.
+
+What the curve says: at lags up to 60 days a common mode of continental extent carries roughly half of the variance of the residuals (correlation 0.4 to 0.6, nearly flat to about 1,000 km, zero near 4,000 km), in line with the common-mode error known from the literature. At lags of 120 days and more the horizontal residuals of sites less than about 300 km apart share an additional part.
+
+Limits, accepted and to be stated: pairs are drawn with equal probability, so the dense networks (Japan, western North America, Europe) dominate the curve, and the radii are used everywhere; the decisions at lag 480 rest on fewer than 200 pairs; the curves fall slowly where they cross 0.3, so the outer radius is not sharply determined. The radii are not adjusted further, and not on known events. The noise models of the reference check (ledger T005) are chosen to bracket this curve.
+

@@ -1,0 +1,333 @@
+{
+ "script_version": "lineA-cm-scale-0.1",
+ "input": "D:\\Faultline\\derived\\lineA_v0\\d2",
+ "output": "D:\\Faultline\\derived\\lineA_v0\\d2\\cm_scale",
+ "seed": 1,
+ "station_stage_version": "lineA-station-0.5",
+ "station_stage_end_mjd": 58484,
+ "station_stage_json_sha256": "1b660718b7b1502928d24bf20d57f3bf7f034064742f0b5b08274c362f5c95f6",
+ "n_stations": 23885,
+ "n_sites": 20463,
+ "settings": {
+  "bins_km": [
+   0,
+   25,
+   50,
+   100,
+   150,
+   200,
+   300,
+   400,
+   500,
+   600,
+   700,
+   800,
+   900,
+   1000,
+   1250,
+   1500,
+   1750,
+   2000,
+   2500,
+   3000,
+   4000,
+   5000
+  ],
+  "max_pairs_per_bin": 2000,
+  "level": 0.3,
+  "inner_km": 400.0,
+  "floor_km": 800.0,
+  "cap_km": 3000.0,
+  "min_pairs_deciding": 200,
+  "min_sites": 8,
+  "min_common_times": 40,
+  "min_common_days": 730,
+  "horizontal": "mean of the east and north correlations of a pair"
+ },
+ "lags": {
+  "3": {
+   "n_times": 9131,
+   "step_days": 1,
+   "min_common": 730,
+   "seconds": 227.87,
+   "decisions": {
+    "H": {
+     "enabled": true,
+     "outer_km": 1500.0,
+     "reason": "first bin below 0.3 starts at 1500 km",
+     "flags": [],
+     "deciding_bin_km": [
+      1500.0,
+      1750.0
+     ],
+     "deciding_n_pairs": 665
+    },
+    "U": {
+     "enabled": true,
+     "outer_km": 1250.0,
+     "reason": "first bin below 0.3 starts at 1250 km",
+     "flags": [],
+     "deciding_bin_km": [
+      1250.0,
+      1500.0
+     ],
+     "deciding_n_pairs": 686
+    }
+   }
+  },
+  "7": {
+   "n_times": 9131,
+   "step_days": 1,
+   "min_common": 730,
+   "seconds": 246.91,
+   "decisions": {
+    "H": {
+     "enabled": true,
+     "outer_km": 2000.0,
+     "reason": "first bin below 0.3 starts at 2000 km",
+     "flags": [],
+     "deciding_bin_km": [
+      2000.0,
+      2500.0
+     ],
+     "deciding_n_pairs": 684
+    },
+    "U": {
+     "enabled": true,
+     "outer_km": 1750.0,
+     "reason": "first bin below 0.3 starts at 1750 km",
+     "flags": [],
+     "deciding_bin_km": [
+      1750.0,
+      2000.0
+     ],
+     "deciding_n_pairs": 688
+    }
+   }
+  },
+  "14": {
+   "n_times": 3044,
+   "step_days": 3,
+   "min_common": 244,
+   "seconds": 114.39,
+   "decisions": {
+    "H": {
+     "enabled": true,
+     "outer_km": 2500.0,
+     "reason": "first bin below 0.3 starts at 2500 km",
+     "flags": [],
+     "deciding_bin_km": [
+      2500.0,
+      3000.0
+     ],
+     "deciding_n_pairs": 674
+    },
+    "U": {
+     "enabled": true,
+     "outer_km": 1750.0,
+     "reason": "first bin below 0.3 starts at 1750 km",
+     "flags": [],
+     "deciding_bin_km": [
+      1750.0,
+      2000.0
+     ],
+     "deciding_n_pairs": 667
+    }
+   }
+  },
+  "30": {
+   "n_times": 1305,
+   "step_days": 7,
+   "min_common": 105,
+   "seconds": 95.43,
+   "decisions": {
+    "H": {
+     "enabled": true,
+     "outer_km": 2000.0,
+     "reason": "first bin below 0.3 starts at 2000 km",
+     "flags": [],
+     "deciding_bin_km": [
+      2000.0,
+      2500.0
+     ],
+     "deciding_n_pairs": 648
+    },
+    "U": {
+     "enabled": true,
+     "outer_km": 1500.0,
+     "reason": "first bin below 0.3 starts at 1500 km",
+     "flags": [],
+     "deciding_bin_km": [
+      1500.0,
+      1750.0
+     ],
+     "deciding_n_pairs": 655
+    }
+   }
+  },
+  "60": {
+   "n_times": 609,
+   "step_days": 15,
+   "min_common": 49,
+   "seconds": 90.19,
+   "decisions": {
+    "H": {
+     "enabled": true,
+     "outer_km": 2000.0,
+     "reason": "first bin below 0.3 starts at 2000 km",
+     "flags": [],
+     "deciding_bin_km": [
+      2000.0,
+      2500.0
+     ],
+     "deciding_n_pairs": 595
+    },
+    "U": {
+     "enabled": true,
+     "outer_km": 1250.0,
+     "reason": "first bin below 0.3 starts at 1250 km",
+     "flags": [],
+     "deciding_bin_km": [
+      1250.0,
+      1500.0
+     ],
+     "deciding_n_pairs": 624
+    }
+   }
+  },
+  "120": {
+   "n_times": 305,
+   "step_days": 30,
+   "min_common": 40,
+   "seconds": 87.21,
+   "decisions": {
+    "H": {
+     "enabled": true,
+     "outer_km": 800.0,
+     "reason": "first bin below 0.3 starts at 800 km",
+     "flags": [],
+     "deciding_bin_km": [
+      800.0,
+      900.0
+     ],
+     "deciding_n_pairs": 457
+    },
+    "U": {
+     "enabled": true,
+     "outer_km": 1000.0,
+     "reason": "first bin below 0.3 starts at 1000 km",
+     "flags": [],
+     "deciding_bin_km": [
+      1000.0,
+      1250.0
+     ],
+     "deciding_n_pairs": 441
+    }
+   }
+  },
+  "240": {
+   "n_times": 153,
+   "step_days": 60,
+   "min_common": 40,
+   "seconds": 86.8,
+   "decisions": {
+    "H": {
+     "enabled": true,
+     "outer_km": 800.0,
+     "reason": "first bin below 0.3 starts at 600 km",
+     "flags": [
+      "raised_to_floor"
+     ],
+     "deciding_bin_km": [
+      600.0,
+      700.0
+     ],
+     "deciding_n_pairs": 219
+    },
+    "U": {
+     "enabled": true,
+     "outer_km": 1250.0,
+     "reason": "first bin below 0.3 starts at 1250 km",
+     "flags": [
+      "deciding_bin_few_pairs"
+     ],
+     "deciding_bin_km": [
+      1250.0,
+      1500.0
+     ],
+     "deciding_n_pairs": 170
+    }
+   }
+  },
+  "480": {
+   "n_times": 77,
+   "step_days": 120,
+   "min_common": 40,
+   "seconds": 86.47,
+   "decisions": {
+    "H": {
+     "enabled": true,
+     "outer_km": 800.0,
+     "reason": "first bin below 0.3 starts at 700 km",
+     "flags": [
+      "deciding_bin_few_pairs",
+      "raised_to_floor"
+     ],
+     "deciding_bin_km": [
+      700.0,
+      800.0
+     ],
+     "deciding_n_pairs": 36
+    },
+    "U": {
+     "enabled": false,
+     "outer_km": null,
+     "reason": "median below 0.3 in the bin at 400 km",
+     "flags": [
+      "deciding_bin_few_pairs"
+     ],
+     "deciding_bin_km": [
+      400.0,
+      500.0
+     ],
+     "deciding_n_pairs": 52
+    }
+   }
+  },
+  "960": {
+   "n_times": 39,
+   "step_days": 240,
+   "min_common": 40,
+   "seconds": 86.61,
+   "decisions": {
+    "H": {
+     "enabled": false,
+     "outer_km": null,
+     "reason": "no pairs in the bin at 400 km",
+     "flags": [
+      "no_pairs_at_inner_bin"
+     ],
+     "deciding_bin_km": [
+      400.0,
+      500.0
+     ],
+     "deciding_n_pairs": 0
+    },
+    "U": {
+     "enabled": false,
+     "outer_km": null,
+     "reason": "no pairs in the bin at 400 km",
+     "flags": [
+      "no_pairs_at_inner_bin"
+     ],
+     "deciding_bin_km": [
+      400.0,
+      500.0
+     ],
+     "deciding_n_pairs": 0
+    }
+   }
+  }
+ },
+ "seconds_total": 1123.24
+}
