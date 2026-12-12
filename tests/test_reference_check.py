@@ -1377,6 +1377,48 @@ class TestScript(unittest.TestCase):
             np.testing.assert_array_equal(masked_in, ~valid | hit)
 
 
+    def test_normal_scores_option(self):
+        script = self.script
+        base = self.args + ["--lags", "14"]
+        for bad in (["--score", "site", "--iterate"], ["--score", "rank"]):
+            with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+                script.main(base + ["--out", os.path.join(self.tmp.name, "bad")] + bad)
+        self.assertNotIn("score", self.summary["settings"])          # absent without scores
+        # with the identity in place of the scores the run is the run without them: the scores
+        # enter only through the one transform, applied to every field and copy that is counted
+        seen = []
+
+        def identity(arrays, variant, out=None, **kw):
+            seen.append(variant)
+            for a, o in zip(arrays, out):
+                o[...] = a
+            return out
+
+        with mock.patch.object(script.sc, "normal_scores", identity):
+            same = self.run_quiet(base + ["--out", os.path.join(self.tmp.name, "score_id"), "--score", "site"])
+        self.assertEqual(set(seen), {"site"})
+        self.assertGreaterEqual(len(seen), 3 * (1 + 2 + 2))             # per realisation: field, copies, oracle
+        for key in ("counts", "thresholds"):
+            self.assertEqual(same["lags"]["14"][key], self.summary["lags"]["14"][key])
+        # the scores themselves: settings recorded, other counts, copies at about the level of the field
+        for variant, clip in (("site", 3.0), ("pooled", 4.0)):
+            out = os.path.join(self.tmp.name, "score_" + variant)
+            got = self.run_quiet(base + ["--out", out, "--score", variant])
+            s = strict_json(os.path.join(out, "reference_check.json"))["settings"]
+            self.assertEqual((s["score"], s["score_clip"], s["score_min_values"]), (variant, clip, 30))
+            self.assertNotEqual(got["lags"]["14"]["counts"]["real"], self.summary["lags"]["14"]["counts"]["real"])
+            by = {(r["lag"], r["neighbourhood"], r["statistic"], r["percentile"]): r for r in got["rows"]}
+            r = by[14, "regional", "all", 99.0]
+            self.assertEqual(r["verdict"], "ok", msg=variant)
+            self.assertGreater(r["n2_over_real"], 0.6, msg=variant)
+            self.assertLess(r["n2_over_real"], 1.6, msg=variant)
+        # with injected events and their recall
+        got = self.run_quiet(self.args + ["--lags", "60", "--out", os.path.join(self.tmp.name, "score_recall"),
+                                          "--score", "pooled", "--inject-events", "6", "--inject-height", "5",
+                                          "--inject-radius-km", "50", "--inject-duration-lags", "2", "--recall"])
+        self.assertTrue(got["recall_rows"])
+
+
 class TestRecall(unittest.TestCase):
     """The recall of injected events at the level of the copies, on numbers small enough to follow."""
 

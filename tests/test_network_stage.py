@@ -1282,5 +1282,71 @@ class TestScript(unittest.TestCase):
             self.script.main(args + ["--n2-rescale", "split_censor", "--n2-rounds", "0"])
 
 
+    def test_normal_scores_option(self):
+        # --score: the scored fields are written next to the fields, the detections and all copies
+        # use them, and an output folder holds one choice of scores
+        from faultline import scores as sc
+
+        def stored(out):
+            with np.load(os.path.join(out, "lag14", "reference_A.npz")) as f:
+                return json.loads(str(f["key"])), {k: f[k] for k in f.files if "__" in k}
+
+        self.assertEqual(self.summary["score"], "none")
+        out = os.path.join(self.tmp.name, "net_score")
+        args = self.args + ["--out", out, "--lags", "14", "--passes", "A"]
+        plain_key, plain = stored(self.script.main(args) and out)
+        self.assertNotIn("score", plain_key)
+        self.assertFalse(os.path.exists(os.path.join(out, "lag14", "sA_E.npy")))
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            self.script.main(args + ["--score", "site"])          # other scores in the same folder: refused
+        # the identity in place of the scores gives the run without them
+        with mock.patch.object(self.script.sc, "normal_scores",
+                               lambda arrays, variant, out=None, **kw: [o.__setitem__(Ellipsis, a) or o
+                                                                        for a, o in zip(arrays, out)]):
+            got = self.script.main(args + ["--score", "site", "--force"])
+        self.assertEqual(got["score"], "site")
+        key, ident = stored(out)
+        self.assertEqual(key["score"], "site")
+        bare = {k: v for k, v in key.items() if k != "score"}
+        bare["fields"] = {k: v for k, v in key["fields"].items() if k not in ("score", "score_rules")}
+        self.assertEqual(key["fields"]["score"], "site")
+        self.assertEqual(bare, plain_key)
+        self.assertTrue(all(np.array_equal(ident[k], plain[k]) for k in plain))
+        # the scores themselves
+        for variant in ("site", "pooled"):
+            got = self.script.main(args + ["--score", variant, "--force"])
+            self.assertEqual(got["score"], variant)
+            z = [np.load(os.path.join(out, "lag14", "zA_%s.npy" % c)) for c in "ENU"]
+            s = [np.load(os.path.join(out, "lag14", "sA_%s.npy" % c)) for c in "ENU"]
+            for a, b in zip(sc.normal_scores(z, variant), s):
+                np.testing.assert_array_equal(a, b)
+            key, scored = stored(out)
+            self.assertEqual(key["score"], variant)
+            self.assertFalse(np.array_equal(scored["real__regional_C1H"], plain["real__regional_C1H"]))
+            members = {name: np.load(os.path.join(out, "members_%s.npy" % name)) for name in ns.NEIGHBOURHOODS}
+            nbs = {name: ns.Neighbourhood(name, m) for name, m in members.items()}
+            grid = np.load(os.path.join(self.run_dir, "lag14", "grid.npy"))
+            model = ref.fit_gap_model(s, members["regional"])
+            dst = [np.empty(s[0].shape, dtype=np.float32) for _ in range(3)]
+            for kind, copy in (("real", 0), ("n1", 1), ("n2", 2)):
+                if kind == "real":
+                    field = ns.ArrayField(*s)
+                else:
+                    if kind == "n1":
+                        ref.site_phase_arrays(s, [7, 1, copy, 14], dst, "unit",
+                                              move_seed=[7, ref.MOVE_KIND, ref.N1_KIND, copy, 14])
+                    else:
+                        ref.n2_copy(s, model, [7, 2, copy, 14], dst, ref.COMPLETION_ROUNDS, "unit",
+                                    move_seed=[7, ref.MOVE_KIND, ref.N2_KIND, copy, 14])
+                    field = ns.ArrayField(*sc.normal_scores(dst, variant))
+                tables, _ = ns.detect_field(field, nbs)
+                for stream, t in tables.items():
+                    curve = ns.event_count_curve(t, members[t["neighbourhood"]], grid, 14,
+                                                 ns.DEFAULT_THRESHOLDS[t["stat"]])
+                    got_curve = scored["%s__%s" % (kind, stream)]
+                    np.testing.assert_array_equal(got_curve if kind == "real" else got_curve[copy], curve,
+                                                  err_msg="%s %s %d %s" % (variant, kind, copy, stream))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -71,6 +71,18 @@ forms need the neighbours and are for N2 only: with them the N1 copies are
 "split" unless said otherwise, and they are refused as `--n1-rescale`. The
 limit and the kind of move are recorded as `split_limit`, `split_move` and
 `n2_split_move`.
+Normal scores (`--score site|pooled`, default none; faultline.scores,
+decision D019): the detections, the copies and the event counts use
+rank-based normal scores of the site fields instead of their z: per site and
+component, clipped at 3 ("site"), or one map per component for all sites,
+clipped at 4 ("pooled"); ties get mid-ranks, gaps stay gaps, a site and
+component with fewer than 30 valid values is not scored. The scored fields
+are written next to the fields as `lag<tau>/sA_<c>.npy` and `sB_<c>.npy`.
+The N1 and N2 copies are made from the scored field and are scored again;
+the copies with whole-year shifts move the scored values and are not scored
+again (a shift keeps the values of a site, apart from those shifted out of
+its record). The thresholds keep their values and are then in units of the
+scored statistic. One output directory holds one choice of scores.
 The N2 level is to be used only with the correction measured by
 scripts/lineA_reference_check.py on the coverage of the run (see
 faultline.reference). An N2 copy needs, besides its three output
@@ -101,6 +113,7 @@ from numpy.lib.format import open_memmap
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 from faultline import network_stage as ns  # noqa: E402
 from faultline import reference as ref  # noqa: E402
+from faultline import scores as sc  # noqa: E402
 from faultline.lock import LOCK_MJD  # noqa: E402
 
 STAGE_VERSION = "lineA-network-0.3"
@@ -180,9 +193,15 @@ class Context:
     def grid(self, lag):
         return np.load(os.path.join(self.lag_in(lag), "grid.npy")).astype(np.int64)
 
+    @property
+    def score(self):
+        return self.settings.get("score", "none")
+
     def field(self, lag, pas):
-        return ns.ArrayField(*[np.load(os.path.join(self.lag_out(lag), "z%s_%s.npy" % (pas, c)), mmap_mode="r")
-                               for c in COMPONENTS])
+        """The field that the statistics see: z of the pass, or its normal scores (`--score`)."""
+        prefix = "z" if self.score == "none" else "s"
+        return ns.ArrayField(*[np.load(os.path.join(self.lag_out(lag), "%s%s_%s.npy" % (prefix, pas, c)),
+                                       mmap_mode="r") for c in COMPONENTS])
 
     def gap_model(self, lag, pas):
         """Regression of every site on its regional neighbours, for the gaps of N2 (kept per lag and pass)."""
@@ -241,8 +260,11 @@ def build_geometry(run, out):
 
 def _fields_key(ctx, lag, passes, rings_cfg):
     src = os.path.join(ctx.lag_in(lag), "z_E.npy")
-    return {"version": STAGE_VERSION, "passes": sorted(passes), "ring": rings_cfg,
-            "n_sites": ctx.n_sites, "source_mtime": os.path.getmtime(src), "source_bytes": os.path.getsize(src)}
+    key = {"version": STAGE_VERSION, "passes": sorted(passes), "ring": rings_cfg,
+           "n_sites": ctx.n_sites, "source_mtime": os.path.getmtime(src), "source_bytes": os.path.getsize(src)}
+    if ctx.score != "none":                                     # absent without scores: stored fields stay valid
+        key.update(score=ctx.score, score_rules=sc.SCORE_RULES)
+    return key
 
 
 def build_fields(ctx, sites, lag, passes, ring_config, ring_cache, force=False, chunk=None, threads=1):
@@ -323,6 +345,16 @@ def build_fields(ctx, sites, lag, passes, ring_config, ring_cache, force=False, 
         del ring_out, res_out, z_b
         info["ring_share_of_valid_values"] = {g: (n_ring[g] / n_valid[g] if n_valid[g] else None) for g in ns.GROUPS}
         info["sites_counting_in_pass_B"] = {c: int((~desc_b[:, i]).sum()) for i, c in enumerate(COMPONENTS)}
+    if ctx.score != "none":
+        for pas in passes:
+            src = [np.load(os.path.join(dout, "z%s_%s.npy" % (pas, c)), mmap_mode="r") for c in COMPONENTS]
+            dst = [new("s%s_%s.npy" % (pas, c)) for c in COMPONENTS]
+            sc.normal_scores(src, ctx.score, out=dst)
+            info.setdefault("scored_sites", {})[pas] = {
+                c: int(np.isfinite(np.asarray(dst[i])).any(axis=1).sum()) for i, c in enumerate(COMPONENTS)}
+            for a in dst:
+                a.flush()
+            del src, dst
     info["seconds"] = round(time.perf_counter() - t_start, 2)
     write_json(marker, info)
     return info
@@ -389,6 +421,8 @@ def run_copy(ctx, lag, pas, kind, copy, real_valid, keep_tables=False):
             ref.n2_copy(field.arrays, model, [s["seed"], ref.N2_KIND, copy, lag], out, s["n2_rounds"],
                         s["n2_rescale"], scratch=arrays[3] if len(arrays) > 3 else None,
                         move_seed=[s["seed"], ref.MOVE_KIND, ref.N2_KIND, copy, lag])
+        if ctx.score != "none":                                 # a copy of the scored field is scored again
+            sc.normal_scores(out, ctx.score, out=out)
         copy_field = ns.ArrayField(*out)
         del arrays
     tables, valid = ns.detect_field(copy_field, ctx.neighbourhoods, ctx.thresholds,
@@ -467,6 +501,8 @@ def reference_key(ctx, lag, pas, fields_info):
         key["split_move"] = ref.SPLIT_MOVE
     if ref.SPLIT_MOVES.get(s["n2_rescale"], ref.SPLIT_MOVE) != ref.SPLIT_MOVE:
         key["n2_split_move"] = ref.SPLIT_MOVES[s["n2_rescale"]]
+    if s.get("score", "none") != "none":
+        key["score"] = s["score"]
     return json.dumps(key, sort_keys=True, default=_json_default)
 
 
@@ -504,9 +540,13 @@ def other_forms(out, settings, replaced=()):
             if (lag, pas) in replaced or not os.path.isfile(path):
                 continue
             with np.load(path, allow_pickle=False) as f:
-                forms = stored_forms(str(f["key"]))
+                key = str(f["key"])
+            forms = stored_forms(key)
             found += [(path, kind, form, want[kind]) for kind, form in sorted(forms.items())
                       if settings[kind] > 0 and form != want[kind]]
+            stored_score = json.loads(key).get("score", "none")
+            if stored_score != settings.get("score", "none"):
+                found.append((path, "score", stored_score, settings.get("score", "none")))
     return found
 
 
@@ -668,6 +708,10 @@ def main(argv=None):
     ap.add_argument("--keep-reference-tables", action="store_true")
     ap.add_argument("--event-thresholds", default=None, help="e.g. C1H=60,C1U=40,C2H=12,C2U=12")
     ap.add_argument("--max-events", type=int, default=1000)
+    ap.add_argument("--score", default="none", choices=list(sc.SCORE_VARIANTS),
+                    help="statistics on rank-based normal scores: per site and component, clipped at %g (site), "
+                         "or one map per component for all sites, clipped at %g (pooled); none = on z"
+                         % (sc.SCORE_CLIP["site"], sc.SCORE_CLIP["pooled"]))
     ap.add_argument("--force", action="store_true")
     args = ap.parse_args(argv)
 
@@ -697,7 +741,9 @@ def main(argv=None):
                                                    else args.n2_rescale),
                 "chunk": args.chunk, "max_detections": args.max_detections,
                 "thresholds": {k: [float(x) for x in v] for k, v in ns.DEFAULT_THRESHOLDS.items()}}
-    split = bool(set(ref.SPLIT_FORMS) & {settings["n1_rescale"], settings["n2_rescale"]})
+    if args.score != "none":
+        settings["score"] = args.score
+    split =bool(set(ref.SPLIT_FORMS) & {settings["n1_rescale"], settings["n2_rescale"]})
     split_limit = ref.SPLIT_LIMIT if split else None
     mixed = other_forms(out, settings, [(lag, pas) for lag in lags for pas in passes] if args.force else ())
     if mixed:
@@ -722,6 +768,7 @@ def main(argv=None):
                                   "usable": int((ctx.neighbourhoods[name].size >= ns.MIN_VALID_SITES).sum())}
                            for name, (r, k) in ns.NEIGHBOURHOODS.items()},
         "ring_config": ring_config, "max_detections": args.max_detections,
+        "score": args.score, "score_rules": sc.SCORE_RULES if args.score != "none" else None,
     }
     station_json = os.path.join(run, "station_stage.json")
     if os.path.isfile(station_json):

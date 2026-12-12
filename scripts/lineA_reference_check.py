@@ -246,6 +246,22 @@ M6 and pure B are limit models. Which models the level was verified on, at
 which lags, percentiles and densities of events, and where it fails, is
 stated in docs/lineA_design.md, section 3.
 
+Normal scores (`--score site|pooled`, default none; faultline.scores,
+decision D019). The statistics are computed on rank-based normal scores of
+the field instead of its values: per site and component, clipped at 3
+("site"), or with one map for all sites of a component, clipped at 4
+("pooled"); ties get mid-ranks, gaps stay gaps, a site and component with
+fewer than 30 valid values is not scored. Every field that enters a
+statistic (the field, the copies, the oracle copies, the fields with
+injected events, and the fields from which the thresholds are taken) is
+scored on its own just before. The copies are made from the scored field
+(the gap model is fitted on it) and are scored again; the oracle copies are
+made from the complete field without scores, as without the option, and
+scored after the gaps are set. Injected events are added to the values, not
+to the scores. The recall counts the valid sites of an event in the scored
+field. Not with `--iterate`. With `--score none` nothing changes, number for
+number.
+
 `--reference n1` checks the N1 copies instead (independent phases per site,
 `reference.site_phase_arrays`; no gap completion). N1 removes every relation
 between sites, so its ratio to the field says something about the copies
@@ -300,6 +316,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 from faultline import network_stage as ns  # noqa: E402
 from faultline import reference as ref  # noqa: E402
+from faultline import scores as sc  # noqa: E402
 from faultline.lock import LOCK_MJD  # noqa: E402
 import lineA_network_stage as net  # noqa: E402
 
@@ -1205,6 +1222,16 @@ def check_lag(run, lag, sites, neighbourhoods, model, settings, work, masks=None
     copy = [work.array("copy_%s" % c, shape) for c in COMPONENTS]
     iterate = bool(settings.get("iterate", False))
     masked = [work.array("masked_%s" % c, shape) for c in COMPONENTS] if iterate else None
+    score = settings.get("score", "none")
+    scoring = score != "none"
+    if scoring and iterate:
+        raise ValueError("normal scores are not combined with the iterated reference")
+    scored_view = [work.array("scored_%s" % c, shape) for c in COMPONENTS] if scoring else None
+    scored_real = [work.array("scored_real_%s" % c, shape) for c in COMPONENTS] if scoring else None
+
+    def view(field):
+        """What the statistics see: the field, or its normal scores (written into `scored_view`)."""
+        return sc.normal_scores(field, score, out=scored_view) if scoring else field
     n1 = settings.get("reference", "n2") == "n1"
     completion = settings["rounds"] > 0 and not n1
     residual_form = settings["rescale"] == "split_residual"
@@ -1234,7 +1261,7 @@ def check_lag(run, lag, sites, neighbourhoods, model, settings, work, masks=None
     injected_values = []
 
     def count(field, tables=None):
-        return count_field(field, neighbourhoods, levels, grid, lag, settings["chunk"], tables)
+        return count_field(view(field), neighbourhoods, levels, grid, lag, settings["chunk"], tables)
 
     def values_of(tables):
         return {stream: np.sort(t["value"]) for stream, t in tables.items()}
@@ -1274,6 +1301,8 @@ def check_lag(run, lag, sites, neighbourhoods, model, settings, work, masks=None
         got = {"n2": [], "oracle": []}
         gap_model = None
         source, pattern = real, None
+        if scoring:                                             # copies are made from the scored field
+            source = sc.normal_scores(real, score, out=scored_real)
         if iterate:
             got["masked_fraction"] = first_pass(r, field_tables)
             source, pattern = masked, real
@@ -1284,7 +1313,7 @@ def check_lag(run, lag, sites, neighbourhoods, model, settings, work, masks=None
             copy_seed = [seed, COPY_STREAM, r, k, lag]
             move_seed = [seed, MOVE_STREAM, r, k, lag]
             if n1:
-                ref.site_phase_arrays(real, copy_seed, copy, rescale, move_seed=move_seed)
+                ref.site_phase_arrays(source, copy_seed, copy, rescale, move_seed=move_seed)
             else:
                 ref.n2_copy(source, gap_model, copy_seed, copy, settings["rounds"], rescale, scratch=scratch,
                             move_seed=move_seed, **({"like": pattern} if pattern is not None else {}))
@@ -1337,11 +1366,11 @@ def check_lag(run, lag, sites, neighbourhoods, model, settings, work, masks=None
         """Thresholds from the first `threshold_fields` realisations pooled (made again afterwards)."""
         n = min(int(settings.get("threshold_fields", 1)), settings["realisations"])
         if n <= 1:
-            return percentile_levels(real, neighbourhoods, percentiles)
+            return percentile_levels(view(real), neighbourhoods, percentiles)
         values = []
         for r in range(n):
             make_field(r)
-            values.append(percentile_values(real, neighbourhoods))
+            values.append(percentile_values(view(real), neighbourhoods))
         make_field(0)
         return levels_of_values(values, percentiles)
 
@@ -1386,7 +1415,8 @@ def check_lag(run, lag, sites, neighbourhoods, model, settings, work, masks=None
                 add(k["copies_plain"], copies_plain)
                 add(k["copies_events"], {stream: [v[stream] for v in values] for stream in plain})
                 add(k["maxima"], event_maxima(tables, rows_of, where[1], duration))
-                k["valid"].append(np.array([int(np.isfinite(np.asarray(real[0][rows, t0])).sum())
+                seen = scored_real if scoring else real         # scored_real: the field with these events
+                k["valid"].append(np.array([int(np.isfinite(np.asarray(seen[0][rows, t0])).sum())
                                             for rows, t0 in zip(rows_of, where[1].tolist())], dtype=np.int64))
 
     def stacked(a):
@@ -1509,6 +1539,10 @@ def main(argv=None):
     ap.add_argument("--recall-events-series", default="",
                     help="with --recall: further numbers of events per field, comma-separated; each gets its "
                          "own injection, copies and rows of the recall table")
+    ap.add_argument("--score", default="none", choices=list(sc.SCORE_VARIANTS),
+                    help="statistics on rank-based normal scores: per site and component, clipped at %g (site), "
+                         "or one map per component for all sites, clipped at %g (pooled); none = on the values"
+                         % (sc.SCORE_CLIP["site"], sc.SCORE_CLIP["pooled"]))
     ap.add_argument("--force", action="store_true",
                     help="replace results made with other settings in the output directory")
     ap.add_argument("--seed", type=int, default=1)
@@ -1588,6 +1622,8 @@ def main(argv=None):
         if not percentiles[0] < args.iterate_percentile < 100 or args.iterate_margin_lags < 0:
             ap.error("--iterate-percentile must lie above the lowest of --percentiles (the floor of the "
                      "detections) and below 100, --iterate-margin-lags not be negative")
+    if args.score != "none" and args.iterate:
+        ap.error("--score is not combined with --iterate")
     split = args.rescale in ref.SPLIT_FORMS
     settings = {"version": CHECK_VERSION, "run": run, "lags": [int(x) for x in lags],
                 "network": os.path.abspath(args.network) if args.network else None,
@@ -1628,7 +1664,10 @@ def main(argv=None):
                                "injected_events": "[seed, %d, realisation, lag]" % INJECT_STREAM,
                                "regional_scale": "[seed, %d, realisation, lag]" % REGION_STREAM,
                                "b_sites_and_scales": "[seed, %d, realisation, lag]" % B_STREAM}}
-    stored = os.path.join(out, "reference_check.json")
+    if args.score != "none":                                    # absent without scores: earlier checks stay valid
+        settings.update({"score": args.score, "score_clip": sc.SCORE_CLIP[args.score],
+                         "score_min_values": sc.SCORE_MIN_VALUES, "score_rules": sc.SCORE_RULES})
+    stored =os.path.join(out, "reference_check.json")
     if os.path.isfile(stored) and not args.force:
         differing = settings_changed(net.read_json(stored).get("settings", {}), settings)
         if differing:
