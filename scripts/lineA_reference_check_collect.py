@@ -11,6 +11,12 @@ section 3, applied to each of the two:
   smallest >= 1                the N2 level is used as it is (never lowered);
                                the excess is reported as lost sensitivity
 
+The columns `largest` and `largest_model` (and `largest_detections`,
+`largest_model_detections`) give the largest ratio over the same models:
+where it is well above 1 the copies are too strict for some model, which
+costs sensitivity; the rule does not show this, since it never lowers the
+level.
+
 A row is `undetermined` when a model has no ratio for it, or when the check
 of a model gave the verdict `undetermined` (too few counts in the field).
 `rule_both` joins the two: `no_reference` if either says so, else
@@ -27,7 +33,21 @@ least favourable model. The names of such models are written to
   py scripts/lineA_reference_check_collect.py --out DIR M1=DIR1 M2=DIR2 ...
 
 Each DIRk is searched (recursively) for `reference_check.csv` files, e.g. one
-per group of lags; they are copied to <out>/<model>_<subfolder>.csv.
+per group of lags; they are copied to <out>/<model>_<subfolder>.csv. A table
+whose percentiles are not those of its `reference_check.json` (written
+before the percentile format of the check was fixed, e.g. `100` for the
+99.999th percentile) is refused.
+
+Recall of injected events. Where a check wrote `event_recall.csv` (option
+`--recall`), the tables of all models are joined into <out>/recall.csv, one
+row per lag, neighbourhood, statistic, percentile and number of events per
+field: per model the criterion, the drop of the recall and its standard
+error and the ratio of the false-alarm factors, and `criterion_worst`, the
+least favourable criterion over the models that are not limit models
+(fail, then not_determined, then undetermined, then met), with
+`criterion_worst_model`. The criterion is the one the check states in its
+setting `recall_criterion`; a recall table of a check without that setting
+(written under an earlier criterion) is refused.
 
 The models differ in their noise. Everything else has to be the same for the
 least favourable ratio to mean anything, so the checks that are combined are
@@ -59,7 +79,7 @@ KEY = ("lag", "neighbourhood", "statistic", "percentile")
 # setting existed
 SAME_SETTINGS = (("seed", None), ("realisations", None), ("copies", None), ("percentiles", None),
                  ("reference", "n2"), ("rescale", "unit"), ("rounds", None), ("split_limit", None),
-                 ("split_move", None))
+                 ("split_move", None), ("recall_criterion", None))
 SAME_PER_LAG = ("n_times", "grid_step_days", "coverage")
 FORM = ("reference", "rescale", "rounds", "split_limit", "split_move")   # the copies; the same at all lags
 SPLIT_FORMS = ("split", "split_censor", "split_residual")
@@ -125,6 +145,65 @@ def form_differences(models):
     return found
 
 
+def percentile_differences(rows, check, where):
+    """Percentiles of a table that are not among those of its check's
+    settings (compared as written, to 10 significant digits): a list of
+    sentences, empty when they agree."""
+    want = {f"{float(p):.10g}" for p in ((check.get("settings") or {}).get("percentiles") or [])}
+    found = sorted({r["percentile"] for r in rows if f"{float(r['percentile']):.10g}" not in want}, key=float)
+    return [f"{where}: percentile {p} is not among the settings' {sorted(want, key=float)}" for p in found]
+
+
+RECALL_KEY = ("lag", "neighbourhood", "statistic", "percentile", "events_per_field")
+RECALL_ORDER = {"fail": 3, "not_determined": 2, "undetermined": 1, "met": 0}
+
+
+def collect_recall(models, limit_models=()):
+    """models: {name: [rows]} with rows of `event_recall.csv` tables.
+
+    Per row of the result: `criterion_<model>`, `drop_<model>`,
+    `drop_se_<model>`, `factor_ratio_<model>`; `criterion_worst` and
+    `criterion_worst_model` over the models that are not limit models (a
+    model without the row counts as `undetermined`)."""
+    names = list(models)
+    judged = [n for n in names if n not in set(limit_models)]
+    table = {}
+    for name, rows in models.items():
+        for r in rows:
+            key = (int(r["lag"]), r["neighbourhood"], r["statistic"], float(r["percentile"]),
+                   int(r["events_per_field"]))
+            if key in table and name in table[key]:
+                raise ValueError(f"{name}: recall row {key} appears twice")
+            if r["criterion"] not in RECALL_ORDER:
+                raise ValueError(f"{name}: recall row {key} has the unknown criterion {r['criterion']!r}")
+            table.setdefault(key, {})[name] = r
+    out = []
+    for key in sorted(table):
+        row = dict(zip(RECALL_KEY, key))
+        worst, worst_model = None, ""
+        for n in names:
+            r = table[key].get(n)
+            crit = r["criterion"] if r else "undetermined"
+            row[f"criterion_{n}"] = crit
+            row[f"drop_{n}"] = _number(r.get("recall_drop")) if r else math.nan
+            row[f"drop_se_{n}"] = _number(r.get("recall_drop_se")) if r else math.nan
+            row[f"factor_ratio_{n}"] = _number(r.get("factor_ratio")) if r else math.nan
+            if n in judged and (worst is None or RECALL_ORDER[crit] > RECALL_ORDER[worst]):
+                worst, worst_model = crit, n
+        row["criterion_worst"], row["criterion_worst_model"] = worst or "undetermined", worst_model
+        out.append(row)
+    return out
+
+
+def _write(path, table, percentile_keys=("percentile",)):
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(table[0]))
+        w.writeheader()
+        for r in table:
+            w.writerow({k: ((f"{v:.10g}" if k in percentile_keys else f"{v:.4g}") if isinstance(v, float) else v)
+                        for k, v in r.items()})
+
+
 def _number(text):
     return float(text) if text not in (None, "") else math.nan
 
@@ -134,7 +213,8 @@ def collect(models, min_ratio=0.7, limit_models=()):
     limit_models : names of the models left out of the least favourable one.
 
     Per row of the result: `ratio_<model>`, `se_<model>`, `least`,
-    `least_model`, `rule`, `divide_n2_counts_by` for the linked events; the
+    `least_model`, `largest`, `largest_model`, `rule`, `divide_n2_counts_by`
+    for the linked events; the
     same with `_detections` in the name for the detections; `rule_both` and
     `divide_n2_counts_by_both`. A table without the columns of the
     detections gives `undetermined` there.
@@ -165,12 +245,16 @@ def collect(models, min_ratio=0.7, limit_models=()):
             ratios = [math.nan if got.get(n, missing)[which][2] else row[f"ratio{tag}_{n}"] for n in judged]
             if not ratios or any(math.isnan(x) for x in ratios):
                 rule, least, model, divide = "undetermined", math.nan, "", math.nan
+                largest, largest_model = math.nan, ""
             else:
                 least = min(ratios)
                 model = judged[ratios.index(least)]
+                largest = max(ratios)
+                largest_model = judged[ratios.index(largest)]
                 rule = "no_reference" if least < min_ratio else ("raise" if least < 1 else "as_is")
                 divide = math.nan if rule == "no_reference" else min(least, 1.0)
-            row.update({"least" + tag: least, "least_model" + tag: model, "rule" + tag: rule,
+            row.update({"least" + tag: least, "least_model" + tag: model, "largest" + tag: largest,
+                        "largest_model" + tag: largest_model, "rule" + tag: rule,
                         "divide_n2_counts_by" + tag: divide})
             rules.append(rule)
             divisors.append(divide)
@@ -194,6 +278,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     out = pathlib.Path(a.out)
     models, settings, prints, files, unchecked, limit_models = {}, {}, {}, [], [], []
+    recall, refused = {}, []
     for item in a.inputs:
         name, folder = item.split("=", 1)
         rows = []
@@ -202,10 +287,20 @@ def main(argv=None):
             tag = f.parent.name
             files.append((f, f"{name}_{tag}.csv"))
             with open(f, newline="", encoding="utf-8") as fh:
-                rows += list(csv.DictReader(fh))
+                part = list(csv.DictReader(fh))
+            rows += part
             j = f.with_suffix(".json")
+            r_file = f.with_name("event_recall.csv")
             if j.exists():
                 d = json.loads(j.read_text(encoding="utf-8"))
+                refused += percentile_differences(part, d, str(f))
+                if r_file.exists():
+                    with open(r_file, newline="", encoding="utf-8") as fh:
+                        r_rows = list(csv.DictReader(fh))
+                    refused += percentile_differences(r_rows, d, str(r_file))
+                    if not (d.get("settings") or {}).get("recall_criterion"):
+                        refused.append(f"{r_file}: its check states no recall_criterion (an earlier criterion)")
+                    recall.setdefault(name, []).extend(r_rows)
                 settings[f"{name}_{tag}"] = {"settings": d.get("settings"), "lags": d.get("lags"),
                                              "n_sites": d.get("n_sites"), "seconds": d.get("seconds")}
                 prints[name].update(fingerprints(d))
@@ -216,6 +311,9 @@ def main(argv=None):
         if not rows:
             raise SystemExit(f"no reference_check.csv under {folder}")
         models[name] = rows
+    if refused:
+        raise SystemExit("tables refused:\n  " + "\n  ".join(refused[:20])
+                         + ("\n  ... and %d more" % (len(refused) - 20) if len(refused) > 20 else ""))
     differences = unchecked + settings_differences(prints)
     if not a.allow_forms_per_lag:
         differences += form_differences(prints)
@@ -227,12 +325,13 @@ def main(argv=None):
     for f, name in files:
         shutil.copyfile(f, out / name)
     table = collect(models, a.min_ratio, limit_models)
-    with open(out / "least_favourable.csv", "w", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, fieldnames=list(table[0]))
-        w.writeheader()
-        for r in table:
-            w.writerow({k: ((f"{v:.10g}" if k == "percentile" else f"{v:.4g}") if isinstance(v, float) else v)
-                        for k, v in r.items()})
+    _write(out / "least_favourable.csv", table)
+    recall_table, recall_counts = [], {}
+    if recall:
+        recall_table = collect_recall({n: recall[n] for n in models if n in recall}, limit_models)
+        _write(out / "recall.csv", recall_table)
+        for r in recall_table:
+            recall_counts[r["criterion_worst"]] = recall_counts.get(r["criterion_worst"], 0) + 1
     counts, counts_detections, counts_both = {}, {}, {}
     for r in table:
         for c, name in ((counts, "rule"), (counts_detections, "rule_detections"), (counts_both, "rule_both")):
@@ -241,13 +340,16 @@ def main(argv=None):
                                                    "rows_by_rule_detections": counts_detections,
                                                    "rows_by_rule_both": counts_both,
                                                    "limit_models": limit_models,
+                                                   "recall_rows_by_criterion_worst": recall_counts,
+                                                   "recall_models": [n for n in models if n in recall],
                                                    "forms_per_lag_allowed": bool(a.allow_forms_per_lag),
                                                    "compared_between_models": [n for n, _ in SAME_SETTINGS]
                                                    + ["n_sites", "lags"] + list(SAME_PER_LAG),
                                                    "differences_between_models": differences, "parts": settings},
                                                   indent=1), encoding="utf-8")
     print(f"{len(table)} rows: events {counts}, detections {counts_detections}, both {counts_both}"
-          + (f"; limit models (not in the least favourable): {limit_models}" if limit_models else ""))
+          + (f"; limit models (not in the least favourable): {limit_models}" if limit_models else "")
+          + (f"; recall {recall_counts}" if recall_counts else ""))
     return table
 
 

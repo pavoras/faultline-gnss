@@ -62,8 +62,29 @@ Method, per lag
      clip). With Gaussian noise the sites of a region then have Student
      tails with D degrees of freedom whose large values fall on the same
      grid times.
-  3. Thresholds: the `--percentiles` of each statistic of the first
-     realisation's real field, per neighbourhood kind.
+     Multiplicative noise at some sites (model B; `--b-fraction-h F_H`,
+     `--b-fraction-u F_U`, or `--b-fraction-file` with the result file of
+     scripts/lineA_additivity_diagnostic.py; default none): a fraction of
+     the sites, drawn per realisation and separately for the horizontal and
+     the vertical components (one uniform number per site, so the sites of
+     the smaller fraction are among those of the larger), have Gaussian own
+     noise, and their whole value, shared parts included, is multiplied at
+     every grid time by its own scale factor sqrt(B / chi-square(B)), B =
+     `--b-df` (8), drawn per site, component and grid time, before the
+     scaling to unit robust spread. The other sites are those of the noise
+     model chosen with `--noise`. In such noise a site's large values come
+     with a large shared part only by chance, which the additive
+     construction (heavy-tailed own noise added to a Gaussian shared part)
+     does not give. With the file, the fraction per lag and class is 0 for
+     `additive`, 1 for `multiplicative` and the upper bound of the mixture
+     (`mix_fraction_upper`) for `mixed`; a lag or class without a fraction
+     is refused. Fractions of 1 for both classes ("pure B") make a limit
+     model (below); fractions of 0 give the noise without B, number for
+     number.
+  3. Thresholds: the `--percentiles` of each statistic, per neighbourhood
+     kind, of the values of the first `--threshold-fields` realisations'
+     real fields pooled (default 1, the first field only). With more than
+     one field the thresholds vary less with the noise of a single field.
   4. Counts above each threshold (events, linked as in the network stage,
      and single detections) for the real field, for `--copies` N2 copies of
      it, and for as many oracle copies: the common-phase transform of the
@@ -167,24 +188,63 @@ the two levels, the detections of the field without events above each level
 as a fraction of K (`false_alarm_factor_*`: 1 for a reference at the right
 level, above 1 where the level is too low), the two recalls and their
 difference `recall_drop`, with jackknife standard errors over the
-realisations. `criterion` is `met` where the drop is at most 0.02 or at most
-two standard errors (events in the data do not raise the reference enough to
-hide themselves), `not_met` otherwise, `undetermined` where a level does not
-exist. Rows `all` are means over the statistics of a neighbourhood kind (the
+realisations, and `factor_ratio`, the false-alarm factor with events over
+that without. `criterion` (events in the data must not raise the reference
+enough to hide themselves):
+  fail            the false-alarm factor with events is below 0.8 of the
+                  factor without, or drop - 2 x its standard error > 0.02
+  met             otherwise, if the drop is at most 0.02
+  not_determined  otherwise: a drop above 0.02 that is not significant
+  undetermined    a level does not exist, or no event counts
+The rule is stored as the setting `recall_criterion`. Rows `all` are means over the statistics of a neighbourhood kind (the
 false alarms summed). `--recall-events-series N1,N2,...` repeats the
 injection, the copies and the rows for further numbers of events per field
 (column `events_per_field`); the gain table belongs to `--inject-events`.
 Without `--recall` nothing of this is computed, and with it the other
 tables are unchanged.
 
-Limit models. A check with `--regional-tail-df` is marked `limit_model` in
-its settings. Heavy tails that neighbouring sites share at the same times
-are outside the null of every form of copy (the common phases make the
-shared part Gaussian, and the split forms place large values independently
-per site), so the copies have far too few extremes under this noise by
-construction. The model states that limit in numbers; it is not a noise
-model under which the level has to hold, and the collecting script leaves
-it out of the least favourable model.
+Iterated reference (`--iterate`; N2 copies of the forms "unit" and
+"split_residual"). A reference made from the data absorbs the data's own
+events, in proportion to their number. With this option every set of copies
+is made twice. The first pass is the usual one. Its level is the value that
+the pooled detections of its copies exceed at the fraction 1 -
+`--iterate-percentile`/100 (99.99) of the statistic's valid cells per copy
+(the lowest of `--percentiles`, the floor of the stored detections, where
+they are fewer). Every detection of the field above that level marks its
+centre site and the members of its neighbourhood, at the grid times within
+`--iterate-margin-lags` (0.5) lags of it, in all three components; these
+values are set missing, the gap model is fitted again on the masked field,
+and the copies of the second pass are made from it with the gaps of the
+field (the masked values are filled by the completion). The N2 counts,
+recall and gain use the second pass (the oracle copies are unchanged); the
+first pass's level is never used for a detection. The share of the valid
+values masked is stored per realisation (`iterate.masked_fraction`), and how
+many first-pass levels fell to the floor
+(`iterate.first_pass_levels_at_the_floor`). Without a detection above the
+first-pass level nothing is masked and the copies are those of a single
+pass.
+
+Limit models. A check with `--regional-tail-df`, or with model B at all
+sites of both classes, is marked `limit_model` in its settings. Heavy tails
+that neighbouring sites share at the same times are outside the null of
+every form of copy (the common phases make the shared part Gaussian, and the
+split forms place large values independently per site), so the copies have
+far too few extremes under this noise by construction. Pure model B is
+outside the null of the copies as stated in the design (the part of a value
+the neighbours do not explain is additive and independent of their values).
+Both state a limit in numbers; they are not noise models under which the
+level has to hold, and the collecting script leaves them out of the least
+favourable model. A mixture of B with a fraction below 1 is a judged model.
+
+Null and range. The level of the copies is a property of the stated null:
+the bulk is correlated between sites as measured, and the part of a value
+that the regional neighbours do not explain is independent from site to site
+and of the neighbours' values at the same time (additive noise). The noise
+models above test it: M1 (Gaussian), M2 (Student own noise), M5 (M2 with
+offsets) and M7 (M2 with a fraction of sites following model B) are judged;
+M6 and pure B are limit models. Which models the level was verified on, at
+which lags, percentiles and densities of events, and where it fails, is
+stated in docs/lineA_design.md, section 3.
 
 `--reference n1` checks the N1 copies instead (independent phases per site,
 `reference.site_phase_arrays`; no gap completion). N1 removes every relation
@@ -210,7 +270,8 @@ fields without offsets do not depend on the offset settings. In the split
 forms the moves of copy k come from [seed, 8, r, k, lag]; the injected events
 of realisation r come from [seed, 9, r, lag] (each number of events of a
 series draws from the start of that stream); the regional scale factors of
-realisation r come from [seed, 10, r, lag]. The copies of the field with
+realisation r come from [seed, 10, r, lag]; the sites of model B and then
+their scale factors from [seed, 11, r, lag]. The copies of the field with
 events use the seeds of the copies of the field without. The result depends
 only on the settings, not on chunk sizes.
 
@@ -242,7 +303,7 @@ from faultline import reference as ref  # noqa: E402
 from faultline.lock import LOCK_MJD  # noqa: E402
 import lineA_network_stage as net  # noqa: E402
 
-CHECK_VERSION = "lineA-reference-check-0.5"
+CHECK_VERSION = "lineA-reference-check-0.6"
 COMPONENTS = ns.COMPONENTS
 IN_MEMORY_BYTES = 64e6
 FIELD_STREAM = 4                  # seed lists [seed, 4, realisation, lag]
@@ -251,8 +312,12 @@ OFFSET_STREAM = 6                 # seed lists [seed, 6, realisation, lag]
 MOVE_STREAM = 8                   # seed lists [seed, 8, realisation, copy, lag] (7 is used by the network stage)
 INJECT_STREAM = 9                 # seed lists [seed, 9, realisation, lag]
 REGION_STREAM = 10                # seed lists [seed, 10, realisation, lag]: scale factors shared by a region
+B_STREAM = 11                     # seed lists [seed, 11, realisation, lag]: sites of model B and their scales
 RECALL_MIN_SITES = 3              # an injected event counts for the recall with at least this many valid sites
-RECALL_DROP = 0.02                # recall criterion: the drop may be this large, or two standard errors
+RECALL_DROP = 0.02                # recall criterion: a drop beyond this by more than two standard errors fails
+RECALL_FACTOR = 0.8               # recall criterion: false-alarm factor with events >= this x the factor without
+RECALL_CRITERION = ("fail where drop - 2 se > 0.02 or false_alarm_factor_with_events < 0.8 x "
+                    "false_alarm_factor_plain; not_determined where drop > 0.02 otherwise; met otherwise")
 MA_SHARE = 0.7                    # share of the moving-average part of the noise in time
 NODE_SPACING = 1.15               # spacing of the noise nodes in units of the correlation length
 KERNEL_REACH = 3.0                # the kernel is cut at this many correlation lengths
@@ -452,7 +517,7 @@ class NoiseModel:
     """The synthetic noise of one network: weights of the spatial parts and the settings."""
 
     def __init__(self, xyz, lengths_km, shares, common_share, noise="gaussian", student_df=3.0,
-                 regional_tail_df=0.0):
+                 regional_tail_df=0.0, b_df=8.0):
         lengths_km = [float(x) for x in lengths_km]
         shares = [float(x) for x in shares]
         if len(lengths_km) != len(shares):
@@ -473,6 +538,17 @@ class NoiseModel:
         if self.regional_tail_df < 0:
             raise ValueError("the degrees of freedom of the regional scale factor must not be negative")
         self.region = site_regions(self.xyz)
+        self.b_df = float(b_df)
+        if self.b_df <= 2:
+            raise ValueError("the scale factor of model B needs more than 2 degrees of freedom")
+
+    def b_sites(self, fractions, rng):
+        """Sites that follow model B in one realisation: dict class ("H", "U")
+        -> bool (n_sites,). One uniform number u is drawn per site and shared
+        by the classes; a site is B in a class where u < the fraction of that
+        class, so with f_U <= f_H every B site of U is a B site of H."""
+        u = rng.random(self.n_sites)
+        return {cls: u < float(fractions[cls]) for cls in ("H", "U")}
 
     def regional_scale(self, n_times, rng):
         """Scale factors shared by the sites of a region: float32 (N_REGIONS,
@@ -484,7 +560,8 @@ class NoiseModel:
         df = self.regional_tail_df
         return np.sqrt(df / rng.chisquare(df, size=(N_REGIONS, int(n_times)))).astype(np.float32)
 
-    def component(self, n_times, width, rng, rows=1000, cols=1024, offsets=None, regional=None):
+    def component(self, n_times, width, rng, rows=1000, cols=1024, offsets=None, regional=None, b_rows=None,
+                  b_rng=None):
         """One component of the complete field: float32 (n_sites, n_times),
         unit robust spread per site, clipped at the z limit. The random
         numbers are drawn in blocks of `rows` series; `cols` only limits the
@@ -497,14 +574,26 @@ class NoiseModel:
         regional : None, or the factors of `regional_scale`: every site's
         series, at unit robust spread, is multiplied with the factor of its
         region and brought to unit robust spread again (before the offsets
-        and the clip)."""
+        and the clip).
+        b_rows : None, or bool (n_sites,): the sites that follow model B in
+        this component. Their own noise stays Gaussian (with Student noise
+        the factors are still drawn from `rng` for every site and not
+        applied to these, so the other sites get the numbers they get
+        without model B), and their whole series, shared parts included, is
+        multiplied by sqrt(b_df / chi-square(b_df)), drawn from `b_rng` for
+        every such site and grid time, before the scaling to unit robust
+        spread."""
         x = np.zeros((self.n_sites, n_times), dtype=np.float32)
+        b = None if b_rows is None or not np.any(b_rows) else np.asarray(b_rows, dtype=bool)
         for r0 in range(0, self.n_sites, rows):                 # own noise
             r1 = min(r0 + rows, self.n_sites)
             g = coloured(r1 - r0, n_times, width, rng)
             if self.noise == "student":
                 df = self.student_df
-                g *= np.sqrt(df / rng.chisquare(df, size=g.shape)) * np.sqrt((df - 2.0) / df)
+                scale = np.sqrt(df / rng.chisquare(df, size=g.shape)) * np.sqrt((df - 2.0) / df)
+                if b is not None:
+                    scale[b[r0:r1]] = 1.0
+                g *= scale
             x[r0:r1] = np.sqrt(self.own_share) * g
         for W, share in zip(self.weights, self.shares):         # spatially correlated parts
             for c0 in range(0, W.shape[1], rows):
@@ -516,6 +605,12 @@ class NoiseModel:
             g = np.sqrt(self.common_share) * coloured(3, n_times, width, rng)
             for t0 in range(0, n_times, cols):
                 x[:, t0:t0 + cols] += (self.xyz @ g[:, t0:t0 + cols]).astype(np.float32)
+        if b is not None:                                       # model B: the whole series scaled
+            for r0 in range(0, self.n_sites, rows):
+                sel = np.nonzero(b[r0:r0 + rows])[0] + r0
+                if len(sel):
+                    x[sel] *= np.sqrt(self.b_df / b_rng.chisquare(self.b_df, size=(len(sel), n_times))
+                                      ).astype(np.float32)
         for r0 in range(0, self.n_sites, rows):
             sd = ref.robust_sd_rows(x[r0:r0 + rows])
             x[r0:r0 + rows] /= np.where(sd > 0, sd, 1.0)[:, None].astype(np.float32)
@@ -540,10 +635,16 @@ def percentile_levels(field, neighbourhoods, percentiles, max_cells=LEVEL_CELLS,
     field has at most `max_cells` cells). Returns kind -> statistic -> array;
     a statistic that has no value anywhere (no neighbourhood with enough
     valid sites) is left out."""
+    return levels_of_values([percentile_values(field, neighbourhoods, max_cells, cols)], percentiles)
+
+
+def percentile_values(field, neighbourhoods, max_cells=LEVEL_CELLS, cols=64):
+    """The values of every statistic at evenly spaced grid times of a field
+    (`percentile_levels`): kind -> statistic -> float32 array."""
     n_sites, n_times = field[0].shape
     n_cols = int(min(n_times, max(200, max_cells // max(n_sites, 1))))
     pick = np.unique(np.linspace(0, n_times - 1, n_cols).astype(np.int64))
-    levels = {}
+    out = {}
     for kind, nb in neighbourhoods.items():
         values = {s: [] for s in ns.STATISTICS}
         for c0 in range(0, len(pick), cols):
@@ -552,9 +653,19 @@ def percentile_levels(field, neighbourhoods, percentiles, max_cells=LEVEL_CELLS,
             for s in ns.STATISTICS:
                 v = d[s].ravel()
                 values[s].append(v[np.isfinite(v)].astype(np.float32))
+        out[kind] = {s: np.concatenate(v) for s, v in values.items()}
+    return out
+
+
+def levels_of_values(values, percentiles):
+    """Thresholds from the values of one or more fields pooled (a list of
+    the results of `percentile_values`): kind -> statistic -> strictly
+    increasing array; statistics without a value are left out."""
+    levels = {}
+    for kind in values[0]:
         levels[kind] = {}
         for s in ns.STATISTICS:
-            v = np.concatenate(values[s])
+            v = np.concatenate([d[kind][s] for d in values])
             if len(v) == 0:
                 continue
             lev = np.percentile(v.astype(np.float64), percentiles)
@@ -772,7 +883,8 @@ def gain_rows(lag, plain, injected, percentiles):
 RECALL_COLUMNS = ("lag", "neighbourhood", "statistic", "percentile", "events_per_field", "events_used",
                   "false_alarms_per_field", "recall_field_level", "level_plain", "level_with_events",
                   "false_alarm_factor_plain", "false_alarm_factor_with_events", "recall_plain", "recall_plain_se",
-                  "recall_with_events", "recall_with_events_se", "recall_drop", "recall_drop_se", "criterion")
+                  "recall_with_events", "recall_with_events_se", "recall_drop", "recall_drop_se", "factor_ratio",
+                  "criterion")
 
 
 def event_maxima(tables, sites_of_events, start, duration):
@@ -917,12 +1029,32 @@ def recall_rows(lag, levels, percentiles, kept, n_events, n_copies):
     return rows
 
 
+def recall_criterion(drop, se, factor_plain, factor_with_events, events_used=1):
+    """Criterion (b) for one row (RECALL_CRITERION):
+    fail            drop - 2 se > RECALL_DROP (a drop beyond the allowance that
+                    two standard errors do not cover), or a false-alarm factor
+                    with events below RECALL_FACTOR x the factor without (the
+                    events raise the level of the copies too much)
+    not_determined  drop > RECALL_DROP but within two standard errors of it (or
+                    without a standard error)
+    met             otherwise
+    undetermined    no drop (no level of the copies), or no event counted
+    """
+    if not np.isfinite(drop) or events_used < 1:
+        return "undetermined"
+    if np.isfinite(factor_plain) and np.isfinite(factor_with_events) and             factor_with_events < RECALL_FACTOR * factor_plain:
+        return "fail"
+    if drop <= RECALL_DROP:
+        return "met"
+    if np.isfinite(se) and drop - 2.0 * se > RECALL_DROP:
+        return "fail"
+    return "not_determined"
+
+
 def _recall_row(lag, kind, stat, pct, n_events, res):
     drop, se = res["drop"], res["drop_se"]
-    if not np.isfinite(drop) or res["events_used"] < 1:
-        criterion = "undetermined"
-    else:
-        criterion = "met" if drop <= max(RECALL_DROP, 2.0 * se if np.isfinite(se) else 0.0) else "not_met"
+    criterion = recall_criterion(drop, se, res["factor_plain"], res["factor_with_events"], res["events_used"])
+    fp, fe = res["factor_plain"], res["factor_with_events"]
     return {"lag": int(lag), "neighbourhood": kind, "statistic": stat, "percentile": float(pct),
             "events_per_field": int(n_events), "events_used": int(res["events_used"]),
             "false_alarms_per_field": res["K"], "recall_field_level": res["recall_field_level"],
@@ -931,7 +1063,120 @@ def _recall_row(lag, kind, stat, pct, n_events, res):
             "false_alarm_factor_with_events": res["factor_with_events"],
             "recall_plain": res["recall_plain"], "recall_plain_se": res["recall_plain_se"],
             "recall_with_events": res["recall_with_events"], "recall_with_events_se": res["recall_with_events_se"],
-            "recall_drop": drop, "recall_drop_se": se, "criterion": criterion}
+            "recall_drop": drop, "recall_drop_se": se,
+            "factor_ratio": fe / fp if np.isfinite(fp) and np.isfinite(fe) and fp > 0 else float("nan"),
+            "criterion": criterion}
+
+
+# ---------------------------------------------------------------------------
+# iterated reference
+# ---------------------------------------------------------------------------
+
+def statistic_cells(field, neighbourhoods, cols=64):
+    """Number of defined (finite) values of every statistic in a field:
+    stream -> int. It depends only on the pattern of missing values."""
+    n_times = field[0].shape[1]
+    out = {}
+    for kind, nb in neighbourhoods.items():
+        cells = {s: 0 for s in ns.STATISTICS}
+        for t0 in range(0, n_times, cols):
+            d = ns.coherence_dense(*[np.asarray(f[:, t0:t0 + cols], dtype=np.float32) for f in field], nb.members)
+            for s in ns.STATISTICS:
+                cells[s] += int(np.isfinite(d[s]).sum())
+        out.update({"%s_%s" % (kind, s): n for s, n in cells.items() if n > 0})
+    return out
+
+
+def first_pass_levels(copy_values, cells, percentile, n_copies, floors):
+    """Levels of the first pass of the iterated reference: stream -> level.
+
+    copy_values : stream -> list over the first-pass copies of a field of the
+        values of their detections (all above the floor of the stream)
+    cells : stream -> number of defined values of the statistic per field
+        (`statistic_cells`); floors : stream -> the floor of the detections
+    The level of a stream is the `percentile` of the statistic in the
+    first-pass copies: the value at the (0-based) index floor((1 - p / 100)
+    x cells x n_copies) of their pooled detections sorted downwards; the
+    floor where they have fewer detections than that.
+    """
+    out = {}
+    for stream, floor in floors.items():
+        lst = copy_values.get(stream, [])
+        v = np.sort(np.concatenate(lst) if lst else np.zeros(0, dtype=np.float32))[::-1]
+        k = int(np.floor((100.0 - percentile) * cells.get(stream, 0) * n_copies / 100.0 + 1e-9))
+        out[stream] = float(v[k]) if k < len(v) else float(floor)
+    return out
+
+
+def detection_mask(tables, first_levels, neighbourhoods, margin, shape):
+    """Where the iterated reference masks a field: bool (n_sites, n_times).
+
+    tables : stream -> detections of the field (`network_stage.detect_field`)
+    For every detection above the first-pass level of its stream: the sites
+    of the neighbourhood that made it (its members and its centre site), at
+    the grid times t - margin .. t + margin (cut at the ends of the grid).
+    """
+    hit = np.zeros(shape, dtype=bool)
+    n_times = shape[1]
+    for stream, t in tables.items():
+        sel = np.asarray(t["value"]) > first_levels[stream]
+        if not sel.any():
+            continue
+        centre = np.asarray(t["site"], dtype=np.int64)[sel]
+        members = np.asarray(neighbourhoods[t["neighbourhood"]].members)[centre].astype(np.int64)
+        sites = np.column_stack([centre, members])
+        times = np.asarray(t["t"], dtype=np.int64)[sel]
+        keep = sites >= 0
+        rr = sites[keep]
+        tt = np.broadcast_to(times[:, None], sites.shape)[keep]
+        for dt in range(-int(margin), int(margin) + 1):
+            hit[rr, np.clip(tt + dt, 0, n_times - 1)] = True
+    return hit
+
+
+def mask_field(field, hit, out, rows=2048):
+    """out = field with NaN where `hit` is True, in all three components.
+    Returns the number of valid values set missing, summed over the components."""
+    n = 0
+    for c in range(3):
+        for r0 in range(0, hit.shape[0], rows):
+            f = np.asarray(field[c][r0:r0 + rows])
+            h = hit[r0:r0 + rows]
+            n += int((h & ~np.isnan(f)).sum())
+            out[c][r0:r0 + rows] = np.where(h, np.float32(np.nan), f)
+    return n
+
+
+# ---------------------------------------------------------------------------
+# model B from the additivity diagnostic
+# ---------------------------------------------------------------------------
+
+def b_fractions_from_file(path, lags):
+    """Fractions of model-B sites per lag and component class from the
+    result file of the additivity diagnostic (`lineA_additivity_diagnostic.py
+    judge`): lag -> {"H": f, "U": f}. A class judged "additive" gives 0,
+    "multiplicative" 1, "mixed" its `mix_fraction_upper`; a lag that is not
+    in the file, or a mixed class without a fraction, is refused (ValueError)."""
+    with open(path, encoding="utf-8") as f:
+        result = json.load(f)
+    out = {}
+    for lag in lags:
+        entry = result.get(str(int(lag)))
+        if not entry or "class" not in entry:
+            raise ValueError("lag %d is not judged in %s" % (lag, path))
+        out[int(lag)] = {}
+        for cls in ("H", "U"):
+            judged = entry["class"].get(cls) or {}
+            kind = judged.get("class")
+            if kind == "additive":
+                out[int(lag)][cls] = 0.0
+            elif kind == "multiplicative":
+                out[int(lag)][cls] = 1.0
+            elif kind == "mixed" and judged.get("mix_fraction_upper") is not None:
+                out[int(lag)][cls] = float(min(1.0, max(0.0, judged["mix_fraction_upper"])))
+            else:
+                raise ValueError("lag %d, class %s: no fraction of model B in %s (class %r)" % (lag, cls, path, kind))
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -958,6 +1203,8 @@ def check_lag(run, lag, sites, neighbourhoods, model, settings, work, masks=None
     full = [work.array("full_%s" % c, shape) for c in COMPONENTS]
     real = [work.array("real_%s" % c, shape) for c in COMPONENTS]
     copy = [work.array("copy_%s" % c, shape) for c in COMPONENTS]
+    iterate = bool(settings.get("iterate", False))
+    masked = [work.array("masked_%s" % c, shape) for c in COMPONENTS] if iterate else None
     n1 = settings.get("reference", "n2") == "n1"
     completion = settings["rounds"] > 0 and not n1
     residual_form = settings["rescale"] == "split_residual"
@@ -976,6 +1223,12 @@ def check_lag(run, lag, sites, neighbourhoods, model, settings, work, masks=None
         kept[d]["valid"] = []
     duration = min(n_times, max(1, int(round(float(settings.get("inject_duration_lags", 1.0)) * width))))
     levels = None
+    b_fraction = (settings.get("b_fraction") or {}).get(str(int(lag)), {"H": 0.0, "U": 0.0})
+    b_used = b_fraction["H"] > 0 or b_fraction["U"] > 0
+    margin = int(round(float(settings.get("iterate_margin_lags") or 0.0) * width))
+    cells, floors = None, None
+    at_floor = [0, 0]                                           # first-pass levels at the floor, of all levels
+    masked_fraction = {"plain": [], "with_events": {str(d): [] for d in ([n_inject] + densities[1:])}}
     acc = {k: {} for k in ("real", "n2", "oracle")}
     acc_injected = {k: {} for k in ("real", "n2")}
     injected_values = []
@@ -986,13 +1239,46 @@ def check_lag(run, lag, sites, neighbourhoods, model, settings, work, masks=None
     def values_of(tables):
         return {stream: np.sort(t["value"]) for stream, t in tables.items()}
 
-    def count_copies(r, oracle, values=None):
+    def detections_of(field):
+        tables = {}
+        for kind, nb in neighbourhoods.items():
+            if levels[kind]:
+                tables.update(ns.detect_field(ns.ArrayField(*field), {kind: nb}, levels[kind], settings["chunk"],
+                                              10 ** 12)[0])
+        return tables
+
+    def first_pass(r, field_tables):
+        """The first pass of the iterated reference: copies of `real` as in the single pass, their
+        levels at the percentile of the option, and `masked` = `real` with the detections of the
+        field above them masked. Returns the fraction of the valid values masked."""
+        gap_model = ref.fit_gap_model(real, neighbourhoods["regional"].members, scratch=scratch,
+                                      **ref.gap_model_settings(rescale))
+        values = {}
+        for k in range(settings["copies"]):
+            ref.n2_copy(real, gap_model, [seed, COPY_STREAM, r, k, lag], copy, settings["rounds"], rescale,
+                        scratch=scratch, move_seed=[seed, MOVE_STREAM, r, k, lag])
+            for stream, t in detections_of(copy).items():
+                values.setdefault(stream, []).append(np.asarray(t["value"]))
+        first = first_pass_levels(values, cells, settings["iterate_percentile"], settings["copies"], floors)
+        at_floor[0] += sum(1 for stream in floors if first[stream] <= floors[stream])
+        at_floor[1] += len(floors)
+        hit = detection_mask(field_tables, first, neighbourhoods, margin, shape)
+        n_masked = mask_field(real, hit, masked)
+        n_valid = sum(int(m.sum()) for m in masks)
+        return n_masked / max(n_valid, 1)
+
+    def count_copies(r, oracle, values=None, field_tables=None):
         """Counts of the copies of `real` (realisation r) and, if asked for, of the oracle copies.
-        values : None, or a list that receives the detection values of every copy (stream -> array)."""
+        values : None, or a list that receives the detection values of every copy (stream -> array).
+        field_tables : the detections of `real`, needed for the iterated reference."""
         got = {"n2": [], "oracle": []}
         gap_model = None
+        source, pattern = real, None
+        if iterate:
+            got["masked_fraction"] = first_pass(r, field_tables)
+            source, pattern = masked, real
         if completion or residual_form:
-            gap_model = ref.fit_gap_model(real, neighbourhoods["regional"].members, scratch=scratch,
+            gap_model = ref.fit_gap_model(source, neighbourhoods["regional"].members, scratch=scratch,
                                           **ref.gap_model_settings(rescale))
         for k in range(settings["copies"]):
             copy_seed = [seed, COPY_STREAM, r, k, lag]
@@ -1000,8 +1286,8 @@ def check_lag(run, lag, sites, neighbourhoods, model, settings, work, masks=None
             if n1:
                 ref.site_phase_arrays(real, copy_seed, copy, rescale, move_seed=move_seed)
             else:
-                ref.n2_copy(real, gap_model, copy_seed, copy, settings["rounds"], rescale, scratch=scratch,
-                            move_seed=move_seed)
+                ref.n2_copy(source, gap_model, copy_seed, copy, settings["rounds"], rescale, scratch=scratch,
+                            move_seed=move_seed, **({"like": pattern} if pattern is not None else {}))
             tables = {} if values is not None else None
             got["n2"].append(count(copy, tables))
             if values is not None:
@@ -1017,6 +1303,7 @@ def check_lag(run, lag, sites, neighbourhoods, model, settings, work, masks=None
         return got
 
     def keep(target, got):
+        got = {k: v for k, v in got.items() if k != "masked_fraction"}
         for kind_of_field, lst in got.items():
             for stream in lst[0]:
                 target[kind_of_field].setdefault(stream, []).append(np.stack([g[stream] for g in lst]))
@@ -1030,21 +1317,47 @@ def check_lag(run, lag, sites, neighbourhoods, model, settings, work, masks=None
         for stream, v in per_stream.items():
             target.setdefault(stream, []).append(v)
 
-    for r in range(settings["realisations"]):
+    def make_field(r):
+        """The complete field `full` of realisation r and `real` = with the gaps."""
         rng = np.random.default_rng([seed, FIELD_STREAM, r, lag])
         offsets = None
         if offset_rate > 0:
             offsets = (offset_rate, settings["offset_height"], np.random.default_rng([seed, OFFSET_STREAM, r, lag]))
         regional = model.regional_scale(n_times, np.random.default_rng([seed, REGION_STREAM, r, lag]))
+        b_rows, b_rng = {"H": None, "U": None}, None
+        if b_used:
+            b_rng = np.random.default_rng([seed, B_STREAM, r, lag])
+            b_rows = model.b_sites(b_fraction, b_rng)
         for c in range(3):
-            full[c][:] = model.component(n_times, width, rng, offsets=offsets, regional=regional)
+            full[c][:] = model.component(n_times, width, rng, offsets=offsets, regional=regional,
+                                         b_rows=b_rows["U" if c == 2 else "H"], b_rng=b_rng)
         set_gaps()
+
+    def threshold_levels():
+        """Thresholds from the first `threshold_fields` realisations pooled (made again afterwards)."""
+        n = min(int(settings.get("threshold_fields", 1)), settings["realisations"])
+        if n <= 1:
+            return percentile_levels(real, neighbourhoods, percentiles)
+        values = []
+        for r in range(n):
+            make_field(r)
+            values.append(percentile_values(real, neighbourhoods))
+        make_field(0)
+        return levels_of_values(values, percentiles)
+
+    for r in range(settings["realisations"]):
+        make_field(r)
         if levels is None:
-            levels = percentile_levels(real, neighbourhoods, percentiles)
-        tables = {} if recall else None
+            levels = threshold_levels()
+        if iterate and cells is None:
+            cells = statistic_cells(real, neighbourhoods)
+            floors = {"%s_%s" % (kind, st): float(v[0]) for kind, d in levels.items() for st, v in d.items()}
+        tables = {} if recall or iterate else None
         values = [] if recall else None
         got = {"real": [count(real, tables)]}
-        got.update(count_copies(r, oracle=True, values=values))
+        got.update(count_copies(r, oracle=True, values=values, field_tables=tables))
+        if iterate:
+            masked_fraction["plain"].append(got["masked_fraction"])
         keep(acc, got)
         if recall:
             plain = values_of(tables)
@@ -1056,9 +1369,13 @@ def check_lag(run, lag, sites, neighbourhoods, model, settings, work, masks=None
                                 np.random.default_rng([seed, INJECT_STREAM, r, lag]))
             changed = inject_events(real, sites.xyz, *where, duration, settings["inject_radius_km"],
                                     settings["inject_height"])
-            tables = {} if recall else None
+            tables = {} if recall or iterate else None
             values = [] if recall else None
-            got = {"real": [count(real, tables)], "n2": count_copies(r, oracle=False, values=values)["n2"]}
+            got = {"real": [count(real, tables)]}
+            done = count_copies(r, oracle=False, values=values, field_tables=tables)
+            got["n2"] = done["n2"]
+            if iterate:
+                masked_fraction["with_events"][str(n_events)].append(done["masked_fraction"])
             if i == 0:                                          # the gain table: the first number of events
                 injected_values.append(changed)
                 keep(acc_injected, got)
@@ -1100,6 +1417,14 @@ def check_lag(run, lag, sites, neighbourhoods, model, settings, work, masks=None
                                 for row in recall_rows(lag, levels, percentiles, kept[d], d, settings["copies"])]
         entry["recall_events_used"] = {str(d): int(sum(int((v >= RECALL_MIN_SITES).sum()) for v in kept[d]["valid"]))
                                        for d in densities}
+    if b_used:
+        entry["b_fraction"] = b_fraction
+    if iterate:
+        entry["iterate"] = {"margin_grid_times": margin, "statistic_cells": cells,
+                            "first_pass_levels_at_the_floor": at_floor,
+                            "masked_fraction_layout": "fraction of the valid values (three components) masked, "
+                                                      "per realisation; with_events per number of events",
+                            "masked_fraction": masked_fraction}
     entry["seconds"] = round(time.perf_counter() - t_start, 1)
     return entry
 
@@ -1134,6 +1459,24 @@ def main(argv=None):
     ap.add_argument("--regional-tail-df", type=float, default=0.0,
                     help="heavy tails shared by a region (limit model): degrees of freedom of a scale factor per "
                          "grid time shared by all sites of a quadrant of the network; 0 = none")
+    ap.add_argument("--b-fraction-h", type=float, default=0.0,
+                    help="mixture noise (M7): fraction of the sites whose horizontal components follow model B "
+                         "(the whole series scaled per grid time); 0 = none")
+    ap.add_argument("--b-fraction-u", type=float, default=0.0, help="the same for the vertical component")
+    ap.add_argument("--b-fraction-file", default=None,
+                    help="take the fractions per lag and class from the result file of the additivity diagnostic "
+                         "(additive 0, multiplicative 1, mixed its upper fraction); not with --b-fraction-h/u")
+    ap.add_argument("--b-df", type=float, default=8.0, help="degrees of freedom of the scale factor of model B")
+    ap.add_argument("--threshold-fields", type=int, default=1,
+                    help="the thresholds are the percentiles of the first N realisations' fields pooled")
+    ap.add_argument("--iterate", action="store_true",
+                    help="iterated reference: the copies are made from the field with the detections above the "
+                         "level of first-pass copies masked (N2, forms unit and split_residual)")
+    ap.add_argument("--iterate-percentile", type=float, default=99.99,
+                    help="with --iterate: percentile of the statistic in the first-pass copies above which "
+                         "detections of the field are masked")
+    ap.add_argument("--iterate-margin-lags", type=float, default=0.5,
+                    help="with --iterate: margin in time around a masked detection, in lags")
     ap.add_argument("--percentiles", default="99,99.9,99.99,99.999",
                     help="threshold levels, percentiles of the real field; the lowest is the floor of the "
                          "detections")
@@ -1222,6 +1565,29 @@ def main(argv=None):
         ap.error("--recall needs at least two percentiles: the lowest is the floor of the detections")
     if args.regional_tail_df < 0:
         ap.error("--regional-tail-df must not be negative")
+    if not (0 <= args.b_fraction_h <= 1 and 0 <= args.b_fraction_u <= 1):
+        ap.error("--b-fraction-h and --b-fraction-u must lie between 0 and 1")
+    if args.b_fraction_file and (args.b_fraction_h > 0 or args.b_fraction_u > 0):
+        ap.error("--b-fraction-file and --b-fraction-h/u exclude each other")
+    if args.b_df <= 2:
+        ap.error("--b-df must be larger than 2")
+    if args.b_fraction_file:
+        try:
+            b_fraction = b_fractions_from_file(args.b_fraction_file, lags)
+        except (OSError, ValueError) as e:
+            ap.error("--b-fraction-file: %s" % e)
+    else:
+        b_fraction = {int(lag): {"H": args.b_fraction_h, "U": args.b_fraction_u} for lag in lags}
+    b_used = any(f["H"] > 0 or f["U"] > 0 for f in b_fraction.values())
+    pure_b = all(f["H"] >= 1 and f["U"] >= 1 for f in b_fraction.values())
+    if args.threshold_fields < 1:
+        ap.error("--threshold-fields must be at least 1")
+    if args.iterate:
+        if args.reference != "n2" or args.rounds < 1 or args.rescale not in ("unit", "split_residual"):
+            ap.error("--iterate needs N2 copies with the gap completion, in the form unit or split_residual")
+        if not percentiles[0] < args.iterate_percentile < 100 or args.iterate_margin_lags < 0:
+            ap.error("--iterate-percentile must lie above the lowest of --percentiles (the floor of the "
+                     "detections) and below 100, --iterate-margin-lags not be negative")
     split = args.rescale in ref.SPLIT_FORMS
     settings = {"version": CHECK_VERSION, "run": run, "lags": [int(x) for x in lags],
                 "network": os.path.abspath(args.network) if args.network else None,
@@ -1229,7 +1595,14 @@ def main(argv=None):
                 "realisations": args.realisations, "copies": args.copies, "noise": args.noise,
                 "student_df": args.student_df,
                 "regional_tail_df": args.regional_tail_df, "regional_tail_regions": "quadrants" if
-                args.regional_tail_df > 0 else None, "limit_model": args.regional_tail_df > 0,
+                args.regional_tail_df > 0 else None, "limit_model": args.regional_tail_df > 0 or pure_b,
+                "b_fraction": {str(lag): f for lag, f in sorted(b_fraction.items())} if b_used else None,
+                "b_fraction_file": os.path.abspath(args.b_fraction_file) if args.b_fraction_file else None,
+                "b_df": args.b_df if b_used else None,
+                "threshold_fields": args.threshold_fields,
+                "iterate": bool(args.iterate),
+                "iterate_percentile": args.iterate_percentile if args.iterate else None,
+                "iterate_margin_lags": args.iterate_margin_lags if args.iterate else None,
                 "corr_length_km": parse_floats(args.corr_length_km),
                 "corr_share": parse_floats(args.corr_share), "common_share": args.common_share,
                 "time_colour": {"moving_average_share": MA_SHARE, "moving_average_lags": 1,
@@ -1241,7 +1614,8 @@ def main(argv=None):
                 "split_move": ref.SPLIT_MOVES[args.rescale] if split else None,
                 "inject_events": args.inject_events, "recall": bool(args.recall),
                 "recall_events_series": recall_series, "recall_min_sites": RECALL_MIN_SITES,
-                "recall_drop_allowed": RECALL_DROP, "inject_height": args.inject_height,
+                "recall_drop_allowed": RECALL_DROP, "recall_factor_bound": RECALL_FACTOR,
+                "recall_criterion": RECALL_CRITERION, "inject_height": args.inject_height,
                 "inject_radius_km": args.inject_radius_km, "inject_duration_lags": args.inject_duration_lags,
                 "inject_shape": "the height added to the three components of all sites within the radius of a "
                                 "centre site, at consecutive grid times; centre site and first time uniform",
@@ -1252,7 +1626,8 @@ def main(argv=None):
                                "offsets": "[seed, %d, realisation, lag]" % OFFSET_STREAM,
                                "moves": "[seed, %d, realisation, copy, lag]" % MOVE_STREAM,
                                "injected_events": "[seed, %d, realisation, lag]" % INJECT_STREAM,
-                               "regional_scale": "[seed, %d, realisation, lag]" % REGION_STREAM}}
+                               "regional_scale": "[seed, %d, realisation, lag]" % REGION_STREAM,
+                               "b_sites_and_scales": "[seed, %d, realisation, lag]" % B_STREAM}}
     stored = os.path.join(out, "reference_check.json")
     if os.path.isfile(stored) and not args.force:
         differing = settings_changed(net.read_json(stored).get("settings", {}), settings)
@@ -1265,13 +1640,14 @@ def main(argv=None):
     neighbourhoods = ns.build_neighbourhoods(sites.xyz)
     try:
         model = NoiseModel(sites.xyz, settings["corr_length_km"], settings["corr_share"], args.common_share,
-                           args.noise, args.student_df, args.regional_tail_df)
+                           args.noise, args.student_df, args.regional_tail_df, args.b_df)
     except ValueError as e:
         ap.error(str(e))
     settings["own_share"] = model.own_share
     summary = {"settings": settings, "n_stations": len(lat), "n_sites": sites.n_sites, "lags": {}}
     if settings["limit_model"]:
-        print("limit model (heavy tails shared by a region): reported, not part of the least favourable model",
+        print("limit model (%s): reported, not part of the least favourable model"
+              % ("heavy tails shared by a region" if args.regional_tail_df > 0 else "model B at every site"),
               flush=True)
     rows, gains, recalls = [], [], []
     gain_path = os.path.join(out, "event_gain.csv")

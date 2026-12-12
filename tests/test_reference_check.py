@@ -255,6 +255,65 @@ class TestNoise(unittest.TestCase):
         with self.assertRaises(ValueError):
             script.NoiseModel(xyz, [100.0], [0.3], 0.0, regional_tail_df=-1.0)
 
+    def test_mixture_with_model_b(self):
+        # M7: the sites of model B have Gaussian own noise, and their whole series is multiplied by
+        # sqrt(8 / chi-square(8)) per grid time before the scaling; the other sites are those of M2
+        script = self.script
+        model = script.NoiseModel(self.xyz, [130.0], [0.3], 0.0, noise="student", student_df=3.0)
+        self.assertEqual(model.b_df, 8.0)
+        m2 = model.component(3000, 2, np.random.default_rng(5))
+        none = model.component(3000, 2, np.random.default_rng(5), b_rows=np.zeros(64, bool),
+                               b_rng=np.random.default_rng(9))
+        np.testing.assert_array_equal(none, m2)                              # no B site: M2 bit for bit
+        b = np.zeros(64, bool)
+        b[[3, 17, 40]] = True
+        x = model.component(3000, 2, np.random.default_rng(5), b_rows=b, b_rng=np.random.default_rng(9))
+        # the same field by hand: own noise, shared part, B scale, unit spread, clip
+        rng, b_rng = np.random.default_rng(5), np.random.default_rng(9)
+        g = script.coloured(64, 3000, 2, rng)
+        scale = np.sqrt(3.0 / rng.chisquare(3.0, size=g.shape)) * np.sqrt(1.0 / 3.0)
+        scale[b] = 1.0
+        raw = (np.sqrt(model.own_share) * g * scale).astype(np.float32)
+        W = model.weights[0]
+        shared = np.sqrt(0.3) * script.coloured(W.shape[1], 3000, 2, rng)
+        raw += (W @ shared).astype(np.float32)
+        raw[b] *= np.sqrt(8.0 / b_rng.chisquare(8.0, size=(3, 3000))).astype(np.float32)
+        raw = np.clip(raw / ref.robust_sd_rows(raw)[:, None], -ns.Z_CLIP, ns.Z_CLIP)
+        np.testing.assert_allclose(x, raw, atol=1e-4)
+        np.testing.assert_array_equal(x[~b], m2[~b])                          # the other sites unchanged
+        v = x[b].astype(np.float64).ravel() - float(x[b].mean())
+        self.assertGreater(float((v ** 4).mean() / (v ** 2).mean() ** 2) - 3.0, 0.5)   # Student 8 d.f.: 1.5
+        # the B sites have the shared part as well: still correlated with their neighbours
+        near = int(np.argsort(self.d[3])[1])
+        self.assertGreater(float(np.corrcoef(x[3], x[near])[0, 1]), 0.1)
+        # the sites of a realisation: one uniform number per site for both classes, nested
+        sites = model.b_sites({"H": 0.34, "U": 0.19}, np.random.default_rng([1, 11, 0, 120]))
+        u = np.random.default_rng([1, 11, 0, 120]).random(64)
+        np.testing.assert_array_equal(sites["H"], u < 0.34)
+        np.testing.assert_array_equal(sites["U"], u < 0.19)
+        self.assertTrue((sites["H"] | ~sites["U"]).all())
+        with self.assertRaises(ValueError):
+            script.NoiseModel(self.xyz, [130.0], [0.3], 0.0, b_df=2.0)
+
+    def test_fractions_of_model_b_from_the_diagnostic(self):
+        script = self.script
+        result = {"7": {"class": {"H": {"class": "additive"}, "U": {"class": "additive"}}},
+                  "30": {"class": {"H": {"class": "mixed"}, "U": {"class": "additive"}}},
+                  "120": {"class": {"H": {"class": "mixed", "mix_fraction_upper": 0.3427, "mix_fraction_point": 0.23},
+                                    "U": {"class": "mixed", "mix_fraction_upper": 0.1857}}},
+                  "240": {"class": {"H": {"class": "multiplicative"}, "U": {"class": "mixed",
+                                                                             "mix_fraction_upper": 1.4}}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "T010_result.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(result, f)
+            got = script.b_fractions_from_file(path, [7, 120, 240])
+            self.assertEqual(got, {7: {"H": 0.0, "U": 0.0}, 120: {"H": 0.3427, "U": 0.1857},
+                                   240: {"H": 1.0, "U": 1.0}})
+            for lags in ([30], [60]):                    # mixed without a fraction; a lag not judged
+                with self.assertRaises(ValueError):
+                    script.b_fractions_from_file(path, lags)
+
     def test_bad_settings_are_refused(self):
         for args in (([130.0], [0.6], 0.5), ([130.0, 30.0], [0.2], 0.1), ([130.0], [-0.1], 0.1)):
             with self.assertRaises(ValueError):
@@ -1156,7 +1215,10 @@ class TestScript(unittest.TestCase):
                 n_defined += 1
             if row["recall_drop"] is not None:
                 self.assertAlmostEqual(row["recall_drop"], row["recall_plain"] - row["recall_with_events"])
-                self.assertIn(row["criterion"], ("met", "not_met"))
+                self.assertIn(row["criterion"], ("met", "fail", "not_determined"))
+                self.assertEqual(row["criterion"], script.recall_criterion(
+                    row["recall_drop"], row["recall_drop_se"], row["false_alarm_factor_plain"],
+                    row["false_alarm_factor_with_events"], row["events_used"]))
         self.assertGreaterEqual(n_defined, 12)
         # a series of event densities: the first rows are those of the run without it
         series = self.run_quiet(self.args + ["--out", out, "--recall", "--recall-events-series", "2,12", "--force"]
@@ -1167,6 +1229,152 @@ class TestScript(unittest.TestCase):
         self.assertEqual(series["recall_rows"][:10], got["recall_rows"])
         self.assertEqual(sorted(series["lags"]["60"]["recall_events_used"]), ["12", "2", "6"])
         self.assertEqual(series["rows"], plain["rows"])
+
+
+    def test_mixture_option(self):
+        script = self.script
+        base = self.args + ["--lags", "60"]
+        s0 = self.summary["settings"]
+        self.assertEqual((s0["b_fraction"], s0["b_df"], s0["threshold_fields"], s0["iterate"]), (None, None, 1, False))
+        self.assertEqual(s0["seed_lists"]["b_sites_and_scales"], "[seed, 11, realisation, lag]")
+        zero = self.run_quiet(base + ["--out", os.path.join(self.tmp.name, "b0"), "--b-fraction-h", "0"])
+        self.assertEqual(zero["lags"]["60"]["counts"], self.summary["lags"]["60"]["counts"])
+        out = os.path.join(self.tmp.name, "b1")
+        mixed = self.run_quiet(base + ["--out", out, "--b-fraction-h", "0.5", "--b-fraction-u", "0.25"])
+        s = strict_json(os.path.join(out, "reference_check.json"))["settings"]
+        self.assertEqual((s["b_fraction"], s["b_df"], s["limit_model"]), ({"60": {"H": 0.5, "U": 0.25}}, 8.0, False))
+        self.assertNotEqual(mixed["lags"]["60"]["counts"]["real"], self.summary["lags"]["60"]["counts"]["real"])
+        pure = self.run_quiet(base + ["--out", os.path.join(self.tmp.name, "b2"), "--b-fraction-h", "1",
+                                      "--b-fraction-u", "1"])
+        self.assertTrue(pure["settings"]["limit_model"])
+        # the fractions from the result file of the additivity diagnostic, per lag
+        path = os.path.join(self.tmp.name, "T010_result.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"14": {"class": {"H": {"class": "additive"}, "U": {"class": "additive"}}},
+                       "60": {"class": {"H": {"class": "mixed", "mix_fraction_upper": 0.5},
+                                        "U": {"class": "mixed", "mix_fraction_upper": 0.25}}}}, f)
+        from_file = self.run_quiet(self.args + ["--out", os.path.join(self.tmp.name, "b3"), "--b-fraction-file", path])
+        self.assertEqual(from_file["settings"]["b_fraction"], {"14": {"H": 0.0, "U": 0.0}, "60": {"H": 0.5, "U": 0.25}})
+        self.assertEqual(from_file["lags"]["60"]["counts"], mixed["lags"]["60"]["counts"])
+        self.assertEqual(from_file["lags"]["14"]["counts"], self.summary["lags"]["14"]["counts"])
+        for bad in (["--b-fraction-h", "1.5"], ["--b-fraction-file", path, "--b-fraction-u", "0.1"],
+                    ["--b-fraction-file", os.path.join(self.tmp.name, "missing.json")], ["--b-df", "2"]):
+            with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+                script.main(base + ["--out", os.path.join(self.tmp.name, "bad")] + bad)
+
+    def test_thresholds_from_several_fields(self):
+        script = self.script
+        seen = []
+        percentile_values = script.percentile_values
+
+        def recording(*a, **kw):
+            seen.append(percentile_values(*a, **kw))
+            return seen[-1]
+
+        with mock.patch.object(script, "percentile_values", recording):
+            got = self.run_quiet(self.args + ["--out", os.path.join(self.tmp.name, "thr"), "--lags", "60",
+                                              "--threshold-fields", "3", "--percentiles", "99,99.9"])
+        self.assertEqual(len(seen), 3)
+        for kind in ns.NEIGHBOURHOODS:
+            for stat, thr in got["lags"]["60"]["thresholds"][kind].items():
+                want = np.percentile(np.concatenate([d[kind][stat] for d in seen]).astype(np.float64), [99, 99.9])
+                np.testing.assert_allclose(thr, want, rtol=1e-6)
+        # the first field is the one of the single-field thresholds, and the fields are made again
+        self.assertEqual(self.summary["lags"]["60"]["thresholds"],
+                         {k: {st: script.levels_of_values(seen[:1], [99, 99.9])[k][st].tolist() for st in d}
+                          for k, d in self.summary["lags"]["60"]["thresholds"].items()})
+        levels = {k: {st: np.array(v) for st, v in d.items()} for k, d in got["lags"]["60"]["thresholds"].items()}
+        with mock.patch.object(script, "percentile_levels", lambda *a, **kw: levels):
+            same = self.run_quiet(self.args + ["--out", os.path.join(self.tmp.name, "thr1"), "--lags", "60"])
+        self.assertEqual(same["lags"]["60"]["counts"], got["lags"]["60"]["counts"])
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            script.main(self.args + ["--out", os.path.join(self.tmp.name, "bad"), "--threshold-fields", "0"])
+
+    def test_iterated_reference(self):
+        script = self.script
+        base = self.args + ["--lags", "60"]
+        for bad in (["--rescale", "split_censor"], ["--reference", "n1"], ["--rounds", "0"],
+                    ["--iterate-percentile", "100"], ["--iterate-percentile", "99"], ["--iterate-margin-lags", "-1"]):
+            with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+                script.main(base + ["--out", os.path.join(self.tmp.name, "bad"), "--iterate"] + bad)
+        # without detections above the first-pass level nothing is masked, and the copies are those of
+        # the single pass
+        with mock.patch.object(script, "first_pass_levels",
+                               lambda values, cells, p, n, floors: {s: np.inf for s in floors}):
+            none = self.run_quiet(base + ["--out", os.path.join(self.tmp.name, "it0"), "--iterate"])
+        self.assertEqual(none["lags"]["60"]["counts"], self.summary["lags"]["60"]["counts"])
+        self.assertEqual(none["lags"]["60"]["iterate"]["masked_fraction"]["plain"], [0.0, 0.0, 0.0])
+        # with them: what is masked is the stated set, the copies keep the pattern of the field
+        seen = {"levels": [], "masks": [], "copies": []}
+        first_pass_levels, detection_mask, n2_copy = script.first_pass_levels, script.detection_mask, script.ref.n2_copy
+
+        def levels_of(values, cells, p, n, floors):
+            seen["levels"].append((values, cells, p, n, floors, first_pass_levels(values, cells, p, n, floors)))
+            return seen["levels"][-1][-1]
+
+        def mask_of(tables, levels, neighbourhoods, margin, shape):
+            hit = detection_mask(tables, levels, neighbourhoods, margin, shape)
+            seen["masks"].append(({k: {n: np.array(t[n]) for n in ("site", "t", "value")} for k, t in tables.items()},
+                                  dict(levels), margin, hit, neighbourhoods))
+            return hit
+
+        def copying(arrays, model, seed, out, *a, **kw):
+            got = n2_copy(arrays, model, seed, out, *a, **kw)
+            seen["copies"].append((np.isnan(np.asarray(arrays[0])), None if kw.get("like") is None
+                                   else np.isnan(np.asarray(kw["like"][0])), np.isnan(np.asarray(out[0]))))
+            return got
+
+        out = os.path.join(self.tmp.name, "it")
+        with mock.patch.object(script, "first_pass_levels", levels_of), \
+                mock.patch.object(script, "detection_mask", mask_of), mock.patch.object(script.ref, "n2_copy", copying):
+            got = self.run_quiet(base + ["--out", out, "--iterate", "--iterate-percentile", "99.5",
+                                         "--iterate-margin-lags", "1"])
+        s = strict_json(os.path.join(out, "reference_check.json"))
+        self.assertEqual((s["settings"]["iterate"], s["settings"]["iterate_percentile"],
+                          s["settings"]["iterate_margin_lags"]), (True, 99.5, 1.0))
+        e = got["lags"]["60"]
+        self.assertEqual(e["counts"]["real"], self.summary["lags"]["60"]["counts"]["real"])
+        self.assertEqual(e["counts"]["oracle"], self.summary["lags"]["60"]["counts"]["oracle"])
+        self.assertNotEqual(e["counts"]["n2"], self.summary["lags"]["60"]["counts"]["n2"])
+        margin = e["iterate"]["margin_grid_times"]
+        self.assertEqual(margin, e["noise_width_grid_times"])
+        fractions = e["iterate"]["masked_fraction"]["plain"]
+        self.assertEqual(len(fractions), 3)
+        self.assertTrue(all(0 < f < 0.5 for f in fractions))
+        self.assertLess(e["iterate"]["first_pass_levels_at_the_floor"][0], e["iterate"]["first_pass_levels_at_the_floor"][1])
+        # per realisation: two first-pass copies (no pattern), then two copies of the masked field with
+        # the pattern of the field
+        self.assertEqual(len(seen["copies"]), 3 * 4)
+        for r in range(3):
+            first, second = seen["copies"][4 * r:4 * r + 2], seen["copies"][4 * r + 2:4 * r + 4]
+            for nan_in, like, nan_out in first:
+                self.assertIsNone(like)
+                np.testing.assert_array_equal(nan_out, nan_in)
+            for nan_in, like, nan_out in second:
+                np.testing.assert_array_equal(nan_out, like)               # the pattern of the field
+                self.assertGreater(int((nan_in & ~like).sum()), 0)         # the masked values
+            values, cells, p, n, floors, levels = seen["levels"][r]
+            self.assertEqual((p, n), (99.5, 2))
+            self.assertEqual(cells, e["iterate"]["statistic_cells"])
+            for stream, lst in values.items():
+                self.assertEqual(len(lst), 2)
+                v = np.sort(np.concatenate(lst))[::-1]
+                k = int(np.floor(0.5 * cells[stream] * 2 / 100.0 + 1e-9))
+                self.assertEqual(levels[stream], float(v[k]) if k < len(v) else floors[stream])
+            tables, used, m, hit, neighbourhoods = seen["masks"][r]
+            self.assertEqual((used, m), (levels, margin))
+            want = np.zeros_like(hit)
+            for stream, t in tables.items():
+                kind = stream.split("_")[0]
+                members = neighbourhoods[kind].members
+                for site, tt, value in zip(t["site"], t["t"], t["value"]):
+                    if value > levels[stream]:
+                        rows = [int(site)] + [int(j) for j in members[site] if j >= 0]
+                        want[rows, max(0, tt - margin):tt + margin + 1] = True
+            np.testing.assert_array_equal(hit, want)
+            masked_in = seen["copies"][4 * r + 2][0]
+            valid = ~seen["copies"][4 * r + 2][1]
+            np.testing.assert_array_equal(masked_in, ~valid | hit)
 
 
 class TestRecall(unittest.TestCase):
@@ -1247,16 +1455,34 @@ class TestRecall(unittest.TestCase):
         base = {"K": 2.0, "events_used": 10, "recall_field_level": 0.5, "level_plain": 4.0, "level_with_events": 4.5,
                 "factor_plain": 1.0, "factor_with_events": 0.8, "recall_plain": 0.6, "recall_plain_se": 0.1,
                 "recall_with_events": 0.58, "recall_with_events_se": 0.1}
-        self.assertEqual(row(7, "local", "C1H", 99.9, 5, dict(base, drop=0.02, drop_se=0.001))["criterion"], "met")
-        self.assertEqual(row(7, "local", "C1H", 99.9, 5, dict(base, drop=0.03, drop_se=0.001))["criterion"], "not_met")
-        self.assertEqual(row(7, "local", "C1H", 99.9, 5, dict(base, drop=0.03, drop_se=0.015))["criterion"], "met")
-        self.assertEqual(row(7, "local", "C1H", 99.9, 5, dict(base, drop=0.03, drop_se=float("nan")))["criterion"],
-                         "not_met")
-        self.assertEqual(row(7, "local", "C1H", 99.9, 5, dict(base, drop=-0.2, drop_se=0.0))["criterion"], "met")
-        self.assertEqual(row(7, "local", "C1H", 99.9, 5, dict(base, drop=float("nan"), drop_se=0.0))["criterion"],
-                         "undetermined")
+        def crit(**kw):
+            return row(7, "local", "C1H", 99.9, 5, dict(base, **kw))["criterion"]
+
+        # the drop: within the allowance met; beyond it by more than two standard errors fail; beyond
+        # it but within two standard errors (or without a standard error) not determined
+        self.assertEqual(crit(drop=0.02, drop_se=0.001), "met")
+        self.assertEqual(crit(drop=0.02, drop_se=float("nan")), "met")
+        self.assertEqual(crit(drop=0.03, drop_se=0.001), "fail")
+        self.assertEqual(crit(drop=0.03, drop_se=0.015), "not_determined")
+        self.assertEqual(crit(drop=0.03, drop_se=float("nan")), "not_determined")
+        self.assertEqual(crit(drop=-0.2, drop_se=0.0), "met")
+        self.assertEqual(crit(drop=float("nan"), drop_se=0.0), "undetermined")
+        self.assertEqual(crit(drop=0.02, drop_se=0.0, events_used=0), "undetermined")
+        # between two and three standard errors beyond the allowance: fail (two, not three)
+        self.assertEqual(crit(drop=0.02 + 2.5 * 0.01, drop_se=0.01), "fail")
+        self.assertEqual(crit(drop=0.02 + 1.9 * 0.01, drop_se=0.01), "not_determined")
+        # the bound on the false-alarm factor: with events at least 0.8 of the factor without
+        self.assertEqual(crit(drop=0.0, drop_se=0.001, factor_plain=1.0, factor_with_events=0.8), "met")
+        self.assertEqual(crit(drop=0.0, drop_se=0.001, factor_plain=1.0, factor_with_events=0.79), "fail")
+        self.assertEqual(crit(drop=0.0, drop_se=0.001, factor_plain=1.25, factor_with_events=0.99), "fail")
+        self.assertEqual(crit(drop=0.0, drop_se=0.001, factor_plain=1.25, factor_with_events=1.0), "met")
+        self.assertEqual(crit(drop=0.03, drop_se=0.015, factor_plain=1.0, factor_with_events=0.5), "fail")
+        self.assertEqual(crit(drop=0.0, drop_se=0.001, factor_plain=float("nan"), factor_with_events=0.5), "met")
         got = row(7, "local", "C1H", 99.9, 5, dict(base, drop=0.02, drop_se=0.001))
         self.assertEqual(set(got), set(self.script.RECALL_COLUMNS))
+        self.assertAlmostEqual(got["factor_ratio"], 0.8)
+        self.assertEqual(self.script.RECALL_FACTOR, 0.8)
+        self.assertEqual(self.script.RECALL_DROP, 0.02)
         # rows of two streams of a kind and their mean
         plain = [np.array([1.0, 2.0, 9.0, 9.5]), np.array([1.5, 8.0, 3.0])]
         kept = {"plain": {"local_C1H": plain, "local_C2H": plain},
@@ -1277,9 +1503,58 @@ class TestRecall(unittest.TestCase):
         self.assertAlmostEqual(both["recall_with_events"], 0.5)
         self.assertTrue(math.isnan(both["level_plain"]))
         self.assertEqual(one["criterion"], "met")
-        # the second stream loses half of the events, but two realisations leave that within two standard errors
+        # the second stream loses half of the events; two realisations leave that within two standard
+        # errors, but the level of its copies with events gives 2/3 of the false alarms of the copies without
         self.assertGreater(2.0 * two["recall_drop_se"], 0.5)
-        self.assertEqual(two["criterion"], "met")
+        self.assertAlmostEqual(two["factor_ratio"], 2.0 / 3.0)
+        self.assertEqual(two["criterion"], "fail")
+
+    def test_jackknife_standard_error_by_hand(self):
+        # three estimates with one realisation left out: sqrt((n - 1) / n x sum of squared deviations)
+        parts = [{"recall_plain": 0.5, "recall_with_events": 0.4, "drop": 0.1},
+                 {"recall_plain": 0.7, "recall_with_events": 0.6, "drop": 0.1},
+                 {"recall_plain": 0.9, "recall_with_events": 0.5, "drop": 0.4}]
+        got = self.script._jackknife_se(parts)
+        self.assertAlmostEqual(got["recall_plain_se"], math.sqrt(2.0 / 3.0 * 0.08))
+        self.assertAlmostEqual(got["recall_with_events_se"], math.sqrt(2.0 / 3.0 * (0.01 + 0.01 + 0.0)))
+        self.assertAlmostEqual(got["drop_se"], math.sqrt(2.0 / 3.0 * (0.01 + 0.01 + 0.04)))
+        self.assertTrue(math.isnan(self.script._jackknife_se(parts[:1])["drop_se"]))
+        self.assertTrue(math.isnan(self.script._jackknife_se(parts[:2] + [dict(parts[2], drop=float("nan"))])
+                                   ["drop_se"]))
+
+    def test_first_pass_levels(self):
+        values = {"local_C1H": [np.array([9.0, 7.0, 5.0]), np.array([8.0, 6.0])], "local_C2H": []}
+        cells = {"local_C1H": 1000, "local_C2H": 1000}
+        floors = {"local_C1H": 4.0, "local_C2H": 4.5, "regional_C1H": 3.0}
+        got = self.script.first_pass_levels(values, cells, 99.9, 2, floors)
+        # 0.001 x 1000 x 2 = 2 values per two copies above the level: the third largest
+        self.assertEqual(got, {"local_C1H": 7.0, "local_C2H": 4.5, "regional_C1H": 3.0})
+        self.assertEqual(self.script.first_pass_levels(values, cells, 99.8, 2, floors)["local_C1H"], 5.0)
+        self.assertEqual(self.script.first_pass_levels(values, cells, 99.7, 2, floors)["local_C1H"], 4.0)
+
+    def test_detection_mask_and_masked_field(self):
+        class Nb:
+            members = np.array([[1, 3, -1], [0, 2, 3], [1, 3, -1], [0, 1, 2]])
+
+        tables = {"local_C1H": {"site": np.array([2, 0, 3]), "t": np.array([5, 0, 9]), "value": np.array([4.0, 9.0, 6.0]),
+                                "neighbourhood": "local"},
+                  "local_C2H": {"site": np.array([1]), "t": np.array([3]), "value": np.array([5.0]),
+                                "neighbourhood": "local"}}
+        hit = self.script.detection_mask(tables, {"local_C1H": 5.0, "local_C2H": 5.0}, {"local": Nb}, 1, (4, 10))
+        want = np.zeros((4, 10), bool)
+        want[[0, 1, 3], 0:2] = True                     # site 0 at time 0: itself and its members, times 0..1
+        want[[3, 0, 1, 2], 8:10] = True                 # site 3 at time 9: times 8..9 (cut at the end)
+        np.testing.assert_array_equal(hit, want)        # the value 4 and the value 5 (not above 5) mask nothing
+        self.assertFalse(self.script.detection_mask(tables, {"local_C1H": 9.0, "local_C2H": 5.0}, {"local": Nb}, 3,
+                                                    (4, 10)).any())
+        field = [np.arange(40, dtype=np.float32).reshape(4, 10) + c for c in range(3)]
+        field[1][0, 0] = np.nan
+        out = [np.empty_like(f) for f in field]
+        n = self.script.mask_field(field, hit, out, rows=3)
+        self.assertEqual(n, 3 * int(hit.sum()) - 1)
+        for c in range(3):
+            np.testing.assert_array_equal(np.isnan(out[c]), hit | np.isnan(field[c]))
+            np.testing.assert_array_equal(out[c][~hit], field[c][~hit])
 
 
 if __name__ == "__main__":

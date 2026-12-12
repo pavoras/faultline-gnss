@@ -1740,6 +1740,45 @@ class TestResidualSplit(unittest.TestCase):
                                                      self.model.residual.flags[c].toarray(), moves) if i == 6}
         self.assertEqual(len(steps), 1)
 
+    def test_copy_with_the_pattern_of_another_field(self):
+        # the iterated reference: a field with some valid values masked, copied with the pattern of the
+        # field; without a masked value the copy is the plain copy
+        for form in ("split_residual", "unit"):
+            model = ref.fit_gap_model(self.arrays, self.members, **ref.gap_model_settings(form))
+            plain = [np.empty_like(a) for a in self.arrays]
+            ref.n2_copy(self.arrays, model, self.seed, plain, rescale=form, move_seed=self.move_seed)
+            same = [np.empty_like(a) for a in self.arrays]
+            ref.n2_copy(self.arrays, model, self.seed, same, rescale=form, move_seed=self.move_seed, like=self.arrays)
+            for a, b in zip(plain, same):
+                np.testing.assert_array_equal(a, b)
+            masked = [a.copy() for a in self.arrays]
+            for a in masked:
+                a[0:6, 500:530] = np.nan
+            model2 = ref.fit_gap_model(masked, self.members, **ref.gap_model_settings(form))
+            got = [np.empty_like(a) for a in self.arrays]
+            ref.n2_copy(masked, model2, self.seed, got, rescale=form, move_seed=self.move_seed, like=self.arrays)
+            for c in range(3):
+                np.testing.assert_array_equal(np.isnan(got[c]), np.isnan(self.arrays[c]))
+                self.assertGreater(int((np.isnan(masked[c]) & ~np.isnan(got[c])).sum()), 100)   # the masked values
+            if form == "split_residual":
+                # no moved value lands on a masked time: there the copy is the copy of the bulk
+                bulk = [np.empty_like(a) for a in self.arrays]
+                ref.complete_arrays(model2.residual.bulk(masked), model2, self.seed, bulk)
+                ref.surrogate_arrays(bulk, ref.draw_phases(self.n_t, self.seed), bulk, "unit", like=self.arrays)
+                for c in range(3):
+                    np.testing.assert_array_equal(got[c][0:6, 500:530], np.clip(bulk[c][0:6, 500:530], -8, 8))
+        with self.assertRaises(ValueError):                        # the pattern must cover the field
+            ref.n2_copy(self.arrays, self.model, self.seed, [np.empty_like(a) for a in self.arrays],
+                        rescale="split_residual", move_seed=self.move_seed, like=masked)
+        for form in ("split_censor", "rank", "original"):
+            with self.assertRaises(ValueError):
+                ref.n2_copy(self.arrays, ref.fit_gap_model(self.arrays, self.members, **ref.gap_model_settings(form)),
+                            self.seed, [np.empty_like(a) for a in self.arrays], rescale=form,
+                            move_seed=self.move_seed, like=self.arrays)
+        with self.assertRaises(ValueError):
+            ref.n2_copy(self.arrays, None, self.seed, [np.empty_like(a) for a in self.arrays], rounds=0,
+                        like=self.arrays)
+
     def test_seeds_blocks_and_refusals(self):
         arrays, members, model = self.arrays, self.members, self.model
         again = [np.empty_like(a) for a in arrays]
@@ -1788,9 +1827,10 @@ class TestResidualSplit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "residual=True needs"):
             ref.fit_gap_model(arrays, members, limit=3.0, residual=True)
 
-    def test_coherent_event_does_not_come_back_coherent(self):
-        # the same large values at the same times at every site: no neighbour within the limit is
-        # left to explain them, so every site moves them on its own
+    def test_event_beyond_the_limit_at_all_sites_moves_site_by_site(self):
+        # the same large values at the same times at every site of the neighbourhoods: no neighbour
+        # within the limit is left to explain them, so every site moves them on its own (an event that
+        # stays within the limit of the residual is not covered by this test: it remains in the bulk)
         n, n_t = 30, 2000
         arrays = [np.clip(a, -2.9, 2.9) for a in heavy_field(103, n, n_t, df=0, rho=0.0)]
         for a in arrays:

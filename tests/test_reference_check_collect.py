@@ -11,8 +11,8 @@ from unittest import mock
 SCRIPTS = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
-from lineA_reference_check_collect import (collect, fingerprints, form_differences, main,  # noqa: E402
-                                           settings_differences)
+from lineA_reference_check_collect import (collect, collect_recall, fingerprints, form_differences,  # noqa: E402
+                                           main, percentile_differences, settings_differences)
 
 
 def row(lag, stat, ratio, pc="99.9", detections=None, verdict=None, verdict_detections="ok"):
@@ -51,6 +51,16 @@ class CollectRule(unittest.TestCase):
         x = self.t[(60, "C2H")]
         self.assertEqual(x["rule"], "undetermined")
         self.assertTrue(math.isnan(x["least"]))
+
+    def test_largest_ratio(self):
+        x = self.t[(30, "C1H")]
+        self.assertEqual((x["largest"], x["largest_model"]), (1.2, "A"))
+        self.assertEqual((self.t[(60, "C1H")]["largest"], self.t[(60, "C1H")]["largest_model"]), (0.95, "B"))
+        self.assertTrue(math.isnan(self.t[(60, "C2H")]["largest"]))
+        self.assertEqual(self.t[(60, "C2H")]["largest_model"], "")
+        t = collect({"A": [row(30, "C1H", "1.5", detections="0.9")], "L": [row(30, "C1H", "3", detections="2")]},
+                    limit_models=["L"])
+        self.assertEqual((t[0]["largest"], t[0]["largest_model"], t[0]["largest_detections"]), (1.5, "A", 0.9))
 
     def test_min_ratio_boundary_and_setting(self):
         t = collect({"A": [row(30, "C1H", "0.7")]})
@@ -114,12 +124,15 @@ class CollectRule(unittest.TestCase):
         self.assertEqual([(x["lag"], x["percentile"]) for x in t], [(30, 99.0), (30, 99.9), (60, 99.9)])
 
 
-def check(rescale="unit", seed=11, split_move=None, n_valid=40, lags=(30, 60), legacy=False, limit_model=None):
+def check(rescale="unit", seed=11, split_move=None, n_valid=40, lags=(30, 60), legacy=False, limit_model=None,
+          percentiles=(99.0, 99.9), recall_criterion=None):
     """A reference_check.json as a dict, with what the comparison reads."""
-    settings = {"seed": seed, "realisations": 10, "copies": 2, "percentiles": [99.0, 99.9], "reference": "n2",
+    settings = {"seed": seed, "realisations": 10, "copies": 2, "percentiles": list(percentiles), "reference": "n2",
                 "rescale": rescale, "rounds": 4, "split_limit": 3.0 if split_move else None, "split_move": split_move}
     if limit_model is not None:
         settings["limit_model"] = limit_model
+    if recall_criterion is not None:
+        settings["recall_criterion"] = recall_criterion
     if legacy:                                    # written before these settings existed
         for name in ("reference", "rescale", "split_limit", "split_move"):
             del settings[name]
@@ -276,7 +289,7 @@ class CollectScript(unittest.TestCase):
             w.writeheader()
             w.writerows(rows)
         with open(os.path.join(d, "reference_check.json"), "w", encoding="utf-8") as f:
-            json.dump(check(), f)
+            json.dump(check(percentiles=(99.99, 99.999)), f)
         table = self.run_quiet(["A=%s" % os.path.join(self.tmp.name, "A"), "--out", out])
         self.assertEqual([(x["percentile"], x["least"]) for x in table], [(99.99, 0.9), (99.999, 0.8)])
         with open(os.path.join(out, "least_favourable.csv"), newline="", encoding="utf-8") as f:
@@ -308,6 +321,87 @@ class CollectScript(unittest.TestCase):
         with open(os.path.join(out, "settings.json"), encoding="utf-8") as f:
             stored = json.load(f)
         self.assertEqual((stored["forms_per_lag_allowed"], stored["differences_between_models"]), (True, []))
+
+    def test_percentiles_written_before_the_format_was_fixed_are_refused(self):
+        out = os.path.join(self.tmp.name, "out")
+        d = os.path.join(self.tmp.name, "A", "part")
+        os.makedirs(d)
+        rows = [row(30, "all", "0.9", pc="99.99"), row(30, "all", "0.8", pc="100")]
+        with open(os.path.join(d, "reference_check.csv"), "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=list(rows[0]))
+            w.writeheader()
+            w.writerows(rows)
+        with open(os.path.join(d, "reference_check.json"), "w", encoding="utf-8") as f:
+            json.dump(check(percentiles=(99.99, 99.999)), f)
+        with self.assertRaises(SystemExit) as cm:
+            self.run_quiet(["A=%s" % os.path.join(self.tmp.name, "A"), "--out", out])
+        self.assertIn("percentile 100 is not among", str(cm.exception))
+        self.assertFalse(os.path.exists(out))
+        self.assertEqual(percentile_differences(rows[:1], check(percentiles=(99.99,)), "x"), [])
+
+    def recall_rows(self, name, criteria, part="part"):
+        rows = [{"lag": "30", "neighbourhood": "regional", "statistic": "all", "percentile": "99.9",
+                 "events_per_field": str(n), "recall_drop": str(0.01 * i), "recall_drop_se": "0.01",
+                 "factor_ratio": "0.9", "criterion": c} for i, (n, c) in enumerate(criteria)]
+        with open(os.path.join(self.tmp.name, name, part, "event_recall.csv"), "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=list(rows[0]))
+            w.writeheader()
+            w.writerows(rows)
+
+    def test_recall_tables_are_joined(self):
+        out = os.path.join(self.tmp.name, "out")
+        rule = "drop <= 0.02"
+        inputs = [self.model("A", check(recall_criterion=rule)), self.model("B", check(recall_criterion=rule)),
+                  self.model("L", check(recall_criterion=rule, limit_model=True))]
+        self.recall_rows("A", [(6, "met"), (20, "not_determined"), (60, "met")])
+        self.recall_rows("B", [(6, "met"), (20, "met"), (60, "fail")])
+        self.recall_rows("L", [(6, "fail"), (20, "fail"), (60, "fail")])
+        self.run_quiet(inputs + ["--out", out])
+        with open(os.path.join(out, "recall.csv"), newline="", encoding="utf-8") as f:
+            got = list(csv.DictReader(f))
+        self.assertEqual([(r["events_per_field"], r["criterion_worst"], r["criterion_worst_model"]) for r in got],
+                         [("6", "met", "A"), ("20", "not_determined", "A"), ("60", "fail", "B")])
+        self.assertEqual((got[0]["criterion_L"], got[2]["drop_B"], got[1]["factor_ratio_A"]), ("fail", "0.02", "0.9"))
+        with open(os.path.join(out, "settings.json"), encoding="utf-8") as f:
+            stored = json.load(f)
+        self.assertEqual(stored["recall_rows_by_criterion_worst"], {"met": 1, "not_determined": 1, "fail": 1})
+        self.assertEqual(stored["recall_models"], ["A", "B", "L"])
+        # the models must state the same criterion
+        out2 = os.path.join(self.tmp.name, "out2")
+        other = self.model("C", check(recall_criterion="another rule"))
+        self.recall_rows("C", [(6, "met")])
+        with self.assertRaises(SystemExit) as cm:
+            self.run_quiet(inputs[:1] + [other, "--out", out2])
+        self.assertIn("recall_criterion", str(cm.exception))
+
+    def test_recall_table_of_an_earlier_criterion_is_refused(self):
+        out = os.path.join(self.tmp.name, "out")
+        inputs = [self.model("A", check())]
+        self.recall_rows("A", [(6, "met")])
+        with self.assertRaises(SystemExit) as cm:
+            self.run_quiet(inputs + ["--out", out])
+        self.assertIn("states no recall_criterion", str(cm.exception))
+        self.assertFalse(os.path.exists(out))
+
+
+class RecallRule(unittest.TestCase):
+    def test_worst_criterion_and_missing_rows(self):
+        def r(n, c):
+            return {"lag": "30", "neighbourhood": "local", "statistic": "C1H", "percentile": "99.99",
+                    "events_per_field": str(n), "recall_drop": "0.01", "recall_drop_se": "",
+                    "factor_ratio": "1", "criterion": c}
+
+        t = collect_recall({"A": [r(6, "met"), r(20, "undetermined")], "B": [r(6, "not_determined")]})
+        self.assertEqual([(x["events_per_field"], x["criterion_worst"], x["criterion_worst_model"]) for x in t],
+                         [(6, "not_determined", "B"), (20, "undetermined", "A")])
+        self.assertEqual(t[1]["criterion_B"], "undetermined")       # no row: undetermined
+        self.assertTrue(math.isnan(t[1]["drop_B"]) and math.isnan(t[0]["drop_se_A"]))
+        t = collect_recall({"A": [r(6, "met")], "L": [r(6, "fail")]}, limit_models=["L"])
+        self.assertEqual(t[0]["criterion_worst"], "met")
+        with self.assertRaises(ValueError):
+            collect_recall({"A": [r(6, "not_met")]})
+        with self.assertRaises(ValueError):
+            collect_recall({"A": [r(6, "met"), r(6, "met")]})
 
 
 if __name__ == "__main__":

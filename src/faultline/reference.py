@@ -391,11 +391,15 @@ set of values:
 The null this form assumes is the one of the forms above, stated for the
 right quantity: the bulk is correlated as measured, and what lies beyond the
 bulk is independent from site to site. "Beyond the bulk" is the site's own
-part, the residual, not the whole value. A coherent event still does not
-come back coherent: where all neighbours carry it, no neighbour within the
-limit is left to explain it, the residual is the event itself, and every
-site moves it on its own (`tests/test_reference.py`); where it is small
-enough to stay in the bulk it is treated as the first form treats it.
+part, the residual, not the whole value. An event that lifts all sites of
+a neighbourhood beyond the limit is moved site by site: no neighbour within
+the limit is left to explain it, the residual is the event itself, and
+every site moves it on its own (`tests/test_reference.py`). The part of a
+weaker or tapered event that stays within the limit of the residual remains
+in the bulk, where it is treated as the first form treats it, and the
+neighbours that carry it explain part of it at the other sites. Whether
+real events come back in the copies is therefore measured, not assumed:
+the recall of injected events in the reference check.
 
 Kept exactly: the pattern of missing values; per site and component the
 number of moved values and their order around the ring. Not kept: the
@@ -1332,7 +1336,7 @@ def complete_arrays(arrays, model, seed, out, rounds=COMPLETION_ROUNDS, rows=512
 
 
 def n2_copy(arrays, model, seed, out, rounds=COMPLETION_ROUNDS, rescale="unit", rows=512, cols=512, scratch=None,
-            move_seed=None):
+            move_seed=None, like=None):
     """One N2 copy of a field, written into `out` (three float32 arrays).
 
     The gaps are completed (`complete_arrays`, phases of seed + [1], seed + [2],
@@ -1358,7 +1362,24 @@ def n2_copy(arrays, model, seed, out, rounds=COMPLETION_ROUNDS, rescale="unit", 
 
     With rounds > 0 `out` must not be `arrays`: the completion writes into
     `out` and the last step still needs the field with its gaps.
+
+    like : None, or three arrays whose missing values give the pattern of
+    the copy instead of those of `arrays`. Every value valid in `arrays` must
+    be valid in `like`; where `like` is valid and `arrays` is not, the copy
+    holds the completed value (no moved value lands there: the ring of a
+    series is that of `arrays`). Only for "unit" and "split_residual" with
+    rounds > 0; used for copies of a field in which some valid values are
+    masked on purpose (the iterated reference of the reference check).
     """
+    if like is not None:
+        if rounds <= 0 or rescale not in ("unit", "split_residual"):
+            raise ValueError("a pattern other than that of the field ('like') needs the gap completion and the "
+                             "form 'unit' or 'split_residual'")
+        for a, b in zip(arrays, like):
+            for r0 in range(0, a.shape[0], rows):
+                if np.any(~np.isnan(np.asarray(a[r0:r0 + rows])) & np.isnan(np.asarray(b[r0:r0 + rows]))):
+                    raise ValueError("'like' must be valid wherever the field is valid")
+    pattern = arrays if like is None else like
     seed = list(np.atleast_1d(seed))
     factors = draw_phases(arrays[0].shape[1], seed)
     moves = _split_moves(rescale, arrays[0].shape[0], move_seed)
@@ -1388,12 +1409,12 @@ def n2_copy(arrays, model, seed, out, rounds=COMPLETION_ROUNDS, rescale="unit", 
                          "the field")
     if residual:
         complete_arrays(model.residual.bulk(arrays), model, seed, out, rounds, rows, cols, scratch)
-        surrogate_arrays(out, factors, out, "unit", rows, like=arrays)
+        surrogate_arrays(out, factors, out, "unit", rows, like=pattern)
         _land_residuals(arrays, model, out, moves, rows, cols)
         return out
     field = bulk_arrays(arrays, censor=censor) if rescale in SPLIT_FORMS else arrays
     complete_arrays(field, model, seed, out, rounds, rows, cols, scratch)
-    surrogate_arrays(out, factors, out, rescale, rows, like=arrays, moves=moves)
+    surrogate_arrays(out, factors, out, rescale, rows, like=pattern, moves=moves)
     return out
 
 
