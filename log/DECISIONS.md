@@ -80,3 +80,14 @@ Decisions:
 3. A second form of the N2 copy is designed that keeps, for every site and component, the distribution of the valid values (values put back by rank after the phase step, iterated with the spectrum), with the phases still shared across sites. It is reviewed independently and then put through the same reference check with the same four models, seeds and percentiles (new ledger entry). It replaces the present form only if it is not worse under any of the four models; both results are reported.
 4. An excess over N2 alone still never supports a claim (D008).
 
+## D012 (2026-12-12) The real z are heavy-tailed at every lag; a fifth noise model with offsets is fixed for the next reference check
+Result (ledger T006, `experiments/T006_z_tails/`): the fraction of z values beyond 3 is about 1 % at lags 3 and 7 (Gaussian 0.29 %, model M2 1.1 %) and grows with the lag to 1.5 % at 30 days, 3 % at 120 days and 13 % at 480 days; the fraction at the clip limit grows from 0.04 % to 7 %. None of the Gaussian models of T005 is close to the data. M2 is close at the shortest lags and too tame from 14 days on. The present N2 level, which fails under M2 (D011), is therefore not usable on the data at the high percentiles, and the cautious ratios found under the Gaussian models do not carry over.
+
+The growth with lag is what offsets in the positions give: one offset fills three lags of the statistic (section 1.4 of the design), so a rate of about 0.035 offsets per station-year, with lobes mostly beyond 3, reproduces the fractions at 120 and 480 days and adds little at short lags. Equipment changes and earthquakes both produce offsets; real transients add to the tails as well. This reading is an arithmetic match, not a test.
+
+Decisions:
+1. The detector stays as designed: no step list and no step model inside it (design section 4). Offsets at single sites are held back by the leave-one-out minimum; the reference level has to describe them correctly instead.
+2. A fifth noise model is added to the reference check, fixed here before any run with it: M5 = M2 plus offsets at single sites. Offsets occur independently per site and component at a rate of 0.035 per year; each adds to z a pair of lobes of opposite sign, each one lag wide, with a height drawn uniformly between 3 and 13 and a random sign, before the clip at 8. Offsets shared between sites are not part of the noise model: a coherent offset is an event (an earthquake at the attribution stage). M1 to M4 stay.
+3. The second form of the N2 copy (D011, point 3) is checked under M1 to M5. It is adopted only if it is not worse than the present form under M1 to M4 and has a valid reference (ratio 0.7 or above) under M5 where the present form is also run under M5 for comparison.
+4. The coverage of pass B and the injection tests follow only after this.
+
