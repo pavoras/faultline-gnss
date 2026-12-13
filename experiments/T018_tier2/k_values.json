@@ -1,0 +1,74 @@
+{
+ "rule": "K = max(10, round(SY / 100)); SY = data years before 2018-01-01 of stations in the box with a span of at least 3 years",
+ "quality_sha256": "2a36119267bc370e4ef1817a805c6eafd8020a240e38c24b42e1759d025e4c89",
+ "regions": {
+  "cascadia": {
+   "box": [
+    40.0,
+    50.5,
+    -128.0,
+    -120.0
+   ],
+   "stations_counted": 482,
+   "station_years": 4398.325,
+   "K": 44,
+   "k_values": [
+    22,
+    44,
+    88
+   ],
+   "input_stations": 5415
+  },
+  "swjapan": {
+   "box": [
+    31.0,
+    36.0,
+    130.0,
+    139.0
+   ],
+   "stations_counted": 665,
+   "station_years": 11822.767,
+   "K": 118,
+   "k_values": [
+    59,
+    118,
+    236
+   ],
+   "input_stations": 2082
+  },
+  "hawaii": {
+   "box": [
+    18.5,
+    20.5,
+    -156.5,
+    -154.5
+   ],
+   "stations_counted": 77,
+   "station_years": 903.547,
+   "K": 10,
+   "k_values": [
+    5,
+    10,
+    20
+   ],
+   "input_stations": 95
+  },
+  "ceurope": {
+   "box": [
+    46.0,
+    54.0,
+    4.0,
+    16.0
+   ],
+   "stations_counted": 832,
+   "station_years": 6317.337,
+   "K": 63,
+   "k_values": [
+    32,
+    63,
+    126
+   ],
+   "input_stations": 5099
+  }
+ }
+}

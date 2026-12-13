@@ -81,3 +81,16 @@ Source: `B/gps_timeseries/readmes/README_loadpred.txt` (modified 2026-06-10; the
 ## 8. Not verified
 
 Reprocessing behaviour; plate-frame files other than the portal text; content of `cleaned`/`flatclean` models; equipment-log text on station pages; the NBMG policy page; whether IGS14 is still extended; whether NGL objects to a full 17 GB pull; how the `.cf` loading files were derived and the sign convention beyond the correlation check in section 7; the content of `slel`, `lake` and `cdec` beyond a few stations; the ESMGFZ model version behind the 2026 files (README text mentions only LSDM/ECMWF operational).
+
+## 9. Known-event lists for the tuning diagnostic (T018; terms as read on 2026-12-13)
+
+Used only to match the top-ranked events of tier 2 in the tuning regions. Rows are extracted locally into `D:\Faultline\raw\catalogues\T018\<region>.csv` (bound by SHA-256 in `prereg/T018_tier2_inputs.json`). No list or extracted row is placed in this repository or redistributed; readers obtain the lists from the sources.
+
+| List | Source | Terms |
+|---|---|---|
+| Cascadia slow-slip events 2007 to 2017.6 | Michel, Gualandi and Avouac 2019, Nature, doi:10.1038/s41586-019-1673-6: Extended Data Table 1 and the Source Data of Fig. 3 | Not open access; terms of the supplementary data unread. Matching only. |
+| SW Japan short-term slow-slip events 1997 to 2020 | Okada et al. 2022, Earth Planets Space 74:18, doi:10.1186/s40623-022-01576-8, Additional file 2 | Article published under CC BY 4.0 (stated in the article [V]); the licence of the additional file is assumed to be the article's (not verified separately). |
+| Hawaii south-flank slow-slip events 1997 to 2007 | Montgomery-Brown, Segall and Miklius 2009, J. Geophys. Res. 114, B00A03 | Terms unread. Matching only. |
+| Hawaii eruptions, intrusions, summit inflation and deflation before 2018 | Published papers named per row in the `source` column | Per source; dates and places are facts taken from the text. |
+| PNSN tremor catalogue (Cascadia) | https://pnsn.org/tremor | A download exists; no terms of use or licence are stated on the page [V]. Not used. |
+| UW Cascadia Slow Slip Catalog 1998 to 2010 | Schmidt and Gao 2010; Gao, Schmidt and Weldon 2012; faculty.washington.edu/dasc | CC BY-SA 4.0 [V]. GNSS-derived; not used in T018 (the primary Cascadia list is Michel et al. 2019). |

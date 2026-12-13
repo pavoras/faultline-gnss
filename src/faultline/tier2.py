@@ -1,0 +1,722 @@
+"""Line A tier 2 on the tuning regions (ledger T018, pre-registration
+`prereg/T018_tier2_tuning.md`; decisions D019 point 2 and D022).
+
+Tier 2 ranks the untransformed statistic: per stream (lag x pass x
+neighbourhood kind x statistic) the top K events, with no false-alarm
+number. This module holds the fixed rules of the tuning diagnostic:
+
+- K per region from metadata only: K = max(10, round(SY / 100)), SY = the
+  station-years of data before 2018-01-01 of the stations inside the box
+  whose span (first to last day, clipped at 2018-01-01) is at least 3 years
+  of 365 days; a station's data years are its days with data before 2019
+  times the share of its span before 2018 (station quality table). Recall
+  is also given at round(K / 2) and 2K.
+- Top-k selection: u_k is a value of the fine ladder floor * 1.01^j (the
+  stream's floor of the network stage) at which the within-lag linking of
+  the network stage (`network_stage.link_detections`, detections with
+  value > u) gives at least k events, found in two stages: the highest
+  coarse value (j = 0, 16, 32, ...) with at least k events, scanned from
+  the top down, then the highest of the 15 fine values above it with at
+  least k events, if any. The count need not fall monotonically with u, so
+  u_k is not always the highest ladder value with k events; values above
+  the next coarse value are not searched. The events at u_k are ranked
+  by peak value (ties: earlier peak, lower site index) and the first k kept.
+  If the floor itself gives fewer than k events, all of them are kept and
+  the stream is flagged.
+- Event span: [first - 1.5 lag, last + 1.5 lag] (MJD of the first and last
+  detection); footprint: the centre sites of its detections.
+- Matching: a catalogue entry is matched by an event if a footprint site
+  lies within 100 km plus the entry's patch radius of the entry's centroid
+  and the event span overlaps [start - 5 d, end + 5 d].
+- Eligibility of an entry at a lag (per pass and component group): its
+  window [start - 1.5 lag, end + 1.5 lag] lies inside the grid, which ends
+  before 2018-01-01, and at least 3 centre sites within the matching
+  distance have a valid value of the stream's field (H: east and north, U:
+  up) at the grid time nearest to the entry's midpoint.
+- Recall: share of eligible entries matched by at least one of the k events.
+  Chance baseline: the same with the catalogue dates moved by whole calendar
+  years, -5..-1 and +1..+5 (ten shifts, the season kept).
+- Labels of an event (several can apply): `equipment` (NGL code-1 step at a
+  station of a footprint site inside the span), `earthquake` (NGL code-2
+  step at such a station dated from 365 days before the span's start to its
+  end: causal direction only), `common_mode` (pass A only: no pass-B
+  detection of the same stream above the pass-B u_k within 100 km of a
+  footprint site and inside the span; not applicable without pass B),
+  `edge_gap` (the span holds the first or last valid grid time of a
+  footprint site, or a run of invalid grid times longer than the lag),
+  `season` (descriptive only: at least 3 other top-k events of the stream
+  peak in other years within 30 days of the same day of the year).
+  `unexplained` = not matched and none of equipment, earthquake,
+  common_mode, edge_gap.
+
+Nothing here selects or scores a time window by earthquakes; code-2 steps
+only label events that were selected without them. Every date used is
+before 2018-01-01; steps and catalogue rows dated on or after it are skipped
+unread beyond their date.
+"""
+import csv
+import datetime as dt
+import math
+
+import numpy as np
+
+from . import network_stage as ns
+from .io_ngl import date_to_mjd, mjd_to_date, yymmmdd_to_mjd
+from .lineb_look import check_token
+
+CUTOFF_MJD = date_to_mjd(dt.date(2018, 1, 1))          # 58119: no date on or after this is used
+REGIONS = {
+    "cascadia": (40.0, 50.5, -128.0, -120.0),
+    "swjapan": (31.0, 36.0, 130.0, 139.0),
+    "hawaii": (18.5, 20.5, -156.5, -154.5),
+    "ceurope": (46.0, 54.0, 4.0, 16.0),
+}
+LAGS = (3, 7, 14, 30, 60, 120, 240, 480)
+PRIMARY_LAGS = (3, 7, 14, 30, 60, 120)                   # recall is a result only here
+BUFFER_KM = 2800.0                                       # largest ring (2500 km) + 300 km
+MIN_YEARS = 3.0
+SY_PER_K = 100.0
+K_MIN = 10
+LADDER_STEP = 0.01
+COARSE_EVERY = 16
+MATCH_KM = 100.0
+SPAN_FACTOR = 1.5
+CATALOGUE_TOL_DAYS = 5
+ELIGIBLE_MIN_SITES = 3
+SHIFT_YEARS = (-5, -4, -3, -2, -1, 1, 2, 3, 4, 5)
+EARTHQUAKE_BEFORE_DAYS = 365
+SEASON_DAYS = 30
+SEASON_MIN_OTHERS = 3
+TOP_PRINT = 10
+LABELS = ("equipment", "earthquake", "common_mode", "edge_gap", "season")
+ARTEFACT_LABELS = ("equipment", "earthquake", "common_mode", "edge_gap")
+TREMOR_VALUES = ("yes", "no", "unknown")
+
+
+def settings():
+    """Every fixed number of the diagnostic (stored in the inputs file)."""
+    return {"cutoff": mjd_to_date(CUTOFF_MJD).isoformat(), "regions": {k: list(v) for k, v in REGIONS.items()},
+            "lags": list(LAGS), "primary_lags": list(PRIMARY_LAGS), "buffer_km": BUFFER_KM,
+            "min_years": MIN_YEARS, "sy_per_k": SY_PER_K, "k_min": K_MIN, "ladder_step": LADDER_STEP,
+            "coarse_every": COARSE_EVERY, "match_km": MATCH_KM, "span_factor": SPAN_FACTOR,
+            "catalogue_tol_days": CATALOGUE_TOL_DAYS, "eligible_min_sites": ELIGIBLE_MIN_SITES,
+            "shift_years": list(SHIFT_YEARS), "earthquake_before_days": EARTHQUAKE_BEFORE_DAYS,
+            "season_days": SEASON_DAYS, "season_min_others": SEASON_MIN_OTHERS, "top_print": TOP_PRINT}
+
+
+# ---------------------------------------------------------------------------
+# K and station lists (metadata only)
+# ---------------------------------------------------------------------------
+
+def read_station_spans(quality_csv):
+    """Stations with data before the cutoff, from the station quality table:
+    (names, lat, lon, first MJD, end MJD, data years). end = min(last day +
+    1, cutoff); data years = the table's days with data before 2019, times
+    the share of the station's span that lies before the cutoff, / 365.25.
+    Only dates and day counts of the table are used."""
+    names, lat, lon, first, end, years = [], [], [], [], [], []
+    with open(quality_csv, newline="", encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            if not r.get("pre_first"):
+                continue
+            a = date_to_mjd(dt.date.fromisoformat(r["pre_first"]))
+            if a >= CUTOFF_MJD:
+                continue
+            b = date_to_mjd(dt.date.fromisoformat(r["pre_last"])) + 1
+            names.append(r["station"])
+            lat.append(float(r["lat"]))
+            lon.append(float(r["lon"]))
+            first.append(a)
+            end.append(min(b, CUTOFF_MJD))
+            years.append(int(r["pre_days"]) * min(1.0, (end[-1] - a) / max(1, b - a)) / 365.25)
+    lon = (np.asarray(lon, dtype=np.float64) + 180.0) % 360.0 - 180.0
+    return (np.array(names), np.asarray(lat, dtype=np.float64), lon, np.asarray(first, dtype=np.int64),
+            np.asarray(end, dtype=np.int64), np.asarray(years, dtype=np.float64))
+
+
+def k_rule(station_years):
+    return int(max(K_MIN, int(math.floor(station_years / SY_PER_K + 0.5))))
+
+
+def k_values(k):
+    """The three ranking depths: round(K / 2), K, 2K (half rounded up)."""
+    return (max(1, int(math.floor(k / 2.0 + 0.5))), int(k), 2 * int(k))
+
+
+def region_k(lat, lon, first, end, years, box):
+    """(stations counted, station-years, K) for a box: stations inside whose
+    span before the cutoff is at least MIN_YEARS long (365 days a year), SY
+    the sum of their data years."""
+    inside = ns.in_box(lat, lon, box) & ((end - first) >= MIN_YEARS * 365)
+    sy = float(years[inside].sum())
+    return int(inside.sum()), sy, k_rule(sy)
+
+
+def km_to_box(lat, lon, box, step_deg=0.05):
+    """Great-circle distance (km) of points to a lat/lon box: 0 inside, else
+    the distance to the nearest of its edges, sampled every `step_deg`."""
+    lat = np.asarray(lat, dtype=np.float64)
+    lon = np.asarray(lon, dtype=np.float64)
+    la0, la1, lo0, lo1 = box
+    width = (lo1 - lo0) % 360.0 if lo0 > lo1 else lo1 - lo0
+    los = lo0 + np.linspace(0.0, width, max(2, int(width / step_deg) + 1))
+    las = np.linspace(la0, la1, max(2, int((la1 - la0) / step_deg) + 1))
+    pts = np.r_[np.c_[np.full(len(los), la0), los], np.c_[np.full(len(los), la1), los],
+                np.c_[las, np.full(len(las), lo0)], np.c_[las, np.full(len(las), lo0 + width)]]
+    pts[:, 1] = (pts[:, 1] + 180.0) % 360.0 - 180.0
+    out = np.full(len(lat), np.inf)
+    for a, b in pts:
+        out = np.minimum(out, ns.great_circle_km(lat, lon, a, b))
+    out[ns.in_box(lat, lon, box)] = 0.0
+    return out
+
+
+def region_stations(names, lat, lon, box):
+    """Station names within BUFFER_KM of the box (inside included), sorted."""
+    return sorted(names[km_to_box(lat, lon, box) <= BUFFER_KM].tolist())
+
+
+# ---------------------------------------------------------------------------
+# steps and catalogues (dates before the cutoff only)
+# ---------------------------------------------------------------------------
+
+def read_steps(path):
+    """NGL steps file: ({station: MJD array} of code 1, the same of code 2),
+    entries dated before the cutoff only; for a later entry nothing after
+    the date is parsed."""
+    out = {1: {}, 2: {}}
+    with open(path, "rb") as f:
+        for line in f:
+            p = line.split(None, 3)
+            if len(p) < 3:
+                continue
+            try:
+                code = int(p[2])
+                if code not in out:
+                    continue
+                mjd = yymmmdd_to_mjd(p[1].decode("ascii"))
+            except (ValueError, KeyError, UnicodeDecodeError):
+                continue
+            if mjd >= CUTOFF_MJD:
+                continue
+            out[code].setdefault(p[0].decode("ascii", "replace"), []).append(mjd)
+    return tuple({k: np.array(sorted(v), dtype=np.int64) for k, v in out[c].items()} for c in (1, 2))
+
+
+CATALOGUE_COLUMNS = ("id", "start", "end", "lat", "lon", "patch_km", "kind", "tremor", "source")
+
+
+def read_catalogue(path):
+    """Known-event list of a region (CSV with CATALOGUE_COLUMNS; dates
+    YYYY-MM-DD, end >= start, patch_km >= 0, tremor yes/no/unknown). Rows
+    starting on or after the cutoff are skipped without reading further
+    columns. Returns a list of dicts with integer `start_mjd`, `end_mjd`."""
+    rows = []
+    with open(path, newline="", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        if tuple(reader.fieldnames or ()) != CATALOGUE_COLUMNS:
+            raise ValueError("%s: columns must be %s" % (path, ",".join(CATALOGUE_COLUMNS)))
+        seen = set()
+        for r in reader:
+            start = date_to_mjd(dt.date.fromisoformat(r["start"]))
+            if start >= CUTOFF_MJD:
+                continue
+            end = date_to_mjd(dt.date.fromisoformat(r["end"]))
+            if end < start:
+                raise ValueError("%s: entry %s ends before it starts" % (path, r["id"]))
+            if r["id"] in seen:
+                raise ValueError("%s: duplicate id %s" % (path, r["id"]))
+            seen.add(r["id"])
+            if r["tremor"] not in TREMOR_VALUES:
+                raise ValueError("%s: entry %s: tremor must be one of %s" % (path, r["id"], TREMOR_VALUES))
+            patch = float(r["patch_km"] or 0.0)
+            if patch < 0:
+                raise ValueError("%s: entry %s: negative patch_km" % (path, r["id"]))
+            rows.append({"id": r["id"], "start_mjd": start, "end_mjd": end, "lat": float(r["lat"]),
+                         "lon": (float(r["lon"]) + 180.0) % 360.0 - 180.0, "patch_km": patch,
+                         "kind": r["kind"], "tremor": r["tremor"], "source": r["source"]})
+    return rows
+
+
+def _shift_year(mjd, years):
+    d = mjd_to_date(mjd)
+    try:
+        return date_to_mjd(d.replace(year=d.year + years))
+    except ValueError:                                    # 29 February
+        return date_to_mjd(d.replace(year=d.year + years, day=28))
+
+
+def shift_catalogue(entries, years):
+    """The entries with both dates moved by whole calendar years."""
+    out = []
+    for e in entries:
+        s = dict(e)
+        s["start_mjd"] = _shift_year(e["start_mjd"], years)
+        s["end_mjd"] = _shift_year(e["end_mjd"], years)
+        out.append(s)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# top-k events of one stream
+# ---------------------------------------------------------------------------
+
+def fine_ladder(floor, vmax, step=LADDER_STEP):
+    """floor * (1 + step)^j for j = 0, 1, ... up to the first value >= vmax."""
+    floor = float(floor)
+    if not (vmax > floor):
+        return np.array([floor])
+    n = int(math.ceil(math.log(vmax / floor) / math.log1p(step))) + 1
+    return floor * (1.0 + step) ** np.arange(n)
+
+
+class StreamEvents:
+    """Linking of one stream's detections at chosen thresholds (cached)."""
+
+    def __init__(self, table, members, grid, lag):
+        self.table = table
+        self.members = members
+        self.grid = np.asarray(grid, dtype=np.int64)
+        self.lag = int(lag)
+        self.mjd = self.grid[np.asarray(table["t"], dtype=np.int64)]
+        self.value = np.asarray(table["value"], dtype=np.float64)
+        self.site = np.asarray(table["site"], dtype=np.int64)
+        self.floor = float(table["floor"])
+        self._count = {}
+
+    def link(self, u):
+        sel = np.flatnonzero(self.value > u)
+        n, labels = ns.link_detections(self.site[sel], self.mjd[sel], self.members, self.lag)
+        self._count[float(u)] = n
+        return sel, n, labels
+
+    def count(self, u):
+        u = float(u)
+        if u not in self._count:
+            self.link(u)
+        return self._count[u]
+
+    def threshold_for(self, k):
+        """(u_k, flagged): the two-stage search of the module docstring."""
+        if len(self.value) == 0:
+            return self.floor, True
+        ladder = fine_ladder(self.floor, float(self.value.max()))
+        j0 = None
+        for j in range(((len(ladder) - 1) // COARSE_EVERY) * COARSE_EVERY, -1, -COARSE_EVERY):
+            if self.count(ladder[j]) >= k:                     # highest coarse value with k events
+                j0 = j
+                break
+        if j0 is None:
+            return self.floor, True
+        hi = min(j0 + COARSE_EVERY, len(ladder))
+        fine = [j for j in range(j0 + 1, hi) if self.count(ladder[j]) >= k]
+        return float(ladder[max(fine) if fine else j0]), False
+
+    def events(self, u):
+        """All events at threshold u, ranked (peak value down, then peak MJD, then peak site)."""
+        sel, n, labels = self.link(u)
+        out = []
+        if n == 0:
+            return out
+        v, m, s = self.value[sel], self.mjd[sel], self.site[sel]
+        order = np.lexsort((s, m, -v, labels))
+        lab = labels[order]
+        start = np.flatnonzero(np.r_[True, np.diff(lab) != 0])
+        bounds = np.r_[start, len(order)]
+        for a, b in zip(bounds[:-1], bounds[1:]):
+            idx = order[a:b]
+            p = idx[0]
+            out.append({"peak_value": float(v[p]), "peak_mjd": int(m[p]), "peak_site": int(s[p]),
+                        "first_mjd": int(m[idx].min()), "last_mjd": int(m[idx].max()),
+                        "n_detections": int(len(idx)), "footprint": np.unique(s[idx])})
+        out.sort(key=lambda e: (-e["peak_value"], e["peak_mjd"], e["peak_site"]))
+        for e in out:
+            e["span"] = (e["first_mjd"] - SPAN_FACTOR * self.lag, e["last_mjd"] + SPAN_FACTOR * self.lag)
+        return out
+
+    def top(self, k):
+        """(u_k, k found, flagged, the top-k events with their rank)."""
+        u, flagged = self.threshold_for(k)
+        ev = self.events(u)
+        if len(ev) < k:
+            flagged = True
+        ev = ev[:k]
+        for r, e in enumerate(ev, 1):
+            e["rank"] = r
+            e["u"] = u
+        return u, len(ev), flagged, ev
+
+
+# ---------------------------------------------------------------------------
+# matching, eligibility, labels
+# ---------------------------------------------------------------------------
+
+def _overlap(a0, a1, b0, b1):
+    return a0 <= b1 and b0 <= a1
+
+
+def entry_distance_km(entry, site_lat, site_lon):
+    return ns.great_circle_km(site_lat, site_lon, entry["lat"], entry["lon"])
+
+
+def near_matrix(entries, site_lat, site_lon):
+    """bool (n_sites, n_entries): site within MATCH_KM plus the patch radius."""
+    if not entries:
+        return np.zeros((len(site_lat), 0), dtype=bool)
+    clat = np.array([c["lat"] for c in entries])
+    clon = np.array([c["lon"] for c in entries])
+    patch = np.array([c["patch_km"] for c in entries])
+    d = ns.great_circle_km(np.asarray(site_lat)[:, None], np.asarray(site_lon)[:, None], clat[None, :], clon[None, :])
+    return d <= MATCH_KM + patch[None, :]
+
+
+def match_matrix(events, entries, site_lat, site_lon, near=None):
+    """bool (n_events, n_entries): event matches entry (module docstring).
+    `near` = near_matrix(entries, ...) may be passed (it does not depend on
+    the dates)."""
+    out = np.zeros((len(events), len(entries)), dtype=bool)
+    if not events or not entries:
+        return out
+    if near is None:
+        near = near_matrix(entries, site_lat, site_lon)
+    inc = np.zeros((len(events), near.shape[0]), dtype=np.float32)
+    for i, e in enumerate(events):
+        inc[i, e["footprint"]] = 1.0
+    space = (inc @ near.astype(np.float32)) > 0
+    s0 = np.array([e["span"][0] for e in events])[:, None]
+    s1 = np.array([e["span"][1] for e in events])[:, None]
+    c0 = np.array([c["start_mjd"] - CATALOGUE_TOL_DAYS for c in entries])[None, :]
+    c1 = np.array([c["end_mjd"] + CATALOGUE_TOL_DAYS for c in entries])[None, :]
+    return space & (s0 <= c1) & (c0 <= s1)
+
+
+def eligible(entries, lag, grid, valid, centres, site_lat, site_lon):
+    """bool per entry: eligible at this lag for a field whose validity at the
+    centre sites is `valid` (n_centres, n_times); `centres` = site index of
+    each row."""
+    grid = np.asarray(grid, dtype=np.int64)
+    out = np.zeros(len(entries), dtype=bool)
+    if len(grid) == 0:
+        return out
+    g0, g1 = int(grid[0]), int(grid[-1])
+    if g1 >= CUTOFF_MJD:
+        raise ValueError("grid reaches the cutoff")
+    lat, lon = site_lat[centres], site_lon[centres]
+    for j, c in enumerate(entries):
+        w0 = c["start_mjd"] - SPAN_FACTOR * lag
+        w1 = c["end_mjd"] + SPAN_FACTOR * lag
+        if w0 < g0 or w1 > g1:
+            continue
+        mid = 0.5 * (c["start_mjd"] + c["end_mjd"])
+        t = int(np.clip(np.searchsorted(grid, mid), 0, len(grid) - 1))
+        if t > 0 and abs(grid[t - 1] - mid) <= abs(grid[t] - mid):
+            t -= 1
+        near = ns.great_circle_km(lat, lon, c["lat"], c["lon"]) <= MATCH_KM + c["patch_km"]
+        out[j] = int((near & valid[:, t]).sum()) >= ELIGIBLE_MIN_SITES
+    return out
+
+
+def recall(match, elig):
+    """Matched share of the eligible entries (None if none is eligible)."""
+    n = int(elig.sum())
+    if n == 0:
+        return None, 0, 0
+    hit = int((match.any(axis=0) & elig).sum()) if match.size else 0
+    return hit / n, hit, n
+
+
+def _steps_in(stations, steps, lo, hi):
+    for st in stations:
+        a = steps.get(st)
+        if a is not None and len(a):
+            i = np.searchsorted(a, lo)
+            if i < len(a) and a[i] <= hi:
+                return True
+    return False
+
+
+def gap_or_edge(valid_row, grid, span, lag):
+    """True if the span holds the first or last valid grid time of the site,
+    or a run of invalid grid times longer than the lag."""
+    ok = np.flatnonzero(valid_row)
+    if len(ok) == 0:
+        return True
+    first, last = int(grid[ok[0]]), int(grid[ok[-1]])
+    lo, hi = span
+    if lo <= first <= hi or lo <= last <= hi:
+        return True
+    inside = (grid >= lo) & (grid <= hi)
+    if not inside.any():
+        return False
+    bad = ~valid_row[inside]
+    if not bad.any():
+        return False
+    step = int(grid[1] - grid[0]) if len(grid) > 1 else 1
+    edges = np.diff(np.r_[0, bad.astype(np.int8), 0])          # runs of invalid grid times
+    starts, stops = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)
+    return bool(((stops - starts) * step > lag).any())
+
+
+def season_flags(events):
+    """Descriptive: for each event, whether at least SEASON_MIN_OTHERS other
+    events peak in other years within SEASON_DAYS of its day of the year."""
+    dates = [mjd_to_date(e["peak_mjd"]) for e in events]
+    doy = np.array([d.timetuple().tm_yday for d in dates])
+    year = np.array([d.year for d in dates])
+    out = []
+    for i in range(len(events)):
+        diff = np.abs(doy - doy[i])
+        diff = np.minimum(diff, 365 - diff)
+        out.append(int(((diff <= SEASON_DAYS) & (year != year[i])).sum()) >= SEASON_MIN_OTHERS)
+    return out
+
+
+def label_events(events, lag, grid, valid_rows, row_of_site, site_stations, steps1, steps2,
+                 common_mode_detections=None, site_lat=None, site_lon=None):
+    """Labels per event (module docstring). `valid_rows` (n_centres, n_times)
+    with `row_of_site` mapping a site to its row; `common_mode_detections`:
+    (site, mjd) of the pass-B detections of the same stream above the
+    pass-B u_k, or None (no pass B; label not applicable)."""
+    seasons = season_flags(events)
+    grid = np.asarray(grid, dtype=np.int64)
+    for e, season in zip(events, seasons):
+        lo, hi = e["span"]
+        stations = [st for s in e["footprint"] for st in site_stations[int(s)]]
+        lab = {"equipment": _steps_in(stations, steps1, lo, hi),
+               "earthquake": _steps_in(stations, steps2, lo - EARTHQUAKE_BEFORE_DAYS, hi),
+               "edge_gap": any(gap_or_edge(valid_rows[row_of_site[int(s)]], grid, e["span"], lag)
+                               for s in e["footprint"]),
+               "season": bool(season)}
+        if common_mode_detections is None:
+            lab["common_mode"] = None
+        else:
+            bs, bm = common_mode_detections
+            inside = (bm >= lo) & (bm <= hi)
+            found = False
+            if inside.any():
+                cand = np.unique(bs[inside])
+                for s in e["footprint"]:
+                    d = ns.great_circle_km(site_lat[cand], site_lon[cand], site_lat[int(s)], site_lon[int(s)])
+                    if (d <= MATCH_KM).any():
+                        found = True
+                        break
+            lab["common_mode"] = not found
+        e["labels"] = lab
+    return events
+
+
+def classify(e, matched):
+    """matched / artefact (equipment, common mode, edge or gap) / earthquake / unexplained."""
+    if matched:
+        return "matched"
+    lab = e["labels"]
+    if lab["equipment"] or lab.get("common_mode") or lab["edge_gap"]:
+        return "artefact"
+    if lab["earthquake"]:
+        return "earthquake"
+    return "unexplained"
+
+
+# ---------------------------------------------------------------------------
+# one region
+# ---------------------------------------------------------------------------
+
+def _group(stat):
+    return stat[-1]
+
+
+def analyse_region(token, region, lags, passes, load, catalogue, steps1, steps2, k):
+    """Tier-2 diagnostic of one region. Needs the gate token (real fields).
+
+    load : object with `sites()` -> (lat, lon, stations per site, centre mask),
+        `members(kind)`, `grid(lag)`, `tables(lag, pass)` (network-stage
+        streams), `valid(lag, pass, group, centres)` -> bool (n_centres, T)
+    catalogue : list of entries, or None (no known-event list)
+    Returns a dict with per-stream rows and the top events per lag.
+    """
+    check_token(token)
+    site_lat, site_lon, site_stations, centre_mask = load.sites()
+    centres = np.flatnonzero(centre_mask)
+    row_of_site = {int(s): i for i, s in enumerate(centres)}
+    ks = k_values(k)
+    rows, top_lists, pooled_recall = [], {}, {}
+    shifted = {y: shift_catalogue(catalogue, y) for y in SHIFT_YEARS} if catalogue else {}
+    near = near_matrix(catalogue, site_lat, site_lon) if catalogue else None
+    for lag in lags:
+        grid = load.grid(lag)
+        if len(grid) and int(grid[-1]) >= CUTOFF_MJD:
+            raise ValueError("lag %d: grid reaches 2018-01-01" % lag)
+        streams = {}
+        for pas in passes:
+            tables = load.tables(lag, pas)
+            for name, t in tables.items():
+                streams[(pas, name)] = StreamEvents(t, load.members(t["neighbourhood"]), grid, lag)
+        valid = {(pas, g): load.valid(lag, pas, g, centres) for pas in passes for g in ("H", "U")}
+        elig_cache = {}
+        if catalogue:
+            for key, vrows in valid.items():
+                elig_cache[key] = (eligible(catalogue, lag, grid, vrows, centres, site_lat, site_lon),
+                                   {y: eligible(c, lag, grid, vrows, centres, site_lat, site_lon)
+                                    for y, c in shifted.items()})
+        pooled = []
+        pool_hit = pool_elig = None                            # descriptive pooled recall at K
+        pool_shift = {}
+        for (pas, name), se in sorted(streams.items()):
+            g = _group(se.table["stat"])
+            vrows = valid[(pas, g)]
+            elig, elig_shift = elig_cache.get((pas, g), (None, {}))
+            row = {"region": region, "lag": lag, "pass": pas, "stream": name,
+                   "primary": lag in PRIMARY_LAGS, "floor": se.floor, "n_detections": int(len(se.value)),
+                   "by_k": {}}
+            for kk in ks:
+                u, found, flagged, ev = se.top(kk)
+                cm = None
+                if pas == "A" and "B" in passes and ("B", name) in streams:
+                    sb = streams[("B", name)]
+                    ub, _ = sb.threshold_for(kk)
+                    sel = sb.value > ub
+                    cm = (sb.site[sel], sb.mjd[sel])
+                label_events(ev, lag, grid, vrows, row_of_site, site_stations, steps1, steps2,
+                             cm, site_lat, site_lon)
+                entry = {"k": kk, "u": u, "found": found, "flagged": flagged}
+                if catalogue:
+                    m = match_matrix(ev, catalogue, site_lat, site_lon, near)
+                    r, hit, n = recall(m, elig)
+                    tremor = np.array([c["tremor"] == "yes" for c in catalogue])
+                    rt, _, nt = recall(m, elig & tremor)
+                    base = []
+                    for y in SHIFT_YEARS:
+                        ms = match_matrix(ev, shifted[y], site_lat, site_lon, near)
+                        rb, _, nb = recall(ms, elig_shift[y])
+                        if rb is not None:
+                            base.append(rb)
+                    entry.update(recall=r, matched=hit, eligible=n, recall_tremor=rt, eligible_tremor=nt,
+                                 baseline_mean=float(np.mean(base)) if base else None,
+                                 baseline_min=float(np.min(base)) if base else None,
+                                 baseline_max=float(np.max(base)) if base else None,
+                                 baseline_shifts=len(base))
+                    entry["excess"] = (r - entry["baseline_mean"]) if (r is not None and base) else None
+                    if kk == k:
+                        hit_v = (m.any(axis=0) if m.size else np.zeros(len(catalogue), bool)) & elig
+                        pool_hit = hit_v if pool_hit is None else (pool_hit | hit_v)
+                        pool_elig = elig if pool_elig is None else (pool_elig | elig)
+                        for y in SHIFT_YEARS:
+                            ms = match_matrix(ev, shifted[y], site_lat, site_lon, near)
+                            hv = (ms.any(axis=0) if ms.size else np.zeros(len(catalogue), bool)) & elig_shift[y]
+                            ph, pe = pool_shift.get(y, (np.zeros(len(catalogue), bool),) * 2)
+                            pool_shift[y] = (ph | hv, pe | elig_shift[y])
+                    ev_matched = m.any(axis=1) if m.size else np.zeros(len(ev), dtype=bool)
+                    for i, e in enumerate(ev):
+                        e["matched_ids"] = [catalogue[j]["id"] for j in np.flatnonzero(m[i])]
+                else:
+                    ev_matched = np.zeros(len(ev), dtype=bool)
+                    for e in ev:
+                        e["matched_ids"] = []
+                classes = [classify(e, bool(mm)) for e, mm in zip(ev, ev_matched)]
+                for e, c in zip(ev, classes):
+                    e["class"] = c
+                entry["classes"] = {c: classes.count(c) for c in ("matched", "artefact", "earthquake",
+                                                                  "unexplained")}
+                entry["labels"] = {lab: sum(1 for e in ev if e["labels"].get(lab)) for lab in LABELS}
+                entry["common_mode_applicable"] = cm is not None
+                row["by_k"][str(kk)] = entry
+                if kk == k:
+                    entry["events"] = [{"rank": e["rank"], "peak_value": e["peak_value"],
+                                        "peak_date": mjd_to_date(e["peak_mjd"]).isoformat(),
+                                        "first_date": mjd_to_date(e["first_mjd"]).isoformat(),
+                                        "last_date": mjd_to_date(e["last_mjd"]).isoformat(),
+                                        "n_detections": e["n_detections"],
+                                        "footprint": [int(s) for s in e["footprint"]], "class": e["class"],
+                                        "labels": e["labels"], "matched_ids": e["matched_ids"]} for e in ev]
+                    for e in ev:
+                        pooled.append(dict(e, stream=name, pas=pas))
+            rows.append(row)
+        top_lists[lag] = pool_top(pooled, site_lat, site_lon)
+        if catalogue and pool_elig is not None:
+            n = int(pool_elig.sum())
+            base = [int(h.sum()) / int(e.sum()) for h, e in pool_shift.values() if e.sum()]
+            pooled_recall[lag] = {"recall": (int(pool_hit.sum()) / n) if n else None, "matched": int(pool_hit.sum()),
+                                  "eligible": n, "baseline_mean": float(np.mean(base)) if base else None,
+                                  "baseline_shifts": len(base)}
+    return {"region": region, "k": k, "k_values": list(ks), "rows": rows, "top": top_lists,
+            "pooled_recall_descriptive": pooled_recall,
+            "catalogue_entries": len(catalogue) if catalogue else 0,
+            "centre_sites": int(len(centres))}
+
+
+def pool_top(events, site_lat, site_lon, n=TOP_PRINT):
+    """Up to n distinct events over the streams of one lag, by rank within
+    the stream, then by peak over u; an event that overlaps in time an
+    earlier listed one and lies within MATCH_KM of it is merged into it."""
+    order = sorted(events, key=lambda e: (e["rank"], -e["peak_value"] / e["u"], e["peak_mjd"]))
+    groups = []
+    for e in order:
+        joined = False
+        for g in groups:
+            h = g["first"]
+            if not _overlap(e["span"][0], e["span"][1], h["span"][0], h["span"][1]):
+                continue
+            d = ns.great_circle_km(site_lat[e["footprint"]][:, None], site_lon[e["footprint"]][:, None],
+                                   site_lat[h["footprint"]][None, :], site_lon[h["footprint"]][None, :])
+            if (d <= MATCH_KM).any():
+                g["streams"].append("%s/%s#%d" % (e["pas"], e["stream"], e["rank"]))
+                joined = True
+                break
+        if not joined:
+            if len(groups) >= n:
+                continue
+            groups.append({"first": e, "streams": ["%s/%s#%d" % (e["pas"], e["stream"], e["rank"])]})
+    out = []
+    for g in groups:
+        e = g["first"]
+        fp = e["footprint"]
+        out.append({"peak_date": mjd_to_date(e["peak_mjd"]).isoformat(),
+                    "first_date": mjd_to_date(e["first_mjd"]).isoformat(),
+                    "last_date": mjd_to_date(e["last_mjd"]).isoformat(),
+                    "lat": round(float(np.mean(site_lat[fp])), 2), "lon": round(float(np.mean(site_lon[fp])), 2),
+                    "footprint_sites": int(len(fp)), "peak_over_u": round(e["peak_value"] / e["u"], 3),
+                    "class": e["class"], "labels": sorted(k for k, v in e["labels"].items() if v),
+                    "matched_ids": e["matched_ids"], "streams": g["streams"]})
+    return out
+
+
+# ---------------------------------------------------------------------------
+# printed summary
+# ---------------------------------------------------------------------------
+
+def _f(x, nd=2):
+    return "-" if x is None else ("%.*f" % (nd, x))
+
+
+def format_region(res):
+    """Capped text summary of one region (the printed result)."""
+    ks = res["k_values"]
+    lines = ["== %s: K = %d (also %d, %d); %d centre sites; %d catalogue entries" % (
+        res["region"], res["k"], ks[0], ks[2], res["centre_sites"], res["catalogue_entries"])]
+    lines.append("lag pass stream            | k'/K flag | recall K/2 K 2K | base(K) mean [min,max] excess |"
+                 " tremor(K) | matched artefact quake unexpl | equip cm edge season")
+    for row in res["rows"]:
+        e = row["by_k"][str(res["k"])]
+        rec = " ".join(_f(row["by_k"][str(kk)].get("recall")) for kk in ks)
+        base = "%s [%s,%s] %s" % (_f(e.get("baseline_mean")), _f(e.get("baseline_min")),
+                                  _f(e.get("baseline_max")), _f(e.get("excess")))
+        trem = "%s/%d" % (_f(e.get("recall_tremor")), e.get("eligible_tremor", 0) or 0)
+        c, lab = e["classes"], e["labels"]
+        cm = lab["common_mode"] if e["common_mode_applicable"] else "-"
+        lines.append("%3d %s%s %-17s | %3d/%-3d %s | %s (n=%s) | %s | %s | %d %d %d %d | %d %s %d %d" % (
+            row["lag"], row["pass"], "" if row["primary"] else "*", row["stream"], e["found"], res["k"],
+            "F" if e["flagged"] else " ", rec, e.get("eligible", "-"), base, trem, c["matched"], c["artefact"],
+            c["earthquake"], c["unexplained"], lab["equipment"], cm, lab["edge_gap"], lab["season"]))
+    lines.append("(* = descriptive lag; F = fewer than k events above the floor)")
+    for lag, p in res.get("pooled_recall_descriptive", {}).items():
+        lines.append("pooled over streams, lag %d, at K (description only): recall %s (%d/%d), shift baseline %s (%d)"
+                     % (int(lag), _f(p["recall"]), p["matched"], p["eligible"], _f(p["baseline_mean"]),
+                        p["baseline_shifts"]))
+    for lag, top in res["top"].items():
+        lines.append("-- %s lag %d: top %d events pooled over streams" % (res["region"], int(lag), len(top)))
+        for t in top:
+            lines.append("  %s (%s..%s) %.2f,%.2f sites %d peak/u %.2f %s %s %s [%s]" % (
+                t["peak_date"], t["first_date"], t["last_date"], t["lat"], t["lon"], t["footprint_sites"],
+                t["peak_over_u"], t["class"], ",".join(t["labels"]) or "-", ",".join(t["matched_ids"]) or "-",
+                " ".join(t["streams"][:4]) + (" +%d" % (len(t["streams"]) - 4) if len(t["streams"]) > 4 else "")))
+    return "\n".join(lines)
