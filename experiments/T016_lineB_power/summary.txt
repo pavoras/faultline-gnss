@@ -1,0 +1,58 @@
+all W=7: 13 events (of 87 eligible; 74 lost for too few controls or noise windows), K median 7, N_eff 10.4 capped / 1.7 uncapped, max share 0.10 / 0.74
+  a=0.01  phi50/phi80 ramp: capped base 0.0346/0.059, capped mismatch 0.0742/0.127, uncapped base 0.0273/0.0474; exp capped base 0.0427/0.0749
+  a=0.05  phi50/phi80 ramp: capped base 0.019/0.0367, capped mismatch 0.0442/0.0817, uncapped base 0.011/0.0202; exp capped base 0.0238/0.046
+  LOCO false-alarm rate, rank stack: a=0.01: 0.0092 (attained 0.0100), a=0.05: 0.0520 (attained 0.0500) (pass); T015 weighted mean: a=0.01: 0.1700, a=0.05: 0.2170
+  nearest-in-time control as tested window: mean z -0.033 +- 0.233, Stouffer -0.77, p 0.799
+  mismatch response ratio: median 0.76 (p10 0.16, p90 1.12), share-weighted 0.55
+  at capped phi50 (a=0.01, ramp): preslip Mw median 5.73 for mainshock Mw median 6.70
+  foreshocks listed (M>=5, 100 km, in window): 2 events; pairs within 400 km and 30 d: 0
+  N=5 capped phi50 (a=0.01, median over 20 subsets): 0.094
+  N=10 capped phi50 (a=0.01, median over 20 subsets): 0.0557
+all W=30: 8 events (of 85 eligible; 77 lost for too few controls or noise windows), K median 8, N_eff 8.0 capped / 2.4 uncapped, max share 0.12 / 0.60
+  a=0.01  phi50/phi80 ramp: capped base 0.158/0.281, capped mismatch 0.526/0.919, uncapped base 0.0598/0.121; exp capped base 0.19/0.364
+  a=0.05  phi50/phi80 ramp: capped base 0.069/0.156, capped mismatch 0.257/0.515, uncapped base 0.0337/0.0544; exp capped base 0.0855/0.185
+  LOCO false-alarm rate, rank stack: a=0.01: 0.0123 (attained 0.0100), a=0.05: 0.0515 (attained 0.0500) (pass); T015 weighted mean: a=0.01: 0.0300, a=0.05: 0.0870
+  nearest-in-time control as tested window: mean z 0.119 +- 0.221, Stouffer 0.34, p 0.358
+  mismatch response ratio: median 0.60 (p10 -0.01, p90 1.14), share-weighted 0.58
+  at capped phi50 (a=0.01, ramp): preslip Mw median 5.87 for mainshock Mw median 6.40
+  foreshocks listed (M>=5, 100 km, in window): 1 events; pairs within 400 km and 30 d: 0
+  N=5 capped phi50 (a=0.01, median over 20 subsets): 0.266
+all W=90: 7 events (of 74 eligible; 67 lost for too few controls or noise windows), K median 7, N_eff 7.0 capped / 1.5 uncapped, max share 0.14 / 0.80
+  a=0.01  phi50/phi80 ramp: capped base 0.203/0.304, capped mismatch 0.306/0.631, uncapped base 0.147/0.246; exp capped base 0.233/0.398
+  a=0.05  phi50/phi80 ramp: capped base 0.119/0.228, capped mismatch 0.183/0.349, uncapped base 0.0596/0.132; exp capped base 0.134/0.262
+  LOCO false-alarm rate, rank stack: a=0.01: 0.0103 (attained 0.0100), a=0.05: 0.0530 (attained 0.0500) (pass); T015 weighted mean: a=0.01: 0.1100, a=0.05: 0.1120
+  nearest-in-time control as tested window: mean z -0.205 +- 0.216, Stouffer -0.54, p 0.719
+  mismatch response ratio: median 0.96 (p10 0.31, p90 1.08), share-weighted 0.74
+  at capped phi50 (a=0.01, ramp): preslip Mw median 5.94 for mainshock Mw median 6.40
+  foreshocks listed (M>=5, 100 km, in window): 1 events; pairs within 400 km and 30 d: 0
+  N=5 capped phi50 (a=0.01, median over 20 subsets): 0.243
+all W=180: 0 of 62 eligible events with enough controls; no stack
+clean W=7: 11 events (of 73 eligible; 62 lost for too few controls or noise windows), K median 7, N_eff 10.0 capped / 1.1 uncapped, max share 0.10 / 0.95
+  a=0.01  phi50/phi80 ramp: capped base 0.0453/0.0776, capped mismatch 0.09/0.149, uncapped base 0.0342/0.0705; exp capped base 0.0589/0.0954
+  a=0.05  phi50/phi80 ramp: capped base 0.0248/0.0497, capped mismatch 0.0605/0.0972, uncapped base 0.0117/0.0288; exp capped base 0.0325/0.0625
+  LOCO false-alarm rate, rank stack: a=0.01: 0.0080 (attained 0.0100), a=0.05: 0.0467 (attained 0.0500) (pass); T015 weighted mean: a=0.01: 0.0290, a=0.05: 0.0830
+  nearest-in-time control as tested window: mean z -0.111 +- 0.232, Stouffer -0.34, p 0.644
+  mismatch response ratio: median 0.56 (p10 0.13, p90 1.07), share-weighted 0.56
+  at capped phi50 (a=0.01, ramp): preslip Mw median 5.80 for mainshock Mw median 6.70
+  foreshocks listed (M>=5, 100 km, in window): 0 events; pairs within 400 km and 30 d: 0
+  N=5 capped phi50 (a=0.01, median over 20 subsets): 0.0852
+  N=10 capped phi50 (a=0.01, median over 20 subsets): 0.052
+clean W=30: 7 events (of 65 eligible; 58 lost for too few controls or noise windows), K median 8, N_eff 7.0 capped / 2.4 uncapped, max share 0.14 / 0.60
+  a=0.01  phi50/phi80 ramp: capped base 0.133/0.247, capped mismatch 0.527/0.983, uncapped base 0.0621/0.126; exp capped base 0.16/0.306
+  a=0.05  phi50/phi80 ramp: capped base 0.0581/0.138, capped mismatch 0.235/0.5, uncapped base 0.034/0.0549; exp capped base 0.0755/0.159
+  LOCO false-alarm rate, rank stack: a=0.01: 0.0083 (attained 0.0100), a=0.05: 0.0515 (attained 0.0500) (pass); T015 weighted mean: a=0.01: 0.0310, a=0.05: 0.0890
+  nearest-in-time control as tested window: mean z 0.084 +- 0.250, Stouffer 0.22, p 0.406
+  mismatch response ratio: median 0.38 (p10 -0.02, p90 0.99), share-weighted 0.49
+  at capped phi50 (a=0.01, ramp): preslip Mw median 5.82 for mainshock Mw median 6.40
+  foreshocks listed (M>=5, 100 km, in window): 0 events; pairs within 400 km and 30 d: 0
+  N=5 capped phi50 (a=0.01, median over 20 subsets): 0.18
+clean W=90: 6 events (of 48 eligible; 42 lost for too few controls or noise windows), K median 8, N_eff 6.0 capped / 1.5 uncapped, max share 0.17 / 0.80
+  a=0.01  phi50/phi80 ramp: capped base 0.189/0.279, capped mismatch 0.302/0.554, uncapped base 0.15/0.248; exp capped base 0.216/0.369
+  a=0.05  phi50/phi80 ramp: capped base 0.104/0.208, capped mismatch 0.175/0.315, uncapped base 0.0629/0.135; exp capped base 0.12/0.241
+  LOCO false-alarm rate, rank stack: a=0.01: 0.0095 (attained 0.0100), a=0.05: 0.0455 (attained 0.0500) (pass); T015 weighted mean: a=0.01: 0.1610, a=0.05: 0.1610
+  nearest-in-time control as tested window: mean z -0.204 +- 0.252, Stouffer -0.50, p 0.703
+  mismatch response ratio: median 0.68 (p10 0.31, p90 0.99), share-weighted 0.66
+  at capped phi50 (a=0.01, ramp): preslip Mw median 5.97 for mainshock Mw median 6.45
+  foreshocks listed (M>=5, 100 km, in window): 0 events; pairs within 400 km and 30 d: 0
+  N=5 capped phi50 (a=0.01, median over 20 subsets): 0.223
+clean W=180: 0 of 31 eligible events with enough controls; no stack
