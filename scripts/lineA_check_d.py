@@ -16,6 +16,11 @@ scores, decision D019) in two respects:
          is what the copies are) E is zero up to sampling error; a scale
          shared by neighbouring sites at the same times makes it positive.
 
+The rule uses tolerance bands (bulk ratio at least 0.9 and below an upper
+envelope; E excess at most 0.005) in place of the wording of D019 3(d)
+("within the copy-to-copy scatter"; "where E is clearly above zero there is
+no calibrated level"); see the decision log.
+
 Data and the locked dates. The input is a station-stage output made with
 `scripts/lineA_station_stage.py --end 2018-01-01` (the station data are read
 only through `faultline.lock.load_station_prelock`, which with this end
@@ -24,73 +29,93 @@ estimated from days before 2018 only). This script refuses a run whose
 `station_stage.json` has a later end, or whose grids reach 2018-01-01. No
 earthquake list and no step list is read.
 
-Sites. The sites are those of the network stage (stations closer than 2 km
-merged). A site is dense when its gap-model member list (all sites within
-300 km, at most 60 members, the site included; `reference.gap_members`,
-mode "radius") is full (decision D021, point 3). Regions are the connected
-groups of dense sites when dense sites closer than `--link-km` (300 km) are
-joined; a region with fewer than `--min-region-sites` (100) dense sites is
-not judged (its sites stay tier 2). Bulk and E are taken over the dense sites
-of a region only: the neighbourhoods centred on them, and the pairs (dense
-site, one of its regional neighbours). The copies are made from the whole
-field, as in the network stage.
+Sites, regions and blocks. The sites are those of the network stage
+(stations closer than 2 km merged). A site is dense when its gap-model member
+list (all sites within 300 km, at most 60 members, the site included;
+`reference.gap_members`, mode "radius") is full (decision D021, point 3).
+Regions are the connected groups of dense sites when dense sites closer than
+`--link-km` (300 km) are joined; a region with fewer than
+`--min-region-sites` (150) dense sites is not judged (its sites stay tier 2).
+Every judged region is cut into blocks of at most `--block-max-sites` (300)
+dense sites by repeated halving: a group with more sites is split at the
+median of the sites' positions along its longest axis (the first principal
+axis of the unit vectors), the halves differing by at most one site, until
+every block has at most 300; a region of 150 or more sites thus gives blocks
+of 150 to 300. Blocks are the units of the verdict. Bulk and E are taken
+over the dense sites of a block only: the neighbourhoods centred on them, and
+the pairs (dense site, one of its regional neighbours). The copies are made
+from the whole field, as in the network stage.
 
 Field and copies, per lag and pass. The network stage builds the site fields
 of pass A and B and their pooled normal scores (`lineA_network_stage.
 build_fields`, `--score pooled`). `--copies` N2 copies of the scored field are
-made exactly as the network stage makes them (seeds [seed, 2, copy, lag]),
-and are scored again.
+made exactly as the network stage makes them (seeds [seed, 2, copy, lag]; the
+pass is not part of the seed, so passes A and B use the same phases), and
+are scored again.
 
 Measures
-  bulk   the statistic values at the dense sites of a region at evenly spaced
-         grid times (all grid times when there are at most `BULK_CELLS`
-         cells). For every stream and percentile q in PERCENTILES: x_q, the
-         field's q-th percentile; p_f, the field's share of values above x_q;
-         p_k, the share of copy k's values above x_q (the same cells, the
-         copies keep the gaps). ratio = mean_k(p_k) / p_f (copies over field:
-         below 1 the copies have too few large values), se = sd_k(p_k) / p_f
-         x sqrt(1 + 1 / K) (scatter of one more member of the ensemble,
-         which the field is under the null).
-  E      the kept grid times are cut into consecutive windows of about
+  bulk   the statistic values at the dense sites of a block at evenly spaced
+         grid times (all grid times when there are at most `--bulk-cells`
+         cells over all judged sites). For every stream and percentile q:
+         x_q, the field's q-th percentile; p_f, the field's share of values
+         above x_q; p_k, the share of copy k's values above x_q (the same
+         cells, the copies keep the gaps). ratio = mean_k(p_k) / p_f (copies
+         over field: below 1 the copies have too few large values), se =
+         sd_k(p_k) / p_f x sqrt(1 + 1 / K). Judged: q = 50, 90, 99. Reported
+         only: q = 99.9, 99.99, 99.999, and the same over all judged blocks
+         together (key "all").
+  E      the grid times are cut into consecutive windows of about
          `WINDOW_DAYS` (at least `WINDOW_MIN_TIMES` grid times; np.array_split).
          In every window and component, e_ij of every pair with at least 30
          common values (`shared_volatility`); E_w = mean of e_ij over the
-         pairs of the region and component class (H: E and N together; U).
-         A window counts when it has at least `MIN_WINDOW_PAIRS` pairs. The
-         judged value is the median of E_w over the counted windows (robust
-         to a single window with a large coherent event; slow changes of the
-         noise level over the years mostly fall between windows). Also
-         reported: the mean over windows and E over the whole period. The
-         same for every copy; dE = E(field) - mean_k E(copy k), se = sd_k
-         E(copy k) x sqrt(1 + 1 / K).
+         pairs of the block and component class (H: E and N together; U).
+         A window counts when it has at least `MIN_WINDOW_PAIRS` pairs.
+         Judged: the whole-period E (the same mean over the whole period)
+         and the upper quartile of E_w over the counted windows; reported:
+         median and mean of E_w. Each is computed for the field and for
+         every copy; dE = field - mean_k(copy k), se = sd_k(copy k) x
+         sqrt(1 + 1 / K).
 
-Rule (ledger T014; the numbers are module constants):
-  per pass, lag, judged region and component class (H: C1H, C2H and E of E
+Rule (ledger T014; the numbers are module constants; N_SE = 2.4):
+  per pass, lag, judged block and component class (H: C1H, C2H and E of E
   and N; U: C1U, C2U and E of U):
   bulk, every stream of the class (local, regional; C1, C2) and q in 50, 90,
-       99:  fail if ratio + 2 se < BULK_LOW (0.9);
-       q = 99 also: fail if ratio - 2 se > BULK_HIGH (2.13);
-                    undetermined if se > BULK_SE_MAX (0.15) or fewer than
-                    MIN_TAIL_CELLS (100) field values above x_99;
-  E:   fail if dE > E_LIMIT (0.015); undetermined if dE + 2 se > E_UPPER
-       (0.03) or fewer than MIN_WINDOWS (3) counted windows.
-  The class passes when nothing fails and nothing is undetermined; otherwise
-  that pass, lag, region and class stay tier 2.
+       99 (12 rows; fewer is undetermined):
+         fail if ratio + 2.4 se < BULK_LOW (0.9);
+         at q = 99 also fail if ratio - 2.4 se > ENVELOPE[lag][statistic],
+             the largest copies/field ratio of detections at the 99th
+             percentile under M1, M2, M5, M7 and B in the synthetic battery
+             T013 (pooled scores, both neighbourhoods, both seeds), rounded up;
+         undetermined if se > BULK_SE_MAX (0.05), if ratio - 2.4 se < 0.9,
+             or (q = 99) if fewer than MIN_TAIL_CELLS (100) field values lie
+             above x_99 or the lag has no envelope;
+         pass otherwise.
+  E, whole-period value and upper quartile over windows, each:
+         fail if dE - 2.4 se > E_LIMIT (0.005); pass if dE + 2.4 se <=
+         E_LIMIT; undetermined otherwise, or with fewer than MIN_WINDOWS (3)
+         counted windows, or a copy without a value.
+  The class passes in a pass when all 12 bulk rows and both E values pass.
+  A lag, block and class is tier 1 only when it passes in every pass judged
+  (A and B); a pass or lag without its result file is undetermined. Anything
+  else stays tier 2.
 
 Subcommands
   stations   tuning stations: first day with data before 2018-01-01 (column
              `pre_first` of the station quality table; no other column is
              used); writes a list for the station stage
-  geometry   sites, dense sites and regions from coordinates only
-  run        fields, copies and measures (phase 2; reads the scored field)
-  judge      the rule above, on the measures written by `run`
+  geometry   sites, dense sites, regions and blocks from coordinates only
+  run        fields, copies and measures (reads the scored field)
+  judge      the rule above, on the measures written by `run`; refuses files
+             whose settings differ from those expected
   e-limit    the reasoning behind E_LIMIT: Monte Carlo of a Gaussian field
-             with a scale shared by a whole neighbourhood (two values,
-             1 - c and 1 + c, equally likely, white in time), margins made
-             Gaussian as the pooled scores make them; E of a pair and the
-             ratio of exceedances, Gaussian copies with the same correlation
-             over the field, of the coherent mean (S^2 / n) at the 99th to
-             99.999th percentiles
+             with a variance scale shared by a whole neighbourhood and by the
+             E and N components (two values, 1 - c and 1 + c, equally likely,
+             white in time), margins made Gaussian as the pooled scores make
+             them; E of a pair and the ratio copies / field of exceedances of
+             the detection values of C1H, C2H, C1U, C2U at the 99th to
+             99.999th percentiles, the copies Gaussian with the field's
+             correlation
+  envelope   recomputes ENVELOPE from the result files of T013
 
 Usage
   py scripts/lineA_check_d.py stations --out D:/Faultline/runs/T014_check_d/stations.txt
@@ -102,6 +127,7 @@ Usage
 import argparse
 import csv
 import datetime as dt
+import glob
 import json
 import math
 import multiprocessing
@@ -127,18 +153,24 @@ from faultline.io_ngl import date_to_mjd  # noqa: E402
 from faultline.lock import LOCK_MJD, LockViolation  # noqa: E402
 import lineA_network_stage as net  # noqa: E402
 
-VERSION = "lineA-check-d-0.1"
+VERSION = "lineA-check-d-0.2"
 CUTOFF_MJD = 58119                     # 2018-01-01: nothing on or after this day
 assert date_to_mjd(dt.date(2018, 1, 1)) == CUTOFF_MJD and CUTOFF_MJD < LOCK_MJD
 QUALITY_DEFAULT = r"D:\Faultline\derived\station_quality.csv"
 RING_DEFAULT = os.path.join(ROOT, "experiments", "T004_cm_scale", "ring_config.json")
+T013_RUNS = r"D:\Faultline\runs\T013_gapmodel\runs"
 LAGS_DEFAULT = (3, 7, 14, 30, 60, 120)
+PASSES_DEFAULT = ("A", "B")
+COPIES_DEFAULT = 8
+SEED_DEFAULT = 14
 SCORE = "pooled"                       # the chosen variant (D019, D020 point 4, D021 point 2)
 GAP_MODE = "radius"                    # D020
-PERCENTILES = (50.0, 90.0, 99.0)
+PERCENTILES = (50.0, 90.0, 99.0)       # judged
+TAIL_PERCENTILES = (99.9, 99.99, 99.999)   # reported only
 BULK_CELLS = 20_000_000                # dense-site cells per field for the bulk values
 REGION_LINK_KM = 300.0
-MIN_REGION_SITES = 100
+MIN_REGION_SITES = 150
+BLOCK_MAX_SITES = 300
 WINDOW_DAYS = 730
 WINDOW_MIN_TIMES = 60
 MIN_COMMON = sc.SCORE_MIN_VALUES       # common values of a pair in a window
@@ -146,13 +178,20 @@ MIN_WINDOW_PAIRS = 50
 MIN_WINDOWS = 3
 CLASSES = {"H": (0, 1), "U": (2,)}
 # rule (T014)
+N_SE = 2.4
 BULK_LOW = 0.9
-BULK_HIGH = 2.13
-BULK_SE_MAX = 0.15
+BULK_SE_MAX = 0.05
 MIN_TAIL_CELLS = 100
-E_LIMIT = 0.015
-E_UPPER = 0.03
-N_SE = 2.0
+E_LIMIT = 0.005
+# largest copies/field ratio of detections at the 99th percentile in T013 (pooled scores; M1, M2, M5, M7,
+# B; local and regional; seeds 11, 12; height 4, duration 1), rounded up to 0.01 (`envelope`)
+ENVELOPE = {3: {"C1H": 1.51, "C1U": 1.45, "C2H": 1.66, "C2U": 1.56},
+            7: {"C1H": 1.53, "C1U": 1.51, "C2H": 1.68, "C2U": 1.64},
+            14: {"C1H": 1.50, "C1U": 1.46, "C2H": 1.65, "C2U": 1.61},
+            30: {"C1H": 1.50, "C1U": 1.39, "C2H": 1.69, "C2U": 1.49},
+            60: {"C1H": 1.46, "C1U": 1.49, "C2H": 1.87, "C2U": 1.60},
+            120: {"C1H": 1.56, "C1U": 1.38, "C2H": 2.13, "C2U": 1.70}}
+ENVELOPE_MODELS = ("M1", "M2", "M5", "M7", "B")
 
 
 # ---------------------------------------------------------------------------
@@ -192,7 +231,7 @@ def tuning_stations(quality_csv, cutoff=dt.date(2018, 1, 1)):
 
 
 # ---------------------------------------------------------------------------
-# geometry: dense sites and regions
+# geometry: dense sites, regions, blocks
 # ---------------------------------------------------------------------------
 
 def dense_sites(xyz, regional_members):
@@ -217,6 +256,8 @@ def regions_of(xyz, dense, link_km=REGION_LINK_KM, min_sites=MIN_REGION_SITES):
     if len(pairs):
         d = np.linalg.norm(xyz[idx[pairs[:, 0]]] - xyz[idx[pairs[:, 1]]], axis=1)
         pairs = pairs[d < r]
+    else:
+        pairs = np.zeros((0, 2), dtype=np.int64)
     g = sparse.coo_matrix((np.ones(len(pairs), dtype=bool), (pairs[:, 0], pairs[:, 1])), shape=(len(idx),) * 2)
     _, lab = csgraph.connected_components(g, directed=False)
     sizes = np.bincount(lab)
@@ -231,35 +272,72 @@ def regions_of(xyz, dense, link_km=REGION_LINK_KM, min_sites=MIN_REGION_SITES):
     return label, [int(sizes[o]) for o in order]
 
 
-def geometry_summary(lat, lon, xyz, label, sizes, dense):
-    regions = []
-    for k in range(int(label.max()) + 1 if (label >= 0).any() else 0):
-        s = label == k
-        regions.append({"region": k, "dense_sites": int(s.sum()),
-                        "lat_range": [round(float(lat[s].min()), 2), round(float(lat[s].max()), 2)],
-                        "lon_range": [round(float(lon[s].min()), 2), round(float(lon[s].max()), 2)],
-                        "centre": [round(float(np.median(lat[s])), 2), round(float(np.median(lon[s])), 2)]})
-    return {"n_sites": int(len(xyz)), "dense_sites": int(dense.sum()),
-            "dense_sites_judged": int((label >= 0).sum()),
-            "groups": len(sizes), "groups_judged": len(regions),
-            "dense_sites_in_small_groups": int(dense.sum() - (label >= 0).sum()),
-            "regions": regions}
+def halve(xyz, idx, max_sites):
+    """Split the sites idx into groups of at most max_sites by repeated halving at the
+    median along the first principal axis. Returns a list of sorted index arrays."""
+    idx = np.sort(np.asarray(idx, dtype=np.int64))
+    if len(idx) <= max_sites:
+        return [idx]
+    p = xyz[idx] - xyz[idx].mean(axis=0)
+    _, vec = np.linalg.eigh(p.T @ p)
+    axis = vec[:, -1]
+    if axis[np.argmax(np.abs(axis))] < 0:        # fixed sign: the result does not depend on the solver
+        axis = -axis
+    order = np.lexsort((idx, p @ axis))
+    half = len(idx) // 2
+    return halve(xyz, idx[order[:half]], max_sites) + halve(xyz, idx[order[half:]], max_sites)
+
+
+def blocks_of(xyz, region_label, max_sites=BLOCK_MAX_SITES):
+    """Block of every site (-1 outside the judged regions): every region halved until
+    blocks have at most max_sites sites. Blocks are numbered by region, then in the order
+    of halving."""
+    xyz = np.asarray(xyz, dtype=np.float64)
+    block = np.full(len(xyz), -1, dtype=np.int64)
+    k = 0
+    for r in range(int(region_label.max()) + 1 if (region_label >= 0).any() else 0):
+        for part in halve(xyz, np.flatnonzero(region_label == r), max_sites):
+            block[part] = k
+            k += 1
+    return block
 
 
 class Geometry:
-    """Sites, neighbourhoods, dense sites and regions; the rows and pairs the measures use."""
+    """Sites, neighbourhoods, dense sites, regions and blocks; the rows and pairs the measures use."""
 
-    def __init__(self, xyz, members, link_km=REGION_LINK_KM, min_sites=MIN_REGION_SITES):
+    def __init__(self, xyz, members, link_km=REGION_LINK_KM, min_sites=MIN_REGION_SITES,
+                 block_max=BLOCK_MAX_SITES):
         self.members = members                                # name -> (n_sites, K)
         self.dense = dense_sites(xyz, members["regional"])
-        self.label, self.sizes = regions_of(xyz, self.dense, link_km, min_sites)
-        self.n_regions = int(self.label.max()) + 1 if (self.label >= 0).any() else 0
-        self.rows = np.flatnonzero(self.label >= 0)           # judged dense sites
-        self.row_region = self.label[self.rows]
+        self.region, self.sizes = regions_of(xyz, self.dense, link_km, min_sites)
+        self.block = blocks_of(xyz, self.region, block_max)
+        self.n_blocks = int(self.block.max()) + 1 if (self.block >= 0).any() else 0
+        self.block_region = np.array([int(self.region[self.block == b][0]) for b in range(self.n_blocks)],
+                                     dtype=np.int64)
+        self.rows = np.flatnonzero(self.block >= 0)           # judged dense sites
+        self.row_block = self.block[self.rows]
         p = sc.neighbour_pairs(members["regional"][self.rows])
-        self.pairs = np.column_stack([self.rows[p[:, 0]], p[:, 1]])     # (dense site, regional neighbour)
-        self.pair_region = self.label[self.pairs[:, 0]]
+        self.pairs = (np.column_stack([self.rows[p[:, 0]], p[:, 1]]) if len(p)
+                      else np.zeros((0, 2), dtype=np.int64))  # (dense site, regional neighbour)
+        self.pair_block = self.block[self.pairs[:, 0]]
         self.pair_sites = np.unique(self.pairs.ravel()) if len(self.pairs) else np.zeros(0, dtype=np.int64)
+
+
+def geometry_summary(lat, lon, geo):
+    def box(s):
+        return {"lat_range": [round(float(lat[s].min()), 2), round(float(lat[s].max()), 2)],
+                "lon_range": [round(float(lon[s].min()), 2), round(float(lon[s].max()), 2)],
+                "centre": [round(float(np.median(lat[s])), 2), round(float(np.median(lon[s])), 2)]}
+    n_regions = int(geo.region.max()) + 1 if (geo.region >= 0).any() else 0
+    regions = [dict(region=k, dense_sites=int((geo.region == k).sum()),
+                    blocks=int((geo.block_region == k).sum()), **box(geo.region == k)) for k in range(n_regions)]
+    blocks = [dict(block=b, region=int(geo.block_region[b]), dense_sites=int((geo.block == b).sum()),
+                   pairs=int((geo.pair_block == b).sum()), **box(geo.block == b)) for b in range(geo.n_blocks)]
+    return {"n_sites": int(len(lat)), "dense_sites": int(geo.dense.sum()),
+            "dense_sites_judged": int(len(geo.rows)), "groups": len(geo.sizes), "regions_judged": n_regions,
+            "blocks": geo.n_blocks, "dense_sites_in_small_groups": int(geo.dense.sum() - len(geo.rows)),
+            "pairs": int(len(geo.pairs)), "group_sizes": geo.sizes[:20], "regions": regions,
+            "block_list": blocks}
 
 
 # ---------------------------------------------------------------------------
@@ -295,7 +373,9 @@ def neighbourhood_values(arrays, members, rows, cols, chunk=64):
 
 
 def bulk_columns(n_rows, n_times, max_cells=BULK_CELLS):
-    """Evenly spaced grid times (all of them when n_rows x n_times <= max_cells)."""
+    """Evenly spaced grid times (all of them when n_rows x n_times <= max_cells, or max_cells <= 0)."""
+    if max_cells <= 0:
+        return np.arange(n_times, dtype=np.int64)
     n_cols = int(min(n_times, max(200, max_cells // max(n_rows, 1))))
     return np.unique(np.linspace(0, n_times - 1, n_cols).astype(np.int64))
 
@@ -305,13 +385,17 @@ def bulk_values(arrays, geo, cols):
     return {kind: neighbourhood_values(arrays, geo.members[kind], geo.rows, cols) for kind in ns.NEIGHBOURHOODS}
 
 
-def field_levels(values, row_region, n_regions, percentiles=PERCENTILES):
-    """The field's percentiles and shares above them: region -> stream -> list of
-    (x_q, p_f, n_valid, n_above)."""
+def _units(row_block, n_blocks):
+    """(key, row selection) of the blocks and of all judged rows together ("all")."""
+    return [(str(b), row_block == b) for b in range(n_blocks)] + [("all", np.ones(len(row_block), dtype=bool))]
+
+
+def field_levels(values, row_block, n_blocks, percentiles):
+    """The field's percentiles and shares above them: unit -> stream -> list of
+    (x_q, p_f, n_valid, n_above), one per percentile."""
     out = {}
-    for r in range(n_regions):
-        sel = row_region == r
-        out[r] = {}
+    for key, sel in _units(row_block, n_blocks):
+        out[key] = {}
         for kind, stats in values.items():
             for s, v in stats.items():
                 x = v[sel]
@@ -323,21 +407,20 @@ def field_levels(values, row_region, n_regions, percentiles=PERCENTILES):
                     xq = float(np.percentile(x, q))
                     above = int((x > xq).sum())
                     rows.append((xq, above / len(x), int(len(x)), above))
-                out[r]["%s_%s" % (kind, s)] = rows
+                out[key]["%s_%s" % (kind, s)] = rows
     return out
 
 
-def copy_shares(values, row_region, levels):
-    """Share of a copy's values above the field's levels: region -> stream -> list of shares."""
+def copy_shares(values, row_block, n_blocks, levels):
+    """Share of a copy's values above the field's levels: unit -> stream -> list of shares."""
     out = {}
-    for r, streams in levels.items():
-        sel = row_region == int(r)
-        out[r] = {}
-        for stream, rows in streams.items():
+    for key, sel in _units(row_block, n_blocks):
+        out[key] = {}
+        for stream, rows in levels.get(key, {}).items():
             kind, s = stream.split("_", 1)
             x = values[kind][s][sel]
             x = x[np.isfinite(x)]
-            out[r][stream] = [float((x > row[0]).sum() / len(x)) if len(x) else float("nan") for row in rows]
+            out[key][stream] = [float((x > row[0]).sum() / len(x)) if len(x) else float("nan") for row in rows]
     return out
 
 
@@ -350,15 +433,16 @@ def windows(n_times, step_days, window_days=WINDOW_DAYS, min_times=WINDOW_MIN_TI
 
 
 def e_measures(arrays, geo, wins, batch=1024):
-    """E per region and class: dict with `windows` (region -> class -> list of [E_w, pairs]
-    per window, E_w None where no pair counts) and `whole` (region -> class -> [E, pairs])."""
+    """E per block and class: dict with `windows` (block -> class -> list of [E_w, pairs]
+    per window, E_w None where no pair counts) and `whole` (block -> class -> [E, pairs])."""
     sub = geo.pair_sites
     pos = np.full(int(max(sub.max() + 1 if len(sub) else 0, 1)), -1, dtype=np.int64)
     pos[sub] = np.arange(len(sub))
     pairs = pos[geo.pairs] if len(geo.pairs) else np.zeros((0, 2), dtype=np.int64)
     spans = list(wins) + [(wins[0][0], wins[-1][1])] if wins else []
-    sums = np.zeros((len(spans), geo.n_regions, 2))
-    counts = np.zeros((len(spans), geo.n_regions, 2), dtype=np.int64)
+    nb = geo.n_blocks
+    sums = np.zeros((len(spans), nb, 2))
+    counts = np.zeros((len(spans), nb, 2), dtype=np.int64)
     for c in range(3):
         cls = 0 if c < 2 else 1
         u = np.asarray(arrays[c][sub], dtype=np.float32) if len(sub) else np.zeros((0, 0), np.float32)
@@ -366,39 +450,42 @@ def e_measures(arrays, geo, wins, batch=1024):
             res = sc.shared_volatility(u[:, t0:t1], pairs, min_common=MIN_COMMON, batch=batch)
             e = res["e"]
             ok = np.isfinite(e)
-            sums[w, :, cls] += np.bincount(geo.pair_region[ok], weights=e[ok], minlength=geo.n_regions)
-            counts[w, :, cls] += np.bincount(geo.pair_region[ok], minlength=geo.n_regions)
+            sums[w, :, cls] += np.bincount(geo.pair_block[ok], weights=e[ok], minlength=nb)
+            counts[w, :, cls] += np.bincount(geo.pair_block[ok], minlength=nb)
         del u
     out = {"windows": {}, "whole": {}}
-    for r in range(geo.n_regions):
-        out["windows"][r], out["whole"][r] = {}, {}
+    for b in range(nb):
+        out["windows"][str(b)], out["whole"][str(b)] = {}, {}
         for ci, name in enumerate(CLASSES):
             per = []
             for w in range(len(wins)):
-                n = int(counts[w, r, ci])
-                per.append([float(sums[w, r, ci] / n) if n else None, n])
-            out["windows"][r][name] = per
-            n = int(counts[-1, r, ci])
-            out["whole"][r][name] = [float(sums[-1, r, ci] / n) if n else None, n]
+                n = int(counts[w, b, ci])
+                per.append([float(sums[w, b, ci] / n) if n else None, n])
+            out["windows"][str(b)][name] = per
+            n = int(counts[-1, b, ci]) if spans else 0
+            out["whole"][str(b)][name] = [float(sums[-1, b, ci] / n) if n else None, n]
     return out
 
 
-def e_summary(per_window, min_pairs=MIN_WINDOW_PAIRS):
-    """Median and mean of E_w over the windows with at least min_pairs pairs; and their number."""
+def e_summary(per_window, whole, min_pairs=MIN_WINDOW_PAIRS):
+    """Summary of E of one block and class: whole-period value, upper quartile, median and
+    mean of E_w over the counted windows, and their number."""
     v = [e for e, n in per_window if e is not None and n >= min_pairs]
+    w = whole[0] if whole[0] is not None and whole[1] >= min_pairs else None
     if not v:
-        return None, None, 0
-    return float(np.median(v)), float(np.mean(v)), len(v)
+        return {"whole": w, "q75": None, "median": None, "mean": None, "windows": 0}
+    return {"whole": w, "q75": float(np.percentile(v, 75)), "median": float(np.median(v)),
+            "mean": float(np.mean(v)), "windows": len(v)}
 
 
-def measures(arrays, geo, cols, wins, levels=None):
+def measures(arrays, geo, cols, wins, percentiles, levels=None):
     """Bulk and E of one field (the real one when levels is None, else a copy)."""
     vals = bulk_values(arrays, geo, cols)
     out = {"e": e_measures(arrays, geo, wins)}
     if levels is None:
-        out["levels"] = field_levels(vals, geo.row_region, geo.n_regions)
+        out["levels"] = field_levels(vals, geo.row_block, geo.n_blocks, percentiles)
     else:
-        out["shares"] = copy_shares(vals, geo.row_region, levels)
+        out["shares"] = copy_shares(vals, geo.row_block, geo.n_blocks, levels)
     return out
 
 
@@ -446,12 +533,12 @@ def _remove(paths):
 
 
 def _copy_task(task):
-    lag, pas, copy, cols, wins, levels = task
+    lag, pas, copy, cols, wins, percentiles, levels = task
     ctx, geo = _W["ctx"], _W["geo"]
     t0 = time.perf_counter()
     out, paths = make_copy(ctx, lag, pas, copy)
     try:
-        res = measures(out, geo, cols, wins, levels)
+        res = measures(out, geo, cols, wins, percentiles, levels)
     finally:
         del out
         _remove(paths)
@@ -464,7 +551,7 @@ def _copy_task(task):
 # ---------------------------------------------------------------------------
 
 def bulk_row(level, shares):
-    """ratio, se and counts of one stream, region and percentile."""
+    """ratio, se and counts of one stream, block and percentile."""
     xq, pf, n_valid, n_above = level
     sh = np.asarray(shares, dtype=np.float64)
     k = len(sh)
@@ -475,71 +562,132 @@ def bulk_row(level, shares):
     return {"ratio": ratio, "se": se, "n_above": n_above, "n_valid": n_valid, "x": xq}
 
 
-def judge_bulk(row, q):
-    """'fail', 'undetermined' or 'pass' for one bulk row (rule T014)."""
+def judge_bulk(row, q, envelope=None):
+    """'fail', 'undetermined' or 'pass' for one bulk row (rule T014). envelope: the upper
+    limit of the ratio at q = 99 (None: no limit known, undetermined at q = 99)."""
     if row["ratio"] is None:
         return "undetermined"
-    if row["ratio"] + N_SE * row["se"] < BULK_LOW:
+    lo, hi = row["ratio"] - N_SE * row["se"], row["ratio"] + N_SE * row["se"]
+    if hi < BULK_LOW:
         return "fail"
-    if q == 99.0:
-        if row["ratio"] - N_SE * row["se"] > BULK_HIGH:
-            return "fail"
-        if row["se"] > BULK_SE_MAX or row["n_above"] < MIN_TAIL_CELLS:
-            return "undetermined"
+    if q == 99.0 and envelope is not None and lo > envelope:
+        return "fail"
+    if row["se"] > BULK_SE_MAX or lo < BULK_LOW:
+        return "undetermined"
+    if q == 99.0 and (envelope is None or row["n_above"] < MIN_TAIL_CELLS):
+        return "undetermined"
     return "pass"
 
 
-def judge_e(field_median, n_windows, copy_medians):
-    """dE, se and the verdict for one class (rule T014)."""
-    c = np.asarray([x for x in copy_medians if x is not None], dtype=np.float64)
-    if field_median is None or n_windows < MIN_WINDOWS or len(c) < 2 or len(c) < len(copy_medians):
+def judge_e(field_value, copy_values):
+    """dE, se and the verdict of one E value (whole period or upper quartile)."""
+    c = [x for x in copy_values if x is not None]
+    if field_value is None or len(c) < 2 or len(c) < len(copy_values):
         return {"dE": None, "se": None, "verdict": "undetermined"}
-    de = float(field_median - c.mean())
+    c = np.asarray(c, dtype=np.float64)
+    de = float(field_value - c.mean())
     se = float(c.std(ddof=1) * math.sqrt(1.0 + 1.0 / len(c)))
-    if de > E_LIMIT:
+    if de - N_SE * se > E_LIMIT:
         verdict = "fail"
-    elif de + N_SE * se > E_UPPER:
-        verdict = "undetermined"
-    else:
+    elif de + N_SE * se <= E_LIMIT:
         verdict = "pass"
+    else:
+        verdict = "undetermined"
     return {"dE": de, "se": se, "verdict": verdict}
 
 
-def judge_lag_pass(result):
-    """Verdicts of one lag and pass from the stored measures (`run`)."""
-    field, copies = result["field"], result["copies"]
+def combine(verdicts):
+    return "fail" if "fail" in verdicts else "undetermined" if ("undetermined" in verdicts or not verdicts) \
+        else "pass"
+
+
+def judge_lag_pass(result, blocks):
+    """Verdicts of one lag and pass from its stored measures: one row per block and class."""
+    field, copies, lag = result["field"], result["copies"], int(result["lag"])
+    percentiles = [float(q) for q in result["percentiles"]]
+    env = ENVELOPE.get(lag)
     out = []
-    for r_key in sorted(field["levels"], key=int):
+    for b in range(blocks):
+        key = str(b)
         for cls in CLASSES:
             rows = []
-            for stream, levels in sorted(field["levels"][r_key].items()):
+            for stream, levels in sorted(field["levels"].get(key, {}).items()):
                 if not stream.endswith(cls):
                     continue
-                for qi, q in enumerate(PERCENTILES):
-                    row = bulk_row(levels[qi], [c["shares"][r_key][stream][qi] for c in copies])
-                    row.update(stream=stream, percentile=q, verdict=judge_bulk(row, q))
+                stat = stream.split("_", 1)[1]
+                for q in PERCENTILES:
+                    qi = percentiles.index(q)
+                    row = bulk_row(levels[qi], [c["shares"][key][stream][qi] for c in copies])
+                    row.update(stream=stream, percentile=q,
+                               verdict=judge_bulk(row, q, env.get(stat) if env else None))
                     rows.append(row)
-            fmed, fmean, fn = e_summary(field["e"]["windows"][r_key][cls])
-            cmeds = [e_summary(c["e"]["windows"][r_key][cls])[0] for c in copies]
-            e = judge_e(fmed, fn, cmeds)
-            e.update(field_median=fmed, field_mean=fmean, windows=fn, copy_medians=cmeds,
-                     field_whole=field["e"]["whole"][r_key][cls][0],
-                     copy_whole=[c["e"]["whole"][r_key][cls][0] for c in copies])
-            verdicts = [x["verdict"] for x in rows] + [e["verdict"]]
-            verdict = ("fail" if "fail" in verdicts else "undetermined" if "undetermined" in verdicts
-                       else "pass" if rows else "undetermined")
-            out.append({"region": int(r_key), "class": cls, "verdict": verdict,
-                        "tier": 1 if verdict == "pass" else 2, "bulk": rows, "E": e})
+            f = e_summary(field["e"]["windows"][key][cls], field["e"]["whole"][key][cls])
+            cs = [e_summary(c["e"]["windows"][key][cls], c["e"]["whole"][key][cls]) for c in copies]
+            e = {"field": f, "copies_whole": [c["whole"] for c in cs], "copies_q75": [c["q75"] for c in cs],
+                 "copies_median": [c["median"] for c in cs]}
+            e["whole"] = judge_e(f["whole"], e["copies_whole"])
+            e["q75"] = (judge_e(f["q75"], e["copies_q75"]) if f["windows"] >= MIN_WINDOWS
+                        else {"dE": None, "se": None, "verdict": "undetermined"})
+            e["verdict"] = combine([e["whole"]["verdict"], e["q75"]["verdict"]])
+            bulk_ok = "undetermined" if len(rows) != 12 else None
+            verdict = combine([x["verdict"] for x in rows] + [e["verdict"]] + ([bulk_ok] if bulk_ok else []))
+            out.append({"block": b, "class": cls, "verdict": verdict, "bulk_rows": len(rows), "bulk": rows,
+                        "E": e})
     return out
+
+
+def missing_rows(blocks, reason):
+    return [{"block": b, "class": cls, "verdict": "undetermined", "bulk_rows": 0, "bulk": [], "E": None,
+             "reason": reason} for b in range(blocks) for cls in CLASSES]
+
+
+def judged_settings(lags, passes, copies, seed, link_km, min_region_sites, block_max, bulk_cells):
+    """The settings every result file of a check must carry."""
+    return {"version": VERSION, "score": SCORE, "gap_members": GAP_MODE, "copies": int(copies), "seed": int(seed),
+            "lags": [int(x) for x in lags], "passes": list(passes), "link_km": float(link_km),
+            "min_region_sites": int(min_region_sites), "block_max_sites": int(block_max),
+            "bulk_cells": int(bulk_cells), "percentiles": [float(q) for q in PERCENTILES + TAIL_PERCENTILES],
+            "window_days": WINDOW_DAYS, "window_min_times": WINDOW_MIN_TIMES}
+
+
+def judge(out_dir, expected):
+    """All verdicts of a check: rows per lag, pass, block and class, and the tier per lag,
+    block and class (tier 1 only where every pass passes). Raises ValueError where a file's
+    settings differ from `expected`."""
+    geo = net.read_json(os.path.join(out_dir, "geometry.json"))
+    if geo.get("settings") != expected:
+        raise ValueError("geometry.json: settings %s differ from the expected %s" % (geo.get("settings"), expected))
+    blocks = int(geo["blocks"])
+    rows = []
+    for lag in expected["lags"]:
+        for pas in expected["passes"]:
+            path = os.path.join(out_dir, "lag%d_%s.json" % (lag, pas))
+            if not os.path.isfile(path):
+                got = missing_rows(blocks, "no result file")
+            else:
+                res = net.read_json(path)
+                if res.get("settings") != expected or int(res["lag"]) != lag or res["pass"] != pas \
+                        or len(res["copies"]) != expected["copies"]:
+                    raise ValueError("%s: settings differ from the expected ones" % path)
+                got = judge_lag_pass(res, blocks)
+            for v in got:
+                v.update(lag=lag, **{"pass": pas})
+            rows += got
+    tiers = []
+    for lag in expected["lags"]:
+        for b in range(blocks):
+            for cls in CLASSES:
+                vs = [v["verdict"] for v in rows if v["lag"] == lag and v["block"] == b and v["class"] == cls]
+                verdict = combine(vs) if len(vs) == len(expected["passes"]) else "undetermined"
+                tiers.append({"lag": lag, "block": b, "class": cls, "verdict": verdict,
+                              "tier": 1 if verdict == "pass" else 2,
+                              "tier1_percentiles": "99.9 only" if lag == 120 else "all"})
+    return rows, tiers
 
 
 # ---------------------------------------------------------------------------
 # commands
 # ---------------------------------------------------------------------------
-
-def write_json(path, obj):
-    net.write_json(path, obj)
-
 
 def cmd_stations(args):
     names = tuning_stations(args.quality)
@@ -570,16 +718,16 @@ def geometry_from(args):
 
 def cmd_geometry(args):
     sites, members = geometry_from(args)
-    geo = Geometry(sites.xyz, members, args.link_km, args.min_region_sites)
-    summary = geometry_summary(sites.lat, sites.lon, sites.xyz, geo.label, geo.sizes, geo.dense)
+    geo = Geometry(sites.xyz, members, args.link_km, args.min_region_sites, args.block_max_sites)
+    summary = geometry_summary(sites.lat, sites.lon, geo)
     summary.update(version=VERSION, source=args.run or args.quality, link_km=args.link_km,
-                   min_region_sites=args.min_region_sites, pairs=int(len(geo.pairs)),
-                   group_sizes=geo.sizes[:20])
+                   min_region_sites=args.min_region_sites, block_max_sites=args.block_max_sites)
     os.makedirs(args.out, exist_ok=True)
-    write_json(os.path.join(args.out, "geometry.json"), summary)
-    print(json.dumps({k: v for k, v in summary.items() if k != "regions"}, indent=1))
+    net.write_json(os.path.join(args.out, "geometry_coordinates.json"), summary)
+    print(json.dumps({k: v for k, v in summary.items() if k not in ("regions", "block_list")}, indent=1))
     for r in summary["regions"]:
         print(r)
+    print("block sizes:", sorted(b["dense_sites"] for b in summary["block_list"]))
 
 
 def cmd_run(args):
@@ -592,15 +740,19 @@ def cmd_run(args):
                 "n2_rescale": "unit", "n1_rescale": "unit", "chunk": None, "max_detections": 2_000_000,
                 "thresholds": {k: [float(x) for x in v] for k, v in ns.DEFAULT_THRESHOLDS.items()},
                 "score": SCORE, "gap_members": GAP_MODE}
+    expected = judged_settings(lags, passes, args.copies, args.seed, args.link_km, args.min_region_sites,
+                               args.block_max_sites, args.bulk_cells)
     sites = net.build_geometry(run, net_out)
     ctx = net.Context(run, net_out, settings)
-    geo = Geometry(sites.xyz, ctx.members, args.link_km, args.min_region_sites)
-    summary = geometry_summary(sites.lat, sites.lon, sites.xyz, geo.label, geo.sizes, geo.dense)
-    summary.update(version=VERSION, run=run, run_end_mjd=end, lags=lags, passes=passes, copies=args.copies,
-                   seed=args.seed, link_km=args.link_km, min_region_sites=args.min_region_sites,
-                   pairs=int(len(geo.pairs)), percentiles=list(PERCENTILES), score=SCORE, gap_members=GAP_MODE,
-                   window_days=WINDOW_DAYS, window_min_times=WINDOW_MIN_TIMES, bulk_cells=BULK_CELLS)
-    write_json(os.path.join(args.out, "geometry.json"), summary)
+    geo = Geometry(sites.xyz, ctx.members, args.link_km, args.min_region_sites, args.block_max_sites)
+    summary = geometry_summary(sites.lat, sites.lon, geo)
+    summary.update(run=run, run_end_mjd=end, settings=expected)
+    os.makedirs(args.out, exist_ok=True)
+    gpath = os.path.join(args.out, "geometry.json")
+    if os.path.isfile(gpath) and net.read_json(gpath).get("settings") != expected and not args.force:
+        raise ValueError("%s holds results of other settings; use another --out or --force" % args.out)
+    net.write_json(gpath, summary)
+    percentiles = list(PERCENTILES + TAIL_PERCENTILES)
     ring_config = net.read_json(args.ring_config) if args.ring_config else None
     pool = None
     if args.processes > 1 and args.copies > 1:
@@ -610,29 +762,30 @@ def cmd_run(args):
         ring_cache = {}
         for lag in lags:
             t_lag = time.perf_counter()
+            todo = [p for p in passes if args.force or not os.path.isfile(os.path.join(args.out, "lag%d_%s.json"
+                                                                                       % (lag, p)))]
+            if not todo:
+                continue
             info = net.build_fields(ctx, sites, lag, passes, ring_config, ring_cache, False, None, args.threads)
             grid = ctx.grid(lag)
             step = int(grid[1] - grid[0]) if len(grid) > 1 else net.ns_grid_step(lag)
-            cols = bulk_columns(len(geo.rows), len(grid))
+            cols = bulk_columns(len(geo.rows), len(grid), args.bulk_cells)
             wins = windows(len(grid), step)
-            for pas in passes:
-                path = os.path.join(args.out, "lag%d_%s.json" % (lag, pas))
-                if os.path.isfile(path) and not args.force:
-                    continue
+            for pas in todo:
                 t0 = time.perf_counter()
-                field = measures(ctx.field(lag, pas).arrays, geo, cols, wins)
+                field = measures(ctx.field(lag, pas).arrays, geo, cols, wins, percentiles)
                 field["seconds"] = round(time.perf_counter() - t0, 1)
-                tasks = [(lag, pas, k, cols, wins, field["levels"]) for k in range(args.copies)]
+                tasks = [(lag, pas, k, cols, wins, percentiles, field["levels"]) for k in range(args.copies)]
                 if pool is not None:
                     done = dict(pool.imap_unordered(_copy_task, tasks))
                 else:
                     _W.update(ctx=ctx, geo=geo)
                     done = dict(_copy_task(t) for t in tasks)
-                result = {"lag": lag, "pass": pas, "version": VERSION, "n_times": len(grid), "step_days": step,
-                          "bulk_columns": int(len(cols)), "windows": wins,
+                result = {"lag": lag, "pass": pas, "settings": expected, "percentiles": percentiles,
+                          "n_times": len(grid), "step_days": step, "bulk_columns": int(len(cols)), "windows": wins,
                           "fields": {k: v for k, v in info.items() if k != "key"},
                           "field": field, "copies": [done[k] for k in range(args.copies)]}
-                write_json(path, result)
+                net.write_json(os.path.join(args.out, "lag%d_%s.json" % (lag, pas)), result)
                 print("lag %d pass %s: %.0f s" % (lag, pas, time.perf_counter() - t0), flush=True)
             print("lag %d done (%.0f s)" % (lag, time.perf_counter() - t_lag), flush=True)
     finally:
@@ -641,71 +794,176 @@ def cmd_run(args):
             pool.join()
 
 
+def _fmt(x, f="%.4f"):
+    return f % x if x is not None else "-"
+
+
 def cmd_judge(args):
-    rows, lines = [], []
-    for name in sorted(os.listdir(args.out)):
-        if not (name.startswith("lag") and name.endswith(".json")):
+    lags = [int(x) for x in args.lags.split(",")]
+    passes = [p for p in args.passes.split(",") if p]
+    expected = judged_settings(lags, passes, args.copies, args.seed, args.link_km, args.min_region_sites,
+                               args.block_max_sites, args.bulk_cells)
+    rows, tiers = judge(args.out, expected)
+    lines = []
+    for v in rows:
+        e = v["E"]
+        fails = ["%s q%g %s %s+-%s" % (b["stream"], b["percentile"], b["verdict"], _fmt(b["ratio"], "%.2f"),
+                                        _fmt(b["se"], "%.2f")) for b in v["bulk"] if b["verdict"] != "pass"]
+        if e is None:
+            lines.append("lag %3d pass %s block %3d %s  %-12s (%s)" % (v["lag"], v["pass"], v["block"], v["class"],
+                                                                     v["verdict"], v.get("reason", "")))
             continue
-        res = net.read_json(os.path.join(args.out, name))
-        for v in judge_lag_pass(res):
-            v.update(lag=res["lag"], **{"pass": res["pass"]})
-            rows.append(v)
-            fails = ["%s q%g %s %.2f+-%.2f" % (b["stream"], b["percentile"], b["verdict"],
-                                                b["ratio"] if b["ratio"] is not None else float("nan"),
-                                                b["se"] if b["se"] is not None else float("nan"))
-                     for b in v["bulk"] if b["verdict"] != "pass"]
-            e = v["E"]
-            lines.append("lag %3d pass %s region %2d %s  %-12s tier %d  dE %s se %s (%s)%s"
-                         % (res["lag"], res["pass"], v["region"], v["class"], v["verdict"], v["tier"],
-                            "%.4f" % e["dE"] if e["dE"] is not None else "-",
-                            "%.4f" % e["se"] if e["se"] is not None else "-", e["verdict"],
-                            ("  bulk: " + "; ".join(fails)) if fails else ""))
-    rows.sort(key=lambda v: (v["lag"], v["pass"], v["region"], v["class"]))
-    write_json(os.path.join(args.out, "T014_result.json"),
-               {"version": VERSION, "rule": {"bulk_low": BULK_LOW, "bulk_high": BULK_HIGH, "bulk_se_max": BULK_SE_MAX,
-                                             "min_tail_cells": MIN_TAIL_CELLS, "e_limit": E_LIMIT, "e_upper": E_UPPER,
-                                             "n_se": N_SE, "min_windows": MIN_WINDOWS,
-                                             "min_window_pairs": MIN_WINDOW_PAIRS},
-                "rows": rows})
+        lines.append("lag %3d pass %s block %3d %s  %-12s  E whole dE %s se %s (%s)  E q75 dE %s se %s (%s)%s"
+                     % (v["lag"], v["pass"], v["block"], v["class"], v["verdict"],
+                        _fmt(e["whole"]["dE"]), _fmt(e["whole"]["se"]), e["whole"]["verdict"],
+                        _fmt(e["q75"]["dE"]), _fmt(e["q75"]["se"]), e["q75"]["verdict"],
+                        ("  bulk: " + "; ".join(fails)) if fails else ""))
+    n1 = sum(t["tier"] == 1 for t in tiers)
+    lines.append("tier 1: %d of %d (lag, block, class)" % (n1, len(tiers)))
+    net.write_json(os.path.join(args.out, "T014_result.json"),
+                   {"version": VERSION, "settings": expected,
+                    "rule": {"n_se": N_SE, "bulk_low": BULK_LOW, "bulk_se_max": BULK_SE_MAX,
+                             "min_tail_cells": MIN_TAIL_CELLS, "envelope": ENVELOPE, "e_limit": E_LIMIT,
+                             "min_windows": MIN_WINDOWS, "min_window_pairs": MIN_WINDOW_PAIRS},
+                    "rows": rows, "tiers": tiers})
     with open(os.path.join(args.out, "T014_summary.txt"), "w", encoding="utf-8") as f:
-        f.write("\n".join(sorted(lines)) + "\n")
-    print("\n".join(sorted(lines)))
+        f.write("\n".join(lines) + "\n")
+    print("\n".join(lines[-60:]))
 
 
-def e_limit_table(cs=(0.1, 0.2, 0.3, 0.5), rhos=(0.3, 0.5, 0.7), sizes=(8, 12), n_draws=2_000_000, seed=1014,
-                  percentiles=(99.0, 99.9, 99.99, 99.999)):
-    """Rows (c, rho, n, E, ratios at the percentiles) of the scale-mixture calculation (module docstring)."""
+# ---------------------------------------------------------------------------
+# reasoning behind the limits
+# ---------------------------------------------------------------------------
+
+def _detections(e, n, u):
+    """Detection values of C1H, C2H, C1U, C2U of draws (rows = neighbourhoods, all members valid)."""
+    vh = np.ones(e.shape, dtype=bool)
+    out = {}
+    for name, (loo, full, _) in (("C1H", ns._c1(vh, [e, n])), ("C2H", ns._c2(vh, e * e + n * n, 2)),
+                                 ("C1U", ns._c1(vh, [u])), ("C2U", ns._c2(vh, u * u, 1))):
+        out[name] = np.minimum(loo, full)
+    return out
+
+
+def e_limit_table(cs=(0.0, 0.05, 0.1, 0.15, 0.2, 0.3), rhos=(0.3, 0.6), sizes=(8, 12), n_draws=4_000_000,
+                  batch=500_000, seed=1014, percentiles=(99.0, 99.9, 99.99, 99.999)):
+    """Rows {c, rho, n, E, r, ratios: statistic -> ratios at the percentiles}.
+
+    Field: every neighbourhood of n sites has, per draw, Gaussian values with
+    correlation rho between sites, multiplied in all three components by one
+    shared scale sqrt(s), s = 1 - c or 1 + c; the margins are then made
+    Gaussian with the mixture's distribution function (what the pooled scores
+    do). Copies: Gaussian with the correlation r of the scored field. E =
+    corr(u_i^2, u_j^2) - corr(u_i, u_j)^2 of one component. Ratio = share of
+    the copies' detection values above the field's percentile / share of
+    the field's (copies over field)."""
     from scipy.special import ndtri
-    from scipy.stats import chi2, norm
-    rng = np.random.default_rng(seed)
+    from scipy.stats import norm
     rows = []
     for c in cs:
         for rho in rhos:
             for n in sizes:
-                s2 = np.where(rng.random(n_draws) < 0.5, 1.0 - c, 1.0 + c)
-                g = (math.sqrt(rho) * rng.standard_normal(n_draws)[:, None]
-                     + math.sqrt(1.0 - rho) * rng.standard_normal((n_draws, n)))
-                x = np.sqrt(s2)[:, None] * g
-                f = 0.5 * norm.cdf(x / math.sqrt(1.0 - c)) + 0.5 * norm.cdf(x / math.sqrt(1.0 + c))
-                u = ndtri(np.clip(f, 1e-12, 1.0 - 1e-12))
-                r = float(np.corrcoef(u[:, 0], u[:, 1])[0, 1])
-                rq = float(np.corrcoef(u[:, 0] ** 2, u[:, 1] ** 2)[0, 1])
-                stat = u.sum(axis=1) ** 2 / n
-                var = 1.0 + (n - 1) * r
-                ratios = [float(chi2.sf(np.percentile(stat, p) / var, 1) / (1.0 - p / 100.0)) for p in percentiles]
-                rows.append((c, rho, n, rq - r * r, ratios))
+                rng = np.random.default_rng([seed, int(round(c * 1000)), int(round(rho * 1000)), n])
+                field = {s: [] for s in ns.STATISTICS}
+                mom = np.zeros(8)          # moments of the pair (site 0, site 1), all components and draws
+                for b0 in range(0, n_draws, batch):
+                    m = min(batch, n_draws - b0)
+                    s = np.where(rng.random(m) < 0.5, 1.0 - c, 1.0 + c)
+                    comps = []
+                    for _ in range(3):
+                        g = (math.sqrt(rho) * rng.standard_normal(m)[:, None]
+                             + math.sqrt(1.0 - rho) * rng.standard_normal((m, n)))
+                        x = np.sqrt(s)[:, None] * g
+                        if c > 0:
+                            f = 0.5 * norm.cdf(x / math.sqrt(1.0 - c)) + 0.5 * norm.cdf(x / math.sqrt(1.0 + c))
+                            x = ndtri(np.clip(f, 1e-15, 1.0 - 1e-15))
+                        comps.append(np.clip(x, -4.0, 4.0))
+                    for x in comps:
+                        a, b = x[:, 0], x[:, 1]
+                        mom += [len(a), a.sum() + b.sum(), (a * a).sum() + (b * b).sum(), (a * b).sum(),
+                                (a ** 4).sum() + (b ** 4).sum(), (a * a * b * b).sum(),
+                                (a ** 3).sum() + (b ** 3).sum(), 0.0]
+                    for k, v in _detections(*comps).items():
+                        field[k].append(v.astype(np.float32))
+                cnt, s1, s2, s11, s4, s22, s3 = mom[:7]
+                m1, m2 = s1 / (2 * cnt), s2 / (2 * cnt)
+                r = float((s11 / cnt - m1 * m1) / (m2 - m1 * m1))
+                rq = float((s22 / cnt - m2 * m2) / (s4 / (2 * cnt) - m2 * m2))
+                levels = {k: np.percentile(np.concatenate(v), percentiles) for k, v in field.items()}
+                above_f = {k: np.array([(np.concatenate(v) > x).mean() for x in levels[k]]) for k, v in field.items()}
+                above_c = {k: np.zeros(len(percentiles)) for k in field}
+                for b0 in range(0, n_draws, batch):
+                    m = min(batch, n_draws - b0)
+                    comps = [math.sqrt(r) * rng.standard_normal(m)[:, None]
+                             + math.sqrt(1.0 - r) * rng.standard_normal((m, n)) for _ in range(3)]
+                    for k, v in _detections(*comps).items():
+                        above_c[k] += np.array([(v > x).sum() for x in levels[k]])
+                ratios = {k: [float(above_c[k][i] / n_draws / above_f[k][i]) for i in range(len(percentiles))]
+                          for k in field}
+                rows.append({"c": c, "rho": rho, "n": n, "E": rq - r * r, "r": r, "ratios": ratios})
     return rows
 
 
 def cmd_e_limit(args):
-    for c, rho, n, e, ratios in e_limit_table(n_draws=args.draws):
-        print("c %.1f rho %.1f n %2d E %.4f ratios(99, 99.9, 99.99, 99.999) %s"
-              % (c, rho, n, e, " ".join("%.2f" % x for x in ratios)))
+    lines = ["# e-limit: %d draws per field and as many for the copies, seed 1014; ratios copies/field at the "
+             "percentiles 99, 99.9, 99.99, 99.999" % args.draws]
+    for row in e_limit_table(n_draws=args.draws):
+        lines.append("c %.2f rho %.1f n %2d E %.4f r %.3f  %s" % (
+            row["c"], row["rho"], row["n"], row["E"], row["r"],
+            "  ".join("%s %s" % (k, " ".join("%.2f" % x for x in v)) for k, v in row["ratios"].items())))
+        print(lines[-1], flush=True)
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+
+
+def t013_envelope(root=T013_RUNS, lags=LAGS_DEFAULT, models=ENVELOPE_MODELS):
+    """Largest copies/field ratio of detections at the 99th percentile per lag and statistic
+    in the result files of T013 (pooled scores, height 4, duration 1), rounded up to 0.01."""
+    best = {}
+    for f in glob.glob(os.path.join(root, "*_pooled_lag*_h4_d1", "reference_check.csv")):
+        if os.path.basename(os.path.dirname(f)).split("_")[0] not in models:
+            continue
+        with open(f, newline="", encoding="utf-8") as fh:
+            for r in csv.DictReader(fh):
+                if float(r["percentile"]) != 99.0 or r["statistic"] == "all" or int(r["lag"]) not in lags:
+                    continue
+                try:
+                    v = float(r["n2_over_real_detections"])
+                except ValueError:
+                    continue
+                key = (int(r["lag"]), r["statistic"])
+                best[key] = max(best.get(key, 0.0), v)
+    out = {}
+    for (lag, stat), v in best.items():
+        out.setdefault(lag, {})[stat] = math.ceil(v * 100.0 - 1e-9) / 100.0
+    return out
+
+
+def cmd_envelope(args):
+    env = t013_envelope(args.t013)
+    for lag in sorted(env):
+        print(lag, env[lag])
+    print("matches ENVELOPE:", {k: env[k] for k in sorted(env)} == ENVELOPE)
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def geometry_args(p):
+        p.add_argument("--link-km", type=float, default=REGION_LINK_KM)
+        p.add_argument("--min-region-sites", type=int, default=MIN_REGION_SITES)
+        p.add_argument("--block-max-sites", type=int, default=BLOCK_MAX_SITES)
+
+    def check_args(p):
+        p.add_argument("--lags", default=",".join(str(x) for x in LAGS_DEFAULT))
+        p.add_argument("--passes", default=",".join(PASSES_DEFAULT))
+        p.add_argument("--copies", type=int, default=COPIES_DEFAULT)
+        p.add_argument("--seed", type=int, default=SEED_DEFAULT)
+        p.add_argument("--bulk-cells", type=int, default=BULK_CELLS, help="0: all grid times")
+        geometry_args(p)
+
     p = sub.add_parser("stations")
     p.add_argument("--quality", default=QUALITY_DEFAULT)
     p.add_argument("--out", required=True)
@@ -713,28 +971,26 @@ def main(argv=None):
     p.add_argument("--run", default=None, help="station-stage output (default: coordinates of the quality table)")
     p.add_argument("--quality", default=QUALITY_DEFAULT)
     p.add_argument("--out", required=True)
-    p.add_argument("--link-km", type=float, default=REGION_LINK_KM)
-    p.add_argument("--min-region-sites", type=int, default=MIN_REGION_SITES)
+    geometry_args(p)
     p = sub.add_parser("run")
     p.add_argument("--run", required=True, help="station-stage output made with --end 2018-01-01")
     p.add_argument("--out", required=True)
-    p.add_argument("--lags", default=",".join(str(x) for x in LAGS_DEFAULT))
-    p.add_argument("--passes", default="A,B")
-    p.add_argument("--copies", type=int, default=8)
-    p.add_argument("--seed", type=int, default=14)
+    check_args(p)
     p.add_argument("--ring-config", default=RING_DEFAULT)
-    p.add_argument("--link-km", type=float, default=REGION_LINK_KM)
-    p.add_argument("--min-region-sites", type=int, default=MIN_REGION_SITES)
     p.add_argument("--processes", type=int, default=1)
     p.add_argument("--threads", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     p.add_argument("--force", action="store_true")
     p = sub.add_parser("judge")
     p.add_argument("--out", required=True)
+    check_args(p)
     p = sub.add_parser("e-limit")
-    p.add_argument("--draws", type=int, default=2_000_000)
+    p.add_argument("--draws", type=int, default=4_000_000)
+    p.add_argument("--out", default=None)
+    p = sub.add_parser("envelope")
+    p.add_argument("--t013", default=T013_RUNS)
     args = ap.parse_args(argv)
     {"stations": cmd_stations, "geometry": cmd_geometry, "run": cmd_run, "judge": cmd_judge,
-     "e-limit": cmd_e_limit}[args.cmd](args)
+     "e-limit": cmd_e_limit, "envelope": cmd_envelope}[args.cmd](args)
 
 
 if __name__ == "__main__":
