@@ -242,3 +242,14 @@ Decisions:
 4. The volatility diagnostic E is reported per block as a description ("E high" if the whole-period dE against the copies exceeds 0.035, a limit set from the synthetic controls only). It never demotes or promotes a block or a candidate: a single shared episode of a few days can raise E as much as that, so a high E can also mark a real transient.
 5. A Line A candidate is judged by independent evidence (other data, physical consistency, artefact checks) and by a follow-up test fixed in advance, never by a p-value from the copies.
 6. The code for tier 1 and for (d) stays in the repository, documented as tested and not adopted.
+
+## D023 (2026-12-13) Line B after the power study: the preslip stack ends with one pre-registered bound; Line B continues with tests of earthquake rates and of a published long-term claim
+
+Context: T016 shows that, with daily data and earthquakes before 2019, the pre-event stack detects only pre-event moment 10 to 50 times larger than published sizes. The hold-out era would improve this by at most about a factor of 2, and no cheap way to gain an order of magnitude was found. A broad review of what else these data can test about earthquakes ranked the options by relevance, chance of a clean answer and cost.
+
+Decisions, in order of work:
+1. The preslip stack gets one pre-registered look at the real pre-event windows of the exploration set (before 2019). It turns the sensitivity into a measured upper bound, and the stack is then closed. Case studies of great earthquakes enter only as an appendix of that write-up, if at all. The hold-out is not used for the stack.
+2. A test of earthquake rates against Line A transients: is the rate of M ≥ 5 earthquakes within about 100 km raised during and after detected transients? It is scored as an alarm test (Molchan diagram), developed on the exploration period, and tested once on the hold-out. It waits until Line A is frozen. At about 300 target events, a probability gain of about 1.65 is detectable.
+3. A base rate for months-long, large-scale reversals of motion like those reported before two great subduction earthquakes: how often do they occur without a following great earthquake? This uses no hold-out. The statistic is fixed before it is computed, and it is not tuned on the two published cases.
+4. Later, lower in order: a uniform afterslip census (where the stack has power) and the modulation of seismicity by seasonal loading.
+5. Before 2 and 4 are registered, the closest published work is read in full.
