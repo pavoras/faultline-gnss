@@ -228,3 +228,17 @@ Decisions:
 3. Tier 1 applies only to sites whose 300 km neighbourhood holds the full 60 gap-model members. Sparser sites are tier 2 only, until a battery on a sparse coverage pattern, written before its runs, passes (a) and (c).
 4. Tier 1 is conservative under heavy-tailed noise, and its levels are an upper bound on the false-alarm rate there. Its recall loss goes into the completeness statement. Tier 2, the raw statistic ranked per lag and neighbourhood, remains the search's main sensitivity, as D019 intended.
 5. No lag has tier 1 until (d) on the tuning data (before 2018) passes. The rule for (d), including its limit on the volatility diagnostic E, is written in the ledger before (d) is run.
+
+## D022 (2026-12-13) Line A's calibrated tier is suspended; Line A reports tier 2 only
+
+Context: tier 1 needed check (d) of D019 on the real tuning data before it could count (D021 point 5). A rule for (d) was drafted and reviewed, revised, and then run on synthetic fields with a real coverage pattern before any real data were used (T014). The rule cannot validate. The pass conditions are out of reach at the size of a block of sites: the shift in E that would matter is about as large as the scatter of E between blocks. A synthetic null built from many realisations per block (the only other route found) would cost more than 100 hours of computing with no shown power. Another reading of the controls was considered and rejected:
+- "The copies underestimate their own error." This is not established: with 8 copies the expected root mean square of the null z values is about 1.2, near the 1.6 seen, and only two realisations were run.
+- The calibration at the 99.99th percentile cannot be established for groups of about 1000 sites at all.
+
+Decisions:
+1. The allowances of D021 point 2 are withdrawn. No lag has a calibrated tier.
+2. Line A reports tier 2 only: the raw statistic, top K per lag and neighbourhood, as D019 point 2 provides. The completeness statement says that Line A gives rankings, not false-alarm rates.
+3. Tier 1 is parked, not tested further. It is reopened only by a new proposal for a null that is shown, on synthetic data with a real coverage pattern, to separate valid from invalid copies, with its cost stated before it is built.
+4. The volatility diagnostic E is reported per block as a description ("E high" if the whole-period dE against the copies exceeds 0.035, a limit set from the synthetic controls only). It never demotes or promotes a block or a candidate: a single shared episode of a few days can raise E as much as that, so a high E can also mark a real transient.
+5. A Line A candidate is judged by independent evidence (other data, physical consistency, artefact checks) and by a follow-up test fixed in advance, never by a p-value from the copies.
+6. The code for tier 1 and for (d) stays in the repository, documented as tested and not adopted.
