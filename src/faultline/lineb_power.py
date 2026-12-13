@@ -26,12 +26,25 @@ The statistic (design in the private draft B1, summarised here):
   span;
 * common mode: the component-wise median of the window measures of up to
   `n_ring_max` stations at 250 to 1000 km from the epicentre, subtracted;
-* per event: phi_hat = sum_i g_i . clip(r_i / s_i) / s_i / sum_i |g_i / s_i|^2,
+* per event: phi_hat = sum_i a_i g_i . clip(r_i / s_i) / s_i / sum_i a_i |g_i / s_i|^2,
   the weighted least-squares amplitude of the template g (displacement per
-  unit moment fraction of a pre-slip patch at the hypocentre) with per-station
-  noise s_i measured from the event's own control windows;
-* stack: weighted mean of phi_hat over events, weights 1 / var(phi_hat over
-  the event's controls), capped so that no event carries more than `s_max`.
+  unit moment fraction of a pre-slip patch at the hypocentre, oriented on the
+  event's Global CMT nodal plane), with per-station noise s_i measured on
+  separate "noise windows" that are not among the test controls, and station
+  factors a_i that keep any one station below `station_cap` of the event's
+  information;
+* per event, the rank of the tested window's phi_hat among the event's test
+  controls (which are at least one year apart), as a normal score z_k;
+* stack: weighted Stouffer sum Z = sum_k w_k z_k / sqrt(sum_k w_k^2), with
+  weights fixed from design quantities (w_k^2 = the event's template
+  information with the noise-window noise, capped at `s_max` of the total),
+  null by resampling ranks; N_eff = 1 / sum_k (w_k^2 / sum w^2)^2.
+
+Every station value enters only through windows that are not real
+pre-earthquake windows: the event's own year before it and that of every
+M >= 6 near the epicentre are excluded at event level, and at station level a
+station is dropped from a window that lies in the year before an M >= 6
+within `r_signal_km` of the station.
 """
 import hashlib
 import math
@@ -75,10 +88,31 @@ class PowerSettings:
     stress_drop_pa: float = 1.0e5     # patch size L = (M_p / stress_drop)^(1/3)
     phi_ref: float = 1.0e-2           # moment fraction of the template patch
     min_top_depth_m: float = 1000.0
-    mechanism: str = "proxy"          # "proxy": seeded random class per event (no catalogue of mechanisms yet)
+    mechanism: str = "gcmt"           # Global CMT nodal plane (events without a match are not used)
+    gcmt_max_dt_s: float = 60.0
+    gcmt_max_km: float = 100.0
+    gcmt_max_dmag: float = 0.7
+    station_cap: float = 0.5          # no station carries more than this share of an event's information
+    # event set
+    decluster: str = "gk74"           # Gardner-Knopoff windows among all M >= min_mag events
+    foreshock_km: float = 100.0       # clean: no listed M >= 5 within this of the epicentre in [day - W, origin)
+    # template mismatch (injection with a perturbed source, estimation with the base template)
+    mm_shift_km: float = 30.0
+    mm_depth_km: float = 10.0
+    mm_strike_deg: float = 15.0
+    mm_dip_deg: float = 10.0
+    mm_rake_deg: float = 20.0
+    mm_size_factor: float = 2.0
+    mm_other_plane: bool = True
     # controls
     n_controls: int = 20
-    min_controls: int = 10
+    min_controls: int = 6             # ranks are exact for any K; small K costs power only
+    min_separation_days: int = 365    # test controls pairwise at least this far apart
+    tries_per_year: int = 3
+    n_noise: int = 12                 # noise windows (per-station noise scale), off season
+    min_noise: int = 6
+    noise_offsets_days: tuple = (91, 182, 273)
+    noise_min_separation_days: int = 90
     max_candidates_factor: int = 10
     doy_halfwidth: int = 30
     control_end_max: int = CONTROL_END_MAX
@@ -86,11 +120,12 @@ class PowerSettings:
     pre_event_guard_days: int = 365   # control spans avoid the year before any nearby M >= 6
     guard_min_mag: float = 6.0
     guard_extra_km: float = 100.0     # guard earthquakes: epicentre within r_signal + this of the event
+    station_guard: bool = True        # per station: no window in the year before an M >= 6 within r_signal
     r0_cap_km: float = 2000.0
     block_disp_mm: float = 1.0        # station blocked where an earthquake's far-field offset may exceed this
     # noise
     sigma_floor_mm: tuple = (0.3, 0.3, 1.0)
-    min_sigma_values: int = 8
+    min_sigma_values: int = 6
     clip_z: float = 6.0
     # injection
     shapes: tuple = ("ramp", "exp")
@@ -99,8 +134,11 @@ class PowerSettings:
     # stack
     s_max: float = 0.1
     n_draws: int = 4000
+    n_null: int = 200000
     alphas: tuple = (0.01, 0.05)
     power_targets: tuple = (0.5, 0.8)
+    validity_factor: float = 1.5      # LOCO false-alarm rate must lie within [alpha / f, alpha * f]
+    loco_reps: int = 4000
     seed: int = 20261213
 
     def block_len(self, w):
@@ -284,29 +322,144 @@ def proxy_mechanism(event_id, seed):
     return 360.0 * u2, dip, rake, name
 
 
-def preslip_patch(ev, mech, m_p, settings):
+def mechanism_class(rake):
+    """Faulting class from the rake (degrees): thrust (45..135), normal
+    (-135..-45), else strike-slip."""
+    r = (float(rake) + 180.0) % 360.0 - 180.0
+    if 45.0 <= r <= 135.0:
+        return "thrust"
+    if -135.0 <= r <= -45.0:
+        return "normal"
+    return "strike-slip"
+
+
+def base_plane(plane1, plane2):
+    """Nodal plane used as the base template (a stated convention, the fault
+    plane being unknown): for dip-slip mechanisms the shallower-dipping plane,
+    otherwise the first plane. Returns (base, other)."""
+    if mechanism_class(plane1[2]) != "strike-slip" and plane2[1] < plane1[1]:
+        return tuple(plane2), tuple(plane1)
+    return tuple(plane1), tuple(plane2)
+
+
+def match_gcmt(events, gcmt, settings):
+    """Match catalogue events to Global CMT solutions (rows of
+    `read_gcmt_prelock`): the solution nearest in time with |dt| <=
+    gcmt_max_dt_s, epicentre distance <= gcmt_max_km and |Mw - M| <=
+    gcmt_max_dmag. Returns {event id: gcmt row}."""
+    if not gcmt:
+        return {}
+    t = np.array([g["mjd"] for g in gcmt])
+    order = np.argsort(t)
+    t = t[order]
+    out = {}
+    tol = settings.gcmt_max_dt_s / 86400.0
+    for ev in events:
+        a, b = np.searchsorted(t, [ev.mjd - tol, ev.mjd + tol])
+        best = None
+        for j in order[a:b]:
+            g = gcmt[j]
+            if abs(g["mw"] - ev.mag) > settings.gcmt_max_dmag:
+                continue
+            if great_circle_km(ev.lat, ev.lon, g["lat"], g["lon"]) > settings.gcmt_max_km:
+                continue
+            dt_ = abs(g["mjd"] - ev.mjd)
+            if best is None or dt_ < best[0]:
+                best = (dt_, g)
+        if best is not None:
+            out[ev.id] = best[1]
+    return out
+
+
+def gk74_windows(mag):
+    """Gardner and Knopoff (1974) space (km) and time (days) windows."""
+    m = np.asarray(mag, float)
+    d = 10.0 ** (0.1238 * m + 0.983)
+    t = np.where(m >= 6.5, 10.0 ** (0.032 * m + 2.7389), 10.0 ** (0.5409 * m - 0.547))
+    return d, t
+
+
+def decluster_gk74(events):
+    """Dependent events by Gardner-Knopoff windows: in decreasing magnitude
+    (earlier first among equal magnitudes), each not yet dependent event marks
+    every smaller-or-equal event within its space window and within its time
+    window before or after it as dependent. Returns the set of dependent ids
+    (the rest are the declustered set)."""
+    if not events:
+        return set()
+    mag = np.array([e.mag for e in events])
+    t = np.array([e.mjd for e in events])
+    lat = np.array([e.lat for e in events])
+    lon = np.array([e.lon for e in events])
+    dwin, twin = gk74_windows(mag)
+    order = np.lexsort((t, -mag))
+    dep = np.zeros(len(events), bool)
+    for i in order:
+        if dep[i]:
+            continue
+        near_t = np.abs(t - t[i]) <= twin[i]
+        cand = np.flatnonzero(near_t & (mag <= mag[i]) & ~dep)
+        cand = cand[cand != i]
+        if len(cand) == 0:
+            continue
+        close = great_circle_km(lat[i], lon[i], lat[cand], lon[cand]) <= dwin[i]
+        dep[cand[close]] = True
+    return {events[k].id for k in np.flatnonzero(dep)}
+
+
+def destination(lat, lon, az_deg, dist_km):
+    """Point at distance dist_km and azimuth az_deg from (lat, lon) on the sphere."""
+    p1, l1 = math.radians(lat), math.radians(lon)
+    a, d = math.radians(az_deg), dist_km / EARTH_RADIUS_KM
+    p2 = math.asin(math.sin(p1) * math.cos(d) + math.cos(p1) * math.sin(d) * math.cos(a))
+    l2 = l1 + math.atan2(math.sin(a) * math.sin(d) * math.cos(p1), math.cos(d) - math.sin(p1) * math.sin(p2))
+    return math.degrees(p2), float(normalise_lon(math.degrees(l2)))
+
+
+def mismatch_truth(ev, base, other, settings, seed):
+    """Seeded perturbed source used for injection in the template-mismatch
+    columns (estimation keeps the base template): epicentre moved by
+    mm_shift_km in a random azimuth, depth changed by +-mm_depth_km (random
+    sign, at least 2 km), the other nodal plane (if mm_other_plane) with
+    strike, dip and rake changed by uniform amounts within +-mm_*_deg, patch
+    side times mm_size_factor (same moment). Returns (event, mechanism,
+    size factor)."""
+    h = hashlib.sha256(("%s|mm|%d" % (ev.id, seed)).encode()).digest()
+    u = [int.from_bytes(h[4 * k:4 * k + 4], "big") / 2.0 ** 32 for k in range(6)]
+    lat, lon = destination(ev.lat, ev.lon, 360.0 * u[0], settings.mm_shift_km)
+    depth = max(2.0, ev.depth_km + (settings.mm_depth_km if u[1] < 0.5 else -settings.mm_depth_km))
+    p = other if settings.mm_other_plane else base
+    strike = (p[0] + settings.mm_strike_deg * (2 * u[2] - 1)) % 360.0
+    dip = float(np.clip(p[1] + settings.mm_dip_deg * (2 * u[3] - 1), 5.0, 90.0))
+    rake = p[2] + settings.mm_rake_deg * (2 * u[4] - 1)
+    ev_t = Event(id=ev.id, mjd=ev.mjd, lat=lat, lon=lon, depth_km=depth, mag=ev.mag, mag_type=ev.mag_type)
+    return ev_t, (strike, dip, rake, mechanism_class(rake)), settings.mm_size_factor
+
+
+def preslip_patch(ev, mech, m_p, settings, size_factor=1.0):
     """Square uniform-slip patch of moment m_p (N m) centred at the
     hypocentre: side L = (m_p / stress_drop)^(1/3), capped at the side of the
     mainshock's rupture area 10^(M - 4) km^2; centroid moved down if the
     patch would reach above `min_top_depth_m`."""
     strike, dip, rake = mech[:3]
+    dip = min(max(float(dip), 1.0), 90.0)   # catalogue planes can list dip 0
     l_max = math.sqrt(10.0 ** (ev.mag - 4.0) * 1.0e6)
     side = min((m_p / settings.stress_drop_pa) ** (1.0 / 3.0), l_max)
-    side = max(side, 100.0)
+    side = max(side, 100.0) * size_factor
     depth = max(ev.depth_km * 1e3, 0.5 * side * math.sin(math.radians(dip)) + settings.min_top_depth_m)
     slip = m_p / (RIGIDITY_PA * side * side)
     return RectangularFault(lat=ev.lat, lon=ev.lon, depth=depth, strike=strike, dip=dip,
                             rake=rake, length=side, width=side, slip=slip)
 
 
-def patch_displacement_mm(ev, mech, phi, lat, lon, settings):
+def patch_displacement_mm(ev, mech, phi, lat, lon, settings, size_factor=1.0):
     """Displacement (n, 3) in mm at stations from pre-slip of moment fraction
     phi (moment phi * M0 of the event). The patch geometry is that of the
     reference fraction phi_ref; only the slip scales with phi, so the
     displacement is linear in phi and the template is exact for every level
     (a stated simplification: a patch whose size grows with its moment
     differs only in the near field of the patch)."""
-    src = preslip_patch(ev, mech, settings.phi_ref * ev.moment, settings)
+    src = preslip_patch(ev, mech, settings.phi_ref * ev.moment, settings, size_factor)
     u = src.displacement_at(np.asarray(lat, float), np.asarray(lon, float), max_distance_m=None)
     return 1e3 * u * (phi / settings.phi_ref)
 
@@ -440,7 +593,8 @@ def signal_set(ev, mech, table, w, settings):
     """Stations of the event for window w: within r_signal of the epicentre,
     covering the event's span by their first/last dates (station table only,
     no data values), co-located stations (< colocate_km) reduced to the one
-    with most days, ranked by nominal template weight, at most n_signal_max.
+    with most days, ranked by nominal template weight (all of them; the
+    real-window mask and the limit n_signal_max are applied by the caller).
     Returns (indices, template g (n,3) mm per unit fraction)."""
     span = w + settings.ref_span(w)
     d = great_circle_km(ev.lat, ev.lon, table.lat, table.lon)
@@ -459,7 +613,7 @@ def signal_set(ev, mech, table, w, settings):
     idx = np.array(kept, int)
     g = template_mm(ev, mech, table.lat[idx], table.lon[idx], settings)
     wgt = np.sum((g / SIGMA_NOMINAL_MM) ** 2, axis=1)
-    order = np.argsort(-wgt, kind="stable")[:settings.n_signal_max]
+    order = np.argsort(-wgt, kind="stable")
     return idx[order], g[order]
 
 
@@ -502,9 +656,22 @@ class Screen:
         t = np.array([e.mjd for e in catalogue])
         d = great_circle_km(ev.lat, ev.lon, lat, lon)
         r0 = r0_km(mag, settings.r0_cap_km)
-        sel = (mag >= settings.catalogue_min_mag) & (d <= r0 + settings.ring_out_km)
+        sel = (mag >= settings.catalogue_min_mag) & (d <= r0 + settings.ring_out_km + settings.r_signal_km)
         guard = (mag >= settings.guard_min_mag) & (d <= settings.r_signal_km + settings.guard_extra_km)
         return cls(t=t[sel], mag=mag[sel], lat=lat[sel], lon=lon[sel], guard=guard[sel])
+
+    def station_guards(self, st_lat, st_lon, settings):
+        """Per station, the intervals (tj - guard_days, tj + 1) of listed
+        earthquakes of M >= guard_min_mag within r_signal_km of the station.
+        A window [t - W, t) that overlaps one is a real pre-earthquake window
+        at this station (it ends within a year before such an earthquake or
+        contains its day); the station is dropped from it."""
+        out = []
+        big = self.mag >= settings.guard_min_mag
+        for la, lo in zip(np.atleast_1d(st_lat), np.atleast_1d(st_lon)):
+            near = big & (great_circle_km(la, lo, self.lat, self.lon) <= settings.r_signal_km)
+            out.append((self.t[near] - settings.pre_event_guard_days, self.t[near] + 1.0))
+        return out
 
     def station_blocks(self, st_lat, st_lon, settings):
         """Per station, the (start, end) MJD intervals [tj, tj + P(Mj)) of
@@ -559,18 +726,30 @@ def event_is_clean(ev, w, screen, settings):
     return True
 
 
-def control_candidates(ev, w, screen, settings, rng):
+def foreshock_stats(ev, w, screen, settings):
+    """Listed earthquakes (M >= catalogue_min_mag) within foreshock_km of the
+    epicentre with origin in [day - W, origin), the event itself (within
+    60 s) excluded: (count, summed moment as a fraction of the event's
+    moment). Catalogue completeness is M 5 here, so this is a lower bound."""
+    d = great_circle_km(ev.lat, ev.lon, screen.lat, screen.lon)
+    sel = (d <= settings.foreshock_km) & (screen.t >= ev.day - w) & (screen.t < ev.mjd) \
+        & (np.abs(screen.t - ev.mjd) >= 60.0 / 86400.0)
+    m0 = moment_from_mw(screen.mag[sel])
+    return int(sel.sum()), float(m0.sum() / ev.moment)
+
+
+def control_candidates(ev, w, screen, settings, rng, offset_days=0):
     """Candidate control end days for event ev and window w, in random order:
-    same season (day of year within +- doy_halfwidth, other years), end day
-    <= control_end_max, window clean by `window_is_clean`. The event's own
-    year before and post-seismic period are excluded by the same rule
-    (the event is in the screen)."""
+    same season (day of year within +- doy_halfwidth of the event's day plus
+    offset_days, other years), end day <= control_end_max, window clean by
+    `window_is_clean`. The event's own year before and post-seismic period
+    are excluded by the same rule (the event is in the screen)."""
     span = w + settings.ref_span(w)
     days = []
     for y in range(-40, 41):
-        if y == 0:
+        if y == 0 and offset_days == 0:
             continue
-        c = int(round(ev.day + 365.25 * y))
+        c = int(round(ev.day + offset_days + 365.25 * y))
         days.append(np.arange(c - settings.doy_halfwidth, c + settings.doy_halfwidth + 1))
     days = np.concatenate(days)
     days = days[(days <= settings.control_end_max) & (days - span >= 48000)]
@@ -582,28 +761,61 @@ def control_candidates(ev, w, screen, settings, rng):
 # One event: controls, injection, measures, per-event estimates
 # ---------------------------------------------------------------------------
 
-def column_labels(settings):
-    """Column 0 is the plain data; then one column per (shape, phi level)."""
-    labs = [("none", 0.0)]
-    for s in settings.shapes:
-        for p in settings.phi_levels:
-            labs.append((s, float(p)))
+def column_labels(settings, mismatch=False):
+    """Column 0 is the plain data; then one column per (shape, phi level,
+    variant): variant "base" injects with the base template's source,
+    variant "mm" (if mismatch) with the perturbed source of
+    `mismatch_truth`; estimation always uses the base template."""
+    labs = [("none", 0.0, "base")]
+    for v in (("base", "mm") if mismatch else ("base",)):
+        for s in settings.shapes:
+            for p in settings.phi_levels:
+                labs.append((s, float(p), v))
     return labs
 
 
-def event_estimate(r, g, sigma, clip_z):
+def station_factors(info, cap):
+    """Factors a_i so that no station carries more than `cap` of the summed
+    information sum_i a_i info_i (info: per-station template information;
+    zero-information stations get factor 0). With fewer than 1/cap stations
+    every station gets the same share."""
+    info = np.asarray(info, float)
+    a = np.zeros(len(info))
+    pos = info > 0
+    if not pos.any():
+        return a
+    q = cap_weights(info[pos], cap)
+    p = info[pos] / info[pos].sum()
+    a[pos] = q / p
+    return a
+
+
+def effective_information(info, a):
+    """Information of the estimate with station factors a: (sum a I)^2 / sum a^2 I."""
+    info = np.asarray(info, float)
+    den = np.sum(a * a * info)
+    return float(np.sum(a * info) ** 2 / den) if den > 0 else 0.0
+
+
+def event_estimate(r, g, sigma, clip_z, a=None):
     """Weighted least-squares amplitude of template g in residuals r.
 
     r: (n_st, 3, ncol) station measures after common-mode removal (NaN where
-    missing); g: (n_st, 3); sigma: (n_st, 3). Normalised residuals are
-    clipped at +-clip_z. Returns (ncol,) (NaN if no station is valid)."""
+    missing); g: (n_st, 3); sigma: (n_st, 3); a: optional (n_st,) station
+    factors. Normalised residuals are clipped at +-clip_z. The response to
+    an exact template is 1 whatever a. Returns (ncol,) (NaN if no station
+    is valid)."""
     gs = g / sigma
+    if a is not None:
+        gs_w = gs * np.asarray(a, float)[:, None]
+    else:
+        gs_w = gs
     z = r / sigma[:, :, None]
     if clip_z is not None:
         z = np.clip(z, -clip_z, clip_z)
     valid = np.isfinite(z)
-    num = np.nansum(np.where(valid, gs[:, :, None] * z, 0.0), axis=(0, 1))
-    den = np.sum(np.where(valid, gs[:, :, None] ** 2, 0.0), axis=(0, 1))
+    num = np.nansum(np.where(valid, gs_w[:, :, None] * z, 0.0), axis=(0, 1))
+    den = np.sum(np.where(valid, (gs_w * gs)[:, :, None], 0.0), axis=(0, 1))
     with np.errstate(invalid="ignore", divide="ignore"):
         return np.where(den > 0, num / den, np.nan)
 
@@ -613,14 +825,78 @@ def robust_sd(x, axis=0):
     return 1.4826 * np.nanmedian(np.abs(x - med), axis=axis)
 
 
-def run_event_window(ev, mech, w, table, steps, screen, cache, settings, rng, diag=None):
-    """Controls, injection and per-event estimates for one event and window.
+def real_window_mask(ev, w, idx, table, steps, screen, settings):
+    """Stations idx usable for the event's real window [day - W, day) with its
+    reference span, decided from the catalogue, the station table and the
+    equipment-step file only (no data values): pre-lock coverage of the span,
+    no listed earthquake blocking the station in the span (the same rule as
+    for controls, `Screen.station_blocks`), no equipment step in the span.
+    The same mask is applied to every control and noise window."""
+    span = w + settings.ref_span(w)
+    t = ev.day
+    ok = covered(table, idx, t, span)
+    blocks = screen.station_blocks(table.lat[idx], table.lon[idx], settings)
+    for k, i in enumerate(idx):
+        if not ok[k]:
+            continue
+        if span_hits(t, span, blocks[k]):
+            ok[k] = False
+            continue
+        st = steps.get(table.names[i]) if steps is not None else None
+        if st is not None and len(st) and np.any((st >= t - span) & (st < t)):
+            ok[k] = False
+    return ok
 
-    Returns a dict with control end days, phi_hat (n_ctrl, ncol), station
-    names, sigma, template, counts; or None if the event has too few
-    signal stations or controls. Raises if a control window could touch the
-    event's own pre-event year or end after control_end_max. If `diag` is a
-    dict, the reasons candidates were rejected are counted in it."""
+
+def event_station_sets(ev, mech, w, table, steps, screen, settings):
+    """Station sets of an event for window w, from metadata only: signal
+    stations surviving `real_window_mask` (at most n_signal_max by nominal
+    template weight) with their template, ring stations not blocked at the
+    real window. Returns a dict (sig_idx, g, ring_idx, n_sig_all,
+    mask_info_frac) and a reason string (None if usable)."""
+    span = w + settings.ref_span(w)
+    sig_all, g_all = signal_set(ev, mech, table, w, settings)
+    out = {"n_sig_all": int(len(sig_all)), "mask_info_frac": 0.0, "sig_idx": sig_all[:0],
+           "g": g_all[:0], "ring_idx": np.zeros(0, int)}
+    if len(sig_all) < settings.n_signal_min:
+        return out, "too_few_signal_stations"
+    nom_all = np.sum((g_all / SIGMA_NOMINAL_MM) ** 2, axis=1)
+    m_sig = real_window_mask(ev, w, sig_all, table, steps, screen, settings)
+    out["mask_info_frac"] = float(nom_all[m_sig].sum() / nom_all.sum())
+    out["sig_idx"] = sig_all[m_sig][:settings.n_signal_max]
+    out["g"] = g_all[m_sig][:settings.n_signal_max]
+    ring = ring_candidates(ev, table, settings)
+    ring = ring[covered(table, ring, ev.day, span)]
+    rblocks = screen.station_blocks(table.lat[ring], table.lon[ring], settings)
+    out["ring_idx"] = ring[np.array([not span_hits(ev.day, span, b) for b in rblocks], bool)] \
+        if len(ring) else ring
+    if len(out["sig_idx"]) < settings.n_signal_min:
+        return out, "too_few_signal_stations_after_mask"
+    if len(out["ring_idx"]) < settings.n_ring_min:
+        return out, "too_few_ring_stations_after_mask"
+    return out, None
+
+
+def run_event_window(ev, mech, w, table, steps, screen, cache, settings, rng, diag=None, truth=None):
+    """Test controls, noise windows, injection and per-event estimates for one
+    event and window.
+
+    Station set: signal stations of the event surviving the real-window mask
+    (`real_window_mask`), at most n_signal_max by nominal template weight;
+    ring stations not blocked at the real window. Test controls: same season
+    in other years, pairwise at least min_separation_days apart (at most
+    tries_per_year attempts per year). Noise windows: off season (seasons
+    centred noise_offsets_days after the event's day of year), pairwise at
+    least noise_min_separation_days apart and at least W + block from every
+    test control; they give the per-station noise scale and
+    nothing else. In every window a station is dropped where a listed
+    earthquake blocks it (span) or where the window is a real pre-earthquake
+    window at that station (`Screen.station_guards`).
+
+    `truth` = (event, mechanism, size factor) of a perturbed source adds the
+    template-mismatch columns. Returns a dict, or None if the event has too
+    few stations, test controls or noise windows. Raises if a window could
+    touch the event's own pre-event year or end after control_end_max."""
     diag = {} if diag is None else diag
 
     def note(key):
@@ -628,34 +904,47 @@ def run_event_window(ev, mech, w, table, steps, screen, cache, settings, rng, di
 
     span = w + settings.ref_span(w)
     block = settings.block_len(w)
-    sig_idx, g = signal_set(ev, mech, table, w, settings)
-    if len(sig_idx) < settings.n_signal_min:
-        note("too_few_signal_stations")
+    sets, why = event_station_sets(ev, mech, w, table, steps, screen, settings)
+    if why is not None:
+        note(why)
         return None
-    ring_all = ring_candidates(ev, table, settings)
-    labels = column_labels(settings)
+    sig_idx, g, ring_all = sets["sig_idx"], sets["g"], sets["ring_idx"]
+    mask_info_frac = sets["mask_info_frac"]
+    labels = column_labels(settings, mismatch=truth is not None)
     ncol = len(labels)
-    # injected displacement per level at signal and ring stations (mm)
     lat_all = np.concatenate([table.lat[sig_idx], table.lat[ring_all]])
     lon_all = np.concatenate([table.lon[sig_idx], table.lon[ring_all]])
-    amp = {p: patch_displacement_mm(ev, mech, p, lat_all, lon_all, settings)
+    amp = {("base", p): patch_displacement_mm(ev, mech, p, lat_all, lon_all, settings)
            for p in settings.phi_levels}
+    if truth is not None:
+        ev_t, mech_t, size_t = truth
+        for p in settings.phi_levels:
+            amp[("mm", p)] = patch_displacement_mm(ev_t, mech_t, p, lat_all, lon_all, settings, size_t)
     tfs = {s: time_function(s, w, settings) for s in settings.shapes}
     nom_w = np.sum((g / SIGMA_NOMINAL_MM) ** 2, axis=1)
     nom_total = nom_w.sum()
-    blocks = {}
+    stcache = {}
 
     def blocked(i, t_c):
-        if i not in blocks:
-            blocks[i] = screen.station_blocks(table.lat[i], table.lon[i], settings)[0]
-        return span_hits(t_c, span, blocks[i])
+        if i not in stcache:
+            b = screen.station_blocks(table.lat[i], table.lon[i], settings)[0]
+            gd = screen.station_guards(table.lat[i], table.lon[i], settings)[0] if settings.station_guard \
+                else (np.zeros(0), np.zeros(0))
+            stcache[i] = (b, gd)
+        b, gd = stcache[i]
+        if span_hits(t_c, span, b):
+            note("station_blocked_by_earthquake")
+            return True
+        if span_hits(t_c, w, gd):
+            note("station_guard_pre_earthquake")
+            return True
+        return False
 
     def measures(st_idx, pos_rows, t_c):
         """Window measures (len(st_idx), 3, ncol) for stations at rows pos_rows of amp."""
         out = np.full((len(st_idx), 3, ncol), np.nan)
         for k, (i, row) in enumerate(zip(st_idx, pos_rows)):
             if blocked(i, t_c):
-                note("station_blocked_by_earthquake")
                 continue
             v = cache.get(table.names[i])
             if v is None:
@@ -667,8 +956,8 @@ def run_event_window(ev, mech, w, table, steps, screen, cache, settings, rng, di
             m, p = mjd[a:e], pos[a:e]
             cols = [p]
             f_cache = {s: tfs[s].daily(m, t_c - w) for s in settings.shapes}
-            for s, lev in labels[1:]:
-                cols.append(p + f_cache[s][:, None] * amp[lev][row][None, :])
+            for s, lev, var in labels[1:]:
+                cols.append(p + f_cache[s][:, None] * amp[(var, lev)][row][None, :])
             y = np.concatenate(cols, axis=1)  # (n, 3*ncol), column = variant*3 + comp
             st_steps = steps.get(table.names[i]) if steps is not None else None
             d = window_measure(m, y, t_c, w, span - w, block, settings.clean_k, st_steps)
@@ -678,14 +967,7 @@ def run_event_window(ev, mech, w, table, steps, screen, cache, settings, rng, di
             out[k] = d.reshape(ncol, 3).T
         return out
 
-    cands = control_candidates(ev, w, screen, settings, rng)
-    max_try = settings.max_candidates_factor * settings.n_controls
-    ctrl, d_sig_all, cm_all, n_ring_used = [], [], [], []
-    tried = 0
-    for t_c in cands:
-        if len(ctrl) >= settings.n_controls or tried >= max_try:
-            break
-        t_c = int(t_c)
+    def evaluate(t_c):
         if t_c > settings.control_end_max:
             raise RuntimeError("control window ends after the allowed date")
         if ev.day - settings.pre_event_guard_days < t_c and t_c - w < ev.mjd + 1.0:
@@ -694,51 +976,106 @@ def run_event_window(ev, mech, w, table, steps, screen, cache, settings, rng, di
         cov = covered(table, sig_idx, t_c, span)
         if nom_w[cov].sum() < settings.min_weight_frac * nom_total:
             note("signal_coverage_dates")
-            continue
+            return None
         ring_ok = np.flatnonzero(covered(table, ring_all, t_c, span))
         if len(ring_ok) < settings.n_ring_min:
             note("ring_coverage_dates")
-            continue
-        tried += 1
+            return None
         pick = rng.choice(ring_ok, size=min(settings.n_ring_max, len(ring_ok)), replace=False)
         d_ring = measures(ring_all[pick], len(sig_idx) + pick, t_c)
         n_ring = int(np.sum(np.isfinite(d_ring[:, 0, 0])))
         if n_ring < settings.n_ring_min:
             note("ring_measures")
-            continue
+            return None
         d_sig = measures(sig_idx, np.arange(len(sig_idx)), t_c)
         ok = np.isfinite(d_sig[:, 0, 0])
         if nom_w[ok].sum() < settings.min_weight_frac * nom_total:
             note("signal_measures")
+            return None
+        return d_sig - np.nanmedian(d_ring, axis=0)[None], n_ring
+
+    def year_of(t_c):
+        return int(round((t_c - ev.day) / 365.25))
+
+    # test controls
+    tests, r_test, ring_test, tries = [], [], [], {}
+    max_try = settings.max_candidates_factor * settings.n_controls
+    n_try = 0
+    for t_c in control_candidates(ev, w, screen, settings, rng):
+        if len(tests) >= settings.n_controls or n_try >= max_try:
+            break
+        t_c = int(t_c)
+        y = year_of(t_c)
+        if tries.get(y, 0) >= settings.tries_per_year:
             continue
-        note("accepted")
-        ctrl.append(t_c)
-        d_sig_all.append(d_sig)
-        cm_all.append(np.nanmedian(d_ring, axis=0))
-        n_ring_used.append(n_ring)
-    if len(ctrl) < settings.min_controls:
+        if tests and np.min(np.abs(np.array(tests) - t_c)) < settings.min_separation_days:
+            continue
+        tries[y] = tries.get(y, 0) + 1
+        n_try += 1
+        res = evaluate(t_c)
+        if res is None:
+            continue
+        note("accepted_test")
+        tests.append(t_c)
+        r_test.append(res[0])
+        ring_test.append(res[1])
+    if len(tests) < settings.min_controls:
         note("too_few_controls")
         return None
-    d_sig_all = np.array(d_sig_all)          # (n_ctrl, n_st, 3, ncol)
-    cm_all = np.array(cm_all)                # (n_ctrl, 3, ncol)
-    r = d_sig_all - cm_all[:, None, :, :]
-    # per-station noise from the plain column over the controls
-    r0 = r[:, :, :, 0]
-    n_val = np.sum(np.isfinite(r0), axis=0)                     # (n_st, 3)
-    sigma = np.maximum(robust_sd(r0, axis=0), np.asarray(settings.sigma_floor_mm)[None, :])
+    # noise windows
+    noise, r_noise = [], []
+    max_try = settings.max_candidates_factor * settings.n_noise
+    n_try = 0
+    sep_test = w + block
+    pool = rng.permutation(np.concatenate(
+        [control_candidates(ev, w, screen, settings, rng, offset_days=o) for o in settings.noise_offsets_days]))
+    for t_c in pool:
+        if len(noise) >= settings.n_noise or n_try >= max_try:
+            break
+        t_c = int(t_c)
+        if np.min(np.abs(np.array(tests) - t_c)) < sep_test:
+            continue
+        if noise and np.min(np.abs(np.array(noise) - t_c)) < settings.noise_min_separation_days:
+            continue
+        n_try += 1
+        res = evaluate(t_c)
+        if res is None:
+            continue
+        note("accepted_noise")
+        noise.append(t_c)
+        r_noise.append(res[0])
+    if len(noise) < settings.min_noise:
+        note("too_few_noise_windows")
+        return None
+    r_test = np.array(r_test)      # (n_test, n_st, 3, ncol)
+    r_noise = np.array(r_noise)    # (n_noise, n_st, 3, ncol)
+    # per-station noise from the plain column of the noise windows only
+    rn0 = r_noise[:, :, :, 0]
+    n_val = np.sum(np.isfinite(rn0), axis=0)                    # (n_st, 3)
+    sigma = np.maximum(robust_sd(rn0, axis=0), np.asarray(settings.sigma_floor_mm)[None, :])
     usable = n_val >= settings.min_sigma_values
     sigma = np.where(usable, sigma, np.inf)                    # unusable -> zero weight
-    phi_hat = np.array([event_estimate(r[c], g, sigma, settings.clip_z) for c in range(len(ctrl))])
     gs2 = np.where(usable, (g / np.where(usable, sigma, 1.0)) ** 2, 0.0)
+    info_st = gs2.sum(axis=1)
+    a = station_factors(info_st, settings.station_cap)
+    info_eff = effective_information(info_st, a)
+    phi_hat = np.array([event_estimate(r_test[c], g, sigma, settings.clip_z, a) for c in range(len(tests))])
+    capped_share = a * info_st / max(np.sum(a * info_st), 1e-300)
     return {
-        "control_days": np.array(ctrl, int),
+        "control_days": np.array(tests, int),
+        "noise_days": np.array(noise, int),
         "phi_hat": phi_hat,
         "stations": table.names[sig_idx],
         "template_mm": g,
         "sigma_mm": np.where(usable, sigma, np.nan),
-        "n_ring": np.array(n_ring_used, int),
-        "n_signal_valid": np.sum(np.isfinite(d_sig_all[:, :, 0, 0]), axis=1),
-        "info_total": float(gs2.sum()),
+        "station_factor": a,
+        "station_share": capped_share,
+        "n_ring": np.array(ring_test, int),
+        "n_signal_valid": np.sum(np.isfinite(r_test[:, :, 0, 0]), axis=1),
+        "info_total": float(info_st.sum()),
+        "info_eff": info_eff,
+        "mask_info_frac": mask_info_frac,
+        "n_signal_masked": int(len(sig_idx)),
         "max_template_mm": float(np.max(np.linalg.norm(g, axis=1))),
     }
 
@@ -828,3 +1165,146 @@ def detection_limit(levels, power, target):
     if p1 == p0:
         return float(levels[j])
     return float(10.0 ** (x0 + (target - p0) / (p1 - p0) * (x1 - x0)))
+
+
+# ---------------------------------------------------------------------------
+# Rank-based stack (T016)
+# ---------------------------------------------------------------------------
+
+def loo_rank_z(phi_hat):
+    """Normal scores of leave-one-out ranks.
+
+    phi_hat: (K, ncol), column 0 the plain data. Entry (c, j): the value of
+    column j at control c, ranked against the plain values of the other K - 1
+    controls with mid-ranks, u = (n_less + n_tie / 2 + 1/2) / K, returned as
+    z = Phi^-1(u). Under exchangeable controls column 0 is uniform on the K
+    levels Phi^-1((i - 1/2) / K)."""
+    from scipy.stats import norm
+    ph = np.asarray(phi_hat, float)
+    k = ph.shape[0]
+    plain = ph[:, 0]
+    x = ph[:, :, None]
+    o = plain[None, None, :]
+    other = ~np.eye(k, dtype=bool)[:, None, :]
+    n_less = np.sum((o < x) & other, axis=2)
+    n_tie = np.sum((o == x) & other, axis=2)
+    u = (n_less + 0.5 * n_tie + 0.5) / k
+    return norm.ppf(u)
+
+
+def stouffer_shares(info, s_max):
+    """Variance shares q_k of the events in the Stouffer sum, from design
+    information (capped at s_max by `cap_weights`; s_max >= 1 means
+    uncapped). Weights are w_k = sqrt(q_k)."""
+    info = np.asarray(info, float)
+    if s_max >= 1.0:
+        return info / info.sum()
+    return cap_weights(info, s_max)
+
+
+def n_eff(shares):
+    """Effective number of events 1 / sum q_k^2 of variance shares q."""
+    q = np.asarray(shares, float)
+    q = q / q.sum()
+    return float(1.0 / np.sum(q * q))
+
+
+def rank_null(ks, shares, n, rng):
+    """n draws of the Stouffer statistic under the null: event k contributes
+    a normal score of a rank uniform on its K_k levels."""
+    from scipy.stats import norm
+    w = np.sqrt(np.asarray(shares, float))
+    w = w / np.sqrt(np.sum(w * w))
+    out = np.zeros(n)
+    for kk, wk in zip(ks, w):
+        lev = norm.ppf((np.arange(kk) + 0.5) / kk)
+        out += wk * lev[rng.integers(0, kk, size=n)]
+    return out
+
+
+def rank_power(zmats, shares, settings, rng, n_null=None):
+    """Thresholds and power of the rank-based stack.
+
+    zmats: per event (K_k, ncol) from `loo_rank_z`; shares: variance shares.
+    The null threshold comes from `rank_null`; power per column is the
+    fraction of `n_draws` stacks (one random control per event as the tested
+    window) above it. Column 0 of the power is the leave-one-control-out
+    false-alarm rate. Returns dict thresholds {alpha: q}, power {alpha:
+    (ncol,)}."""
+    n_null = settings.n_null if n_null is None else n_null
+    ks = [z.shape[0] for z in zmats]
+    w = np.sqrt(np.asarray(shares, float))
+    w = w / np.sqrt(np.sum(w * w))
+    null = rank_null(ks, shares, n_null, rng)
+    draws = stack_draws(zmats, w, settings.n_draws, rng)
+    out = {"thresholds": {}, "power": {}}
+    for a in settings.alphas:
+        q = float(np.quantile(null, 1.0 - a))
+        out["thresholds"][a] = q
+        out["power"][a] = np.mean(draws > q, axis=0)
+    return out
+
+
+def loco_rank(zmats, shares, settings, rng, n_rep=None):
+    """Leave-one-control-out check of the rank stack: in each repetition one
+    control per event (drawn independently) is the tested window and the
+    others its reference. Returns {"rate": {alpha: false-alarm rate against
+    the null threshold}, "attained": {alpha: P(null > threshold)}}; the
+    attained level is below alpha where the discrete null has atoms (few
+    events, small K), and the test is then conservative. For a rank
+    statistic with independent draws this checks the implementation
+    (discreteness, ties, threshold), not exchangeability."""
+    n_rep = settings.loco_reps if n_rep is None else n_rep
+    ks = [z.shape[0] for z in zmats]
+    w = np.sqrt(np.asarray(shares, float))
+    w = w / np.sqrt(np.sum(w * w))
+    null = rank_null(ks, shares, settings.n_null, rng)
+    stat = stack_draws([z[:, :1] for z in zmats], w, n_rep, rng)[:, 0]
+    q = {a: np.quantile(null, 1.0 - a) for a in settings.alphas}
+    return {"rate": {a: float(np.mean(stat > q[a])) for a in settings.alphas},
+            "attained": {a: float(np.mean(null > q[a])) for a in settings.alphas}}
+
+
+def loco_weighted_mean(phi_hats, settings, rng, n_rep=1000, n_boot=2000, s_max=None):
+    """Leave-one-control-out check of the T015 procedure (weighted mean of
+    phi_hat, weights 1 / robust variance of the reference controls, capped,
+    null by resampling the reference controls): in each repetition one
+    control per event is the tested window. Returns {alpha: false-alarm
+    rate}."""
+    s_max = settings.s_max if s_max is None else s_max
+    n_ev = len(phi_hats)
+    plain = [np.asarray(p, float)[:, 0] for p in phi_hats]
+    # robust variance of each event's reference set without control c
+    var = []
+    for x in plain:
+        v = np.array([robust_sd(np.delete(x, c)) ** 2 for c in range(len(x))])
+        var.append(np.maximum(v, 1e-300))
+    counts = {a: 0 for a in settings.alphas}
+    for _ in range(n_rep):
+        cs = [int(rng.integers(0, len(x))) for x in plain]
+        sh = cap_weights(np.array([1.0 / var[k][cs[k]] for k in range(n_ev)]), s_max)
+        stat = sum(sh[k] * plain[k][cs[k]] for k in range(n_ev))
+        boot = np.zeros(n_boot)
+        for k in range(n_ev):
+            j = rng.integers(0, len(plain[k]) - 1, size=n_boot)
+            j = j + (j >= cs[k])           # skip the tested control
+            boot += sh[k] * plain[k][j]
+        for a in settings.alphas:
+            counts[a] += int(stat > np.quantile(boot, 1.0 - a))
+    return {a: counts[a] / n_rep for a in settings.alphas}
+
+
+def nearest_control_check(zmats, control_days, event_days, shares, settings, rng):
+    """Exchangeability in time: per event, the test control nearest in time
+    to the event is taken as the tested window (the real window lies at one
+    end of the control period, the controls around it). Returns the mean
+    normal score (0 expected, standard error about 1 / sqrt(N)), the
+    Stouffer statistic and its null p-value."""
+    w = np.sqrt(np.asarray(shares, float))
+    w = w / np.sqrt(np.sum(w * w))
+    z = np.array([zm[int(np.argmin(np.abs(np.asarray(cd) - d))), 0]
+                  for zm, cd, d in zip(zmats, control_days, event_days)])
+    stat = float(np.sum(w * z))
+    null = rank_null([zm.shape[0] for zm in zmats], shares, settings.n_null, rng)
+    return {"mean_z": float(np.mean(z)), "se_mean_z": float(np.std(z) / np.sqrt(len(z))),
+            "stouffer": stat, "p_value": float(np.mean(null >= stat)), "n_events": int(len(z))}

@@ -126,6 +126,64 @@ def read_catalogue_prelock(csv_path, meta_path=None):
     return rows
 
 
+def read_gcmt_prelock(ndk_path):
+    """Read the Global CMT solutions (NDK format, five lines per event) whose
+    reference origin date is before the lock.
+
+    The file is read block by block and reading stops at the first event whose
+    origin date (first line, columns 6-15, YYYY/MM/DD) is on or after
+    2019-01-01; the remaining lines of that block and everything after it are
+    never parsed (hold-out earthquakes are never read). The part read must be
+    in ascending date order (ValueError otherwise), so no earlier event can
+    hide behind the stop.
+
+    Returns a list of dicts: id (CMT event name), mjd (reference origin time,
+    fractional MJD), lat, lon, depth_km (reference hypocentre), m0 (N m),
+    mw, plane1 and plane2 (strike, dip, rake in degrees).
+    """
+    import math
+    out = []
+    last = ""
+    with open(ndk_path, encoding="ascii", errors="replace") as f:
+        while True:
+            l1 = f.readline()
+            if not l1:
+                break
+            if not l1.strip():
+                continue
+            date = l1[5:15]
+            if date >= LOCK_ISO_DAY.replace("-", "/"):
+                break  # hold-out part starts here; nothing after this is parsed
+            if date < last:
+                raise ValueError("GCMT file not in ascending date order before the lock (%s after %s)"
+                                 % (date, last))
+            last = date
+            block = [f.readline() for _ in range(4)]
+            if any(not x for x in block):
+                raise ValueError("truncated NDK block at %s" % date)
+            l2, _l3, l4, l5 = block
+            hms = l1[16:26].strip()
+            h, m, sec = hms.split(":")
+            y, mo, d = (int(x) for x in date.split("/"))
+            day = date_to_mjd(_dt.date(y, mo, d))
+            mjd = day + (int(h) * 3600 + int(m) * 60 + float(sec)) / 86400.0
+            expo = int(l4[0:2])
+            tok = l5.split()
+            m0 = float(tok[-7]) * 10.0 ** expo * 1e-7  # dyne cm -> N m
+            out.append({
+                "id": l2[0:16].strip(),
+                "mjd": mjd,
+                "lat": float(l1[27:33]),
+                "lon": float(l1[34:41]),
+                "depth_km": float(l1[42:47]),
+                "m0": m0,
+                "mw": (math.log10(m0) - 9.1) / 1.5,
+                "plane1": tuple(float(x) for x in tok[-6:-3]),
+                "plane2": tuple(float(x) for x in tok[-3:]),
+            })
+    return out
+
+
 def _iso_to_mjd(text):
     """Fractional MJD of an ISO 8601 UTC time such as 1994-01-01T02:32:12.490Z."""
     s = text.strip().rstrip("Z")

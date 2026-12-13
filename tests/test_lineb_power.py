@@ -10,7 +10,7 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 from faultline import lineb_power as lp  # noqa: E402
 from faultline.inject import ExpAccel, Ramp  # noqa: E402
-from faultline.lock import LOCK_MJD, read_catalogue_prelock  # noqa: E402
+from faultline.lock import LOCK_MJD, read_catalogue_prelock, read_gcmt_prelock  # noqa: E402
 
 HEADER = ("time,latitude,longitude,depth,mag,magType,nst,gap,dmin,rms,net,id,updated,place,type\n")
 
@@ -288,6 +288,153 @@ class ScreenTest(unittest.TestCase):
         self.assertFalse(lp.span_hits(55000, 100, b[0]))     # ends before the earthquake day
 
 
+
+def ndk_block(date, time_, lat, lon, depth, name, expo, m0, p1, p2):
+    l1 = "PDE  %s %s %6.2f %7.2f %5.1f 6.0 0.0 SOMEWHERE               \n" % (date, time_, lat, lon, depth)
+    l2 = "%-16s B: 10   20  50 S: 10   20  50 M:  0    0   0 CMT: 1 TRIHD:  1.0\n" % name
+    l3 = "CENTROID:      0.0 0.1  %6.2f 0.01 %7.2f 0.01  %5.1f  0.5 FREE S-20000101000000\n" % (lat, lon, depth)
+    l4 = "%2d  1.000 0.010 -1.000 0.010  0.000 0.010  0.100 0.010  0.000 0.010  0.000 0.010\n" % expo
+    l5 = ("V10   1.000 10 100   0.000  0  10  -1.000 80 280   %6.3f %3d %2d %4d %3d %2d %4d\n"
+          % (m0, p1[0], p1[1], p1[2], p2[0], p2[1], p2[2]))
+    return l1 + l2 + l3 + l4 + l5
+
+
+class GcmtTest(unittest.TestCase):
+    def write(self, text):
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, "x.ndk")
+        with open(p, "w", encoding="ascii") as f:
+            f.write(text)
+        return p
+
+    def test_stops_at_lock(self):
+        text = (ndk_block("2018/03/01", "10:00:00.0", 35.0, 140.0, 20.0, "C201803011000A", 26, 1.26,
+                          (200, 20, 90), (20, 70, 90))
+                + ndk_block("2018/12/31", "23:59:59.9", -20.0, -70.0, 30.0, "C201812312359A", 25, 3.98,
+                            (10, 80, 0), (100, 90, 170))
+                + ndk_block("2019/01/01", "00:00:00.0", 0.0, 0.0, 10.0, "HELD", 27, 1.0, (0, 0, 0), (0, 0, 0))
+                + "garbage that would break the parser\n")
+        rows = read_gcmt_prelock(self.write(text))
+        self.assertEqual([r["id"] for r in rows], ["C201803011000A", "C201812312359A"])
+        self.assertTrue(all(r["mjd"] < LOCK_MJD for r in rows))
+        self.assertAlmostEqual(rows[0]["mw"], (np.log10(1.26e26 * 1e-7) - 9.1) / 1.5, places=6)
+        self.assertEqual(rows[0]["plane1"], (200.0, 20.0, 90.0))
+        self.assertEqual(rows[1]["plane2"], (100.0, 90.0, 170.0))
+
+    def test_order_check(self):
+        text = (ndk_block("2018/03/01", "10:00:00.0", 35.0, 140.0, 20.0, "A", 26, 1.0, (0, 20, 90), (0, 70, 90))
+                + ndk_block("2017/03/01", "10:00:00.0", 35.0, 140.0, 20.0, "B", 26, 1.0, (0, 20, 90), (0, 70, 90)))
+        with self.assertRaises(ValueError):
+            read_gcmt_prelock(self.write(text))
+
+    def test_match_and_planes(self):
+        s = lp.PowerSettings()
+        ev = lp.Event("e", 57000.5, 35.0, 140.0, 20.0, 7.0)
+        g_ok = {"id": "ok", "mjd": 57000.5 + 10 / 86400, "lat": 35.2, "lon": 140.1, "mw": 7.1,
+                "plane1": (20.0, 70.0, 90.0), "plane2": (200.0, 20.0, 90.0)}
+        g_far = dict(g_ok, id="far", lat=40.0, mjd=57000.5)
+        g_late = dict(g_ok, id="late", mjd=57000.5 + 120 / 86400)
+        self.assertEqual(lp.match_gcmt([ev], [g_far, g_ok, g_late], s)["e"]["id"], "ok")
+        self.assertEqual(lp.match_gcmt([ev], [g_far, g_late], s), {})
+        base, other = lp.base_plane(g_ok["plane1"], g_ok["plane2"])
+        self.assertEqual(base, (200.0, 20.0, 90.0))
+        self.assertEqual(lp.base_plane((10, 80, 5), (100, 85, 170))[0], (10, 80, 5))
+        self.assertEqual(lp.mechanism_class(-90), "normal")
+        self.assertEqual(lp.mechanism_class(170), "strike-slip")
+
+    def test_mismatch_truth(self):
+        s = lp.PowerSettings()
+        ev = lp.Event("e", 57000.5, 35.0, 140.0, 20.0, 7.0)
+        t1 = lp.mismatch_truth(ev, (200.0, 20.0, 90.0), (20.0, 70.0, 90.0), s, 3)
+        t2 = lp.mismatch_truth(ev, (200.0, 20.0, 90.0), (20.0, 70.0, 90.0), s, 3)
+        self.assertEqual(t1[0].lat, t2[0].lat)
+        self.assertAlmostEqual(float(lp.great_circle_km(ev.lat, ev.lon, t1[0].lat, t1[0].lon)), 30.0, places=3)
+        self.assertAlmostEqual(abs(t1[0].depth_km - 20.0), 10.0)
+        self.assertLessEqual(abs(t1[1][1] - 70.0), 10.0)
+        self.assertEqual(t1[2], 2.0)
+
+
+class DeclusterTest(unittest.TestCase):
+    def test_gk74(self):
+        evs = [lp.Event("main", 55000.0, 35.0, 140.0, 20.0, 7.0),
+               lp.Event("after", 55010.0, 35.3, 140.0, 20.0, 6.1),      # 33 km, 10 d after
+               lp.Event("fore", 54998.0, 35.1, 140.1, 20.0, 6.2),       # 2 d before
+               lp.Event("far", 55005.0, 40.0, 140.0, 20.0, 6.5),        # 556 km
+               lp.Event("later", 57000.0, 35.0, 140.0, 20.0, 6.0)]      # 2000 d later
+        self.assertEqual(lp.decluster_gk74(evs), {"after", "fore"})
+        d, t = lp.gk74_windows(np.array([6.0, 7.0]))
+        np.testing.assert_allclose(d, [53.2, 70.8], rtol=0.01)
+        np.testing.assert_allclose(t, [499, 918], rtol=0.01)
+
+    def test_foreshock_stats(self):
+        s = lp.PowerSettings()
+        ev = lp.Event("e", 57000.4, 0.0, 0.0, 10.0, 7.0)
+        scr = lp.Screen(np.array([56990.0, 56950.0, 56995.0, ev.mjd]), np.array([5.0, 6.0, 5.5, 7.0]),
+                        lat=np.array([0.5, 0.0, 3.0, 0.0]), lon=np.zeros(4))
+        n, f = lp.foreshock_stats(ev, 30, scr, s)
+        self.assertEqual(n, 1)                      # the M 5 at 56 km; M 6 too early, M 5.5 too far
+        self.assertAlmostEqual(f, 10 ** (1.5 * (5.0 - 7.0)), places=8)
+
+
+class RankStackTest(unittest.TestCase):
+    def test_station_factors(self):
+        info = np.array([10.0, 1.0, 1.0, 1.0])
+        a = lp.station_factors(info, 0.5)
+        share = a * info / np.sum(a * info)
+        self.assertAlmostEqual(share[0], 0.5)
+        np.testing.assert_allclose(share[1:], 0.5 / 3)
+        self.assertAlmostEqual(lp.effective_information(info, np.ones(4)), 13.0)
+        self.assertLess(lp.effective_information(info, a), 13.0)
+        g = np.array([[1.0, 0, 0], [0, 1.0, 0]])
+        r = (0.3 * g)[:, :, None]
+        self.assertAlmostEqual(float(lp.event_estimate(r, g, np.ones((2, 3)), None, np.array([3.0, 0.5]))[0]), 0.3)
+
+    def test_loo_rank_z(self):
+        from scipy.stats import norm
+        ph = np.column_stack([np.arange(10.0), np.arange(10.0) + 100.0])
+        z = lp.loo_rank_z(ph)
+        np.testing.assert_allclose(np.sort(z[:, 0]), norm.ppf((np.arange(10) + 0.5) / 10))
+        np.testing.assert_allclose(z[:, 1], norm.ppf(9.5 / 10))
+
+    def test_rank_power_and_loco(self):
+        rng = np.random.default_rng(11)
+        s = lp.PowerSettings(n_draws=4000, n_null=100000, loco_reps=20000)
+        zm = []
+        for k in range(40):
+            null = rng.standard_t(3, size=15)
+            zm.append(lp.loo_rank_z(np.column_stack([null, null + 0.05, null + 20.0])))
+        sh = lp.stouffer_shares(rng.uniform(1, 100, size=40), 0.1)
+        self.assertLessEqual(sh.max(), 0.1 + 1e-12)
+        self.assertGreater(lp.n_eff(sh), 10)
+        pw = lp.rank_power(zm, sh, s, rng)
+        self.assertAlmostEqual(pw["power"][0.05][0], 0.05, delta=0.015)
+        self.assertGreater(pw["power"][0.01][2], 0.99)
+        loco = lp.loco_rank(zm, sh, s, rng)
+        self.assertAlmostEqual(loco["rate"][0.01], 0.01, delta=0.004)
+        self.assertAlmostEqual(loco["rate"][0.05], 0.05, delta=0.01)
+        self.assertLessEqual(loco["attained"][0.05], 0.05 + 1e-9)
+        old = lp.loco_weighted_mean([np.column_stack([rng.normal(size=12)]) for _ in range(20)], s, rng,
+                                    n_rep=200, n_boot=500)
+        self.assertTrue(0.0 <= old[0.01] <= 1.0)
+        days = [np.arange(15) * 365 + 50000 for _ in range(40)]
+        nc = lp.nearest_control_check(zm, days, [57000] * 40, sh, s, rng)
+        self.assertTrue(0.0 <= nc["p_value"] <= 1.0)
+
+
+class RealWindowMaskTest(unittest.TestCase):
+    def test_mask(self):
+        s = lp.PowerSettings()
+        ev = lp.Event("e", 57000.4, 0.0, 0.0, 10.0, 6.5)
+        n = 3
+        tab = lp.StationTable(np.array(["A", "B", "C"]), np.array([0.3, 0.6, 0.9]), np.zeros(n),
+                              np.full(n, 50000), np.full(n, 58000), np.full(n, 8000))
+        # an M 5.5 at station A, 100 d before the event (blocking radius about 24 km)
+        scr = lp.Screen(np.array([56900.0, ev.mjd]), np.array([5.5, 6.5]),
+                        lat=np.array([0.3, 0.0]), lon=np.array([0.0, 0.0]))
+        steps = {"B": np.array([56990])}
+        ok = lp.real_window_mask(ev, 30, np.arange(3), tab, steps, scr, s)
+        self.assertEqual([bool(x) for x in ok], [False, False, True])
+
 class EndToEndTest(unittest.TestCase):
     """Synthetic stations around a synthetic event; the loader records requests."""
 
@@ -324,35 +471,71 @@ class EndToEndTest(unittest.TestCase):
         return arr, {}
 
     def test_pipeline(self):
-        s = lp.PowerSettings(windows=(30,), n_controls=12, min_controls=8,
+        s = lp.PowerSettings(windows=(30,), n_controls=12, min_controls=8, n_noise=8, min_noise=6,
                              phi_levels=(1e-3, 1e-2, 1e-1), shapes=("ramp", "exp"), clip_z=None)
         cache = lp.StationCache(loader=self.loader)
-        scr = lp.Screen(np.array([self.ev.mjd]), np.array([self.ev.mag]))
+        # the event, and an M 6.2 next to station S000 in 2010 (its guard year must drop S000)
+        t_g = 55400.3
+        scr = lp.Screen(np.array([t_g, self.ev.mjd]), np.array([6.2, self.ev.mag]),
+                        lat=np.array([self.table.lat[0] + 0.05, self.ev.lat]),
+                        lon=np.array([self.table.lon[0], self.ev.lon]), guard=np.array([False, True]))
         mech = (20.0, 25.0, 90.0, "thrust")
+        truth = lp.mismatch_truth(self.ev, mech[:3], (200.0, 65.0, 90.0), s, 1)
         rng = np.random.default_rng(8)
-        res = lp.run_event_window(self.ev, mech, 30, self.table, {}, scr, cache, s, rng)
-        self.assertIsNotNone(res)
-        self.assertGreaterEqual(len(res["control_days"]), 8)
-        self.assertTrue(np.all(res["control_days"] <= lp.CONTROL_END_MAX))
-        span = 30 + s.ref_span(30)
+        diag = {}
+        res = lp.run_event_window(self.ev, mech, 30, self.table, {}, scr, cache, s, rng, diag, truth=truth)
+        self.assertIsNotNone(res, diag)
         cd = res["control_days"]
-        self.assertFalse(np.any((cd > self.ev.day - 365) & (cd - 30 < self.ev.mjd + 1)))
+        nd = res["noise_days"]
+        self.assertGreaterEqual(len(cd), 8)
+        self.assertGreaterEqual(len(nd), 6)
+        self.assertTrue(np.all(np.concatenate([cd, nd]) <= lp.CONTROL_END_MAX))
+        for days in (cd, nd):
+            self.assertFalse(np.any((days > self.ev.day - 365) & (days - 30 < self.ev.mjd + 1)))
+        # test controls pairwise at least a year apart; noise windows off the test windows
+        dd = np.abs(cd[:, None] - cd[None, :]) + 10 ** 6 * np.eye(len(cd))
+        self.assertGreaterEqual(dd.min(), s.min_separation_days)
+        self.assertGreaterEqual(np.abs(nd[:, None] - cd[None, :]).min(), 30 + s.block_len(30))
+        # station S000 never measured in a window within the year before the M 6.2
+        allw = np.concatenate([cd, nd])
+        if np.any((allw > t_g - 365) & (allw - 30 < t_g + 1)):
+            self.assertGreater(diag.get("station_guard_pre_earthquake", 0), 0)
         ph = res["phi_hat"]
-        labels = lp.column_labels(s)
+        labels = lp.column_labels(s, mismatch=True)
         self.assertEqual(ph.shape[1], len(labels))
-        # largest level: estimates close to the expected block response
         b = s.block_len(30)
         ramp_resp = Ramp(30.0)(30.0 - b + np.arange(b) + 0.5).mean()
-        k_ramp = labels.index(("ramp", 0.1))
-        k_exp = labels.index(("exp", 0.1))
+        k_ramp = labels.index(("ramp", 0.1, "base"))
+        k_exp = labels.index(("exp", 0.1, "base"))
         diff = ph[:, k_ramp] - ph[:, 0]
         self.assertAlmostEqual(float(np.median(diff)) / 0.1, ramp_resp, delta=0.05)
         self.assertGreater(float(np.median(ph[:, k_exp] - ph[:, 0])), 0.0)
-        # injection response is linear where no clipping acts
-        k1, k2 = labels.index(("ramp", 1e-3)), labels.index(("ramp", 1e-2))
+        k1, k2 = labels.index(("ramp", 1e-3, "base")), labels.index(("ramp", 1e-2, "base"))
         np.testing.assert_allclose(np.median(ph[:, k2] - ph[:, 0]),
                                    10 * np.median(ph[:, k1] - ph[:, 0]), rtol=0.15, atol=2e-4)
+        # mismatch columns respond, but differently from the base template
+        k_mm = labels.index(("ramp", 0.1, "mm"))
+        r_mm = float(np.median(ph[:, k_mm] - ph[:, 0])) / 0.1
+        self.assertTrue(np.isfinite(r_mm))
+        self.assertNotAlmostEqual(r_mm, float(np.median(diff)) / 0.1, places=3)
+        # station cap holds
+        self.assertLessEqual(res["station_share"].max(), s.station_cap + 1e-9)
         self.assertTrue(set(self.requested) <= set(self.table.names))
+
+    def test_station_guard_drops_station(self):
+        s = lp.PowerSettings()
+        scr = lp.Screen(np.array([55400.3]), np.array([6.2]), lat=np.array([35.0]), lon=np.array([140.0]),
+                        guard=np.array([False]))
+        g_near = scr.station_guards(np.array([35.5]), np.array([140.0]), s)[0]   # 56 km
+        g_far = scr.station_guards(np.array([38.0]), np.array([140.0]), s)[0]    # 333 km
+        self.assertTrue(lp.span_hits(55300, 30, g_near))        # ends 100 d before it
+        self.assertTrue(lp.span_hits(55420, 30, g_near))        # contains its day
+        self.assertFalse(lp.span_hits(55432, 30, g_near))       # starts after its day
+        self.assertFalse(lp.span_hits(55035, 30, g_near))       # ends > 365 d before it
+        self.assertFalse(lp.span_hits(55300, 30, g_far))
+        s.station_guard = True
+        small = lp.Screen(np.array([55400.3]), np.array([5.9]), lat=np.array([35.0]), lon=np.array([140.0]))
+        self.assertFalse(lp.span_hits(55300, 30, small.station_guards(np.array([35.5]), np.array([140.0]), s)[0]))
 
     def test_cache_refuses_locked_epochs(self):
         def bad_loader(name, daily_dir=None):
