@@ -191,12 +191,112 @@ class GateTest(unittest.TestCase):
         with self.assertRaises(lk.GateError):
             lk.git_gate(self.repo, [self.rel])
 
+    def test_code_commit_bound(self):
+        _git(self.repo, "add", self.rel)
+        _git(self.repo, "commit", "-q", "-m", "prereg")
+        c1 = subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD"], capture_output=True,
+                            text=True).stdout.strip()
+        lk.git_gate(self.repo, [self.rel], code_commit=c1, code_paths=("code.py",))
+        with open(os.path.join(self.repo, "notes.txt"), "w") as f:
+            f.write("ledger\n")
+        _git(self.repo, "add", "notes.txt")
+        _git(self.repo, "commit", "-q", "-m", "ledger")
+        lk.git_gate(self.repo, [self.rel], code_commit=c1, code_paths=("code.py",))
+        with open(os.path.join(self.repo, "code.py"), "w") as f:
+            f.write("x = 2\n")
+        _git(self.repo, "commit", "-q", "-am", "code change")
+        with self.assertRaises(lk.GateError):
+            lk.git_gate(self.repo, [self.rel], code_commit=c1, code_paths=("code.py",))
+        _git(self.repo, "checkout", "-q", "--orphan", "other")
+        _git(self.repo, "commit", "-q", "-m", "orphan")
+        with self.assertRaises(lk.GateError):  # registered commit not an ancestor
+            lk.git_gate(self.repo, [self.rel], code_commit=c1, code_paths=("code.py",))
+
+    def test_remote_required(self):
+        _git(self.repo, "add", self.rel)
+        _git(self.repo, "commit", "-q", "-m", "prereg")
+        with self.assertRaises(lk.GateError):
+            lk.git_gate(self.repo, [self.rel], require_remote=True)
+        remote = tempfile.mkdtemp()
+        _git(remote, "init", "-q", "--bare")
+        _git(self.repo, "remote", "add", "origin", remote)
+        _git(self.repo, "push", "-q", "origin", "HEAD:refs/heads/main")
+        _git(self.repo, "fetch", "-q", "origin")
+        lk.git_gate(self.repo, [self.rel], require_remote=True)
+
     def test_no_token_no_real_window(self):
         with self.assertRaises(lk.GateError):
             lk.check_token(None)
         with self.assertRaises(lk.GateError):
             lk.real_window_estimate(object(), None, 7, 0, None, None, None, None, None, None, None, None, None,
                                     None)
+
+
+class RunRecordTest(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.log = lk.RunLog(os.path.join(self.d, "run.jsonl"))
+        self.out = os.path.join(self.d, "out")
+
+    def test_single_run(self):
+        self.log.append("invoked", head="h")
+        lk.claim_output(self.out, self.log)
+        self.assertTrue(os.path.isdir(self.out))
+        with self.assertRaises(lk.GateError):  # folder exists now
+            lk.claim_output(self.out, self.log)
+        os.rmdir(self.out)
+        self.log.append("result", head="h")
+        with self.assertRaises(lk.GateError):  # a result is recorded
+            lk.claim_output(self.out, self.log)
+        self.assertEqual([e["event"] for e in self.log.entries()], ["invoked", "result"])
+        other = lk.RunLog(self.log.path)
+        other.append("invoked", head="h2")
+        self.assertEqual(len(self.log.entries()), 3)  # appended, nothing lost
+
+    def test_release_empty_output(self):
+        lk.claim_output(self.out, self.log)
+        self.assertTrue(lk.release_output(self.log))
+        self.assertFalse(os.path.exists(self.out))
+        lk.claim_output(self.out, self.log)
+        lk.write_new(os.path.join(self.out, "look.json"), "{}\n")
+        self.assertFalse(lk.release_output(self.log))  # a folder with a file is kept
+        self.assertTrue(os.path.exists(os.path.join(self.out, "look.json")))
+
+    def test_empty_existing_folder_refused(self):
+        os.makedirs(self.out)
+        with self.assertRaises(lk.GateError):
+            lk.claim_output(self.out, self.log)
+
+    def test_no_overwrite(self):
+        p = os.path.join(self.d, "look.txt")
+        lk.write_new(p, "a\n")
+        with self.assertRaises(FileExistsError):
+            lk.write_new(p, "b\n")
+        with open(p) as f:
+            self.assertEqual(f.read(), "a\n")
+
+    def test_checked_cache(self):
+        mjd = np.arange(10, dtype=np.int64)
+        pos = np.ones((10, 3))
+        data = {"AAAA": (mjd, pos), "CCCC": None}
+
+        class C:
+            def get(self, n):
+                return data.get(n)
+
+        reg = {"AAAA": lk.digest_arrays(mjd, pos), "CCCC": "missing", "BBBB": "x"}
+        cc = lk.CheckedCache(C(), reg)
+        self.assertIs(cc.get("AAAA")[0], mjd)
+        self.assertIsNone(cc.get("CCCC"))
+        with self.assertRaises(lk.GateError):  # registered digest differs
+            cc.get("BBBB")
+        with self.assertRaises(lk.GateError):  # not registered
+            cc.get("DDDD")
+        data["EEEE"] = (mjd, pos * 2)
+        reg["EEEE"] = lk.digest_arrays(mjd, pos)
+        with self.assertRaises(lk.GateError):  # changed series
+            cc.get("EEEE")
+        self.assertEqual(set(cc.seen), {"AAAA", "CCCC"})
 
 
 class WindowTest(unittest.TestCase):

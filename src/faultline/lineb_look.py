@@ -34,7 +34,9 @@ Locks: station values only through `faultline.lock.load_station_prelock`
 (via `lineb_power.StationCache`); every window used ends before 2019-01-01;
 every event has its origin before 2019-01-01 (checked).
 """
+import datetime
 import hashlib
+import json
 import math
 import os
 import subprocess
@@ -60,7 +62,7 @@ class LookSettings:
     alpha_bound: float = 0.05         # upper bound: one-sided 95 % per window
     early_utc_hours: float = 6.0      # origin before this UTC hour: the day before is dropped too
     volcanic_ids: tuple = VOLCANIC_IDS
-    info_quantile: float = 0.25       # real window keeps >= this quantile of the control fractions
+    info_quantile: float = 0.5        # real window keeps >= this quantile of the control fractions
     info_tolerance: float = 0.05      # ... minus this
     n_null: int = 1_000_000
     n_draws: int = 20000
@@ -118,14 +120,24 @@ def _git(repo, *args):
     return r.returncode, r.stdout.strip(), r.stderr.strip()
 
 
-def git_gate(repo, prereg_files):
+def git_gate(repo, prereg_files, code_commit=None, code_paths=("src", "scripts"), require_remote=False):
     """Refuse unless every file in `prereg_files` (paths relative to `repo`)
-    is tracked and committed, and `git status --porcelain` is empty (no
-    modified, staged or untracked file). Returns a GateToken with HEAD, the
-    last commit of each file and its sha256."""
+    is tracked and committed, its last commit is an ancestor of HEAD, and
+    `git status --porcelain` is empty (no modified, staged or untracked
+    file). With `code_commit`, also refuse unless `code_paths` at HEAD are
+    identical to that commit (the registered code version). With
+    `require_remote`, refuse unless HEAD is contained in a remote-tracking
+    branch (pushed). Returns a GateToken with HEAD, the last commit of each
+    file and its sha256.
+
+    The gate guards against accidents, not intent: a token can be built by
+    hand. The run record (`RunLog`) and the ledger make every run visible."""
     code, top, err = _git(repo, "rev-parse", "--show-toplevel")
     if code != 0:
         raise GateError("not a git repository: %s" % err)
+    code, head, _ = _git(repo, "rev-parse", "HEAD")
+    if code != 0:
+        raise GateError("no HEAD commit")
     commits, shas = {}, {}
     for rel in prereg_files:
         code, _, _ = _git(repo, "ls-files", "--error-unmatch", rel)
@@ -134,15 +146,136 @@ def git_gate(repo, prereg_files):
         code, c, _ = _git(repo, "log", "-1", "--format=%H", "--", rel)
         if code != 0 or not c:
             raise GateError("%s has no commit" % rel)
+        code, _, _ = _git(repo, "merge-base", "--is-ancestor", c, head)
+        if code != 0:
+            raise GateError("the commit of %s is not an ancestor of HEAD" % rel)
         commits[rel] = c
         shas[rel] = sha256_file(os.path.join(repo, rel))
-    code, st, err = _git(repo, "status", "--porcelain")
+    code, st, err = _git(repo, "status", "--porcelain", "--untracked-files=all")
     if code != 0:
         raise GateError("git status failed: %s" % err)
     if st:
         raise GateError("working tree not clean:\n%s" % st)
-    code, head, _ = _git(repo, "rev-parse", "HEAD")
+    if code_commit is not None:
+        code, _, _ = _git(repo, "merge-base", "--is-ancestor", code_commit, head)
+        if code != 0:
+            raise GateError("registered code commit %s is not an ancestor of HEAD" % code_commit)
+        code, out, err = _git(repo, "diff", "--name-only", code_commit, head, "--", *code_paths)
+        if code != 0:
+            raise GateError("git diff failed: %s" % err)
+        if out:
+            raise GateError("code differs from the registered commit %s:\n%s" % (code_commit, out))
+    if require_remote:
+        code, out, _ = _git(repo, "branch", "-r", "--contains", head)
+        if code != 0 or not out:
+            raise GateError("HEAD %s is not on a remote-tracking branch (not pushed)" % head)
     return GateToken(head, commits, shas)
+
+
+def code_state(repo, code_paths=("src", "scripts")):
+    """HEAD, and whether `code_paths` are clean (no change against HEAD, no
+    untracked file). Used when the inputs file is written."""
+    code, head, _ = _git(repo, "rev-parse", "HEAD")
+    _, st, _ = _git(repo, "status", "--porcelain", "--untracked-files=all", "--", *code_paths)
+    return head, not st
+
+
+# ---------------------------------------------------------------------------
+# Digests of the inputs as the look sees them, and the run record
+# ---------------------------------------------------------------------------
+
+def digest_arrays(*arrays):
+    """sha256 over dtype, shape and bytes of each array (order matters)."""
+    h = hashlib.sha256()
+    for a in arrays:
+        a = np.ascontiguousarray(a)
+        h.update(str(a.dtype).encode())
+        h.update(str(a.shape).encode())
+        h.update(a.tobytes())
+    return h.hexdigest()
+
+
+def digest_json(obj):
+    """sha256 of a canonical JSON dump (sorted keys)."""
+    return hashlib.sha256(json.dumps(obj, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+class CheckedCache:
+    """Wraps a station cache: the first time a station is loaded, the digest
+    of its pre-lock (mjd, position) arrays must equal the registered one; a
+    station without a registered digest is refused. `seen` holds the
+    digests of the stations used."""
+
+    def __init__(self, cache, registered):
+        self.cache = cache
+        self.registered = registered
+        self.seen = {}
+
+    def get(self, name):
+        v = self.cache.get(name)
+        if name not in self.seen:
+            d = "missing" if v is None else digest_arrays(v[0], v[1])
+            if self.registered.get(name) != d:
+                raise GateError("station %s differs from its registered digest" % name)
+            self.seen[name] = d
+        return v
+
+
+class RunLog:
+    """Append-only run record (JSON lines). Every invocation of the look
+    writes an 'invoked' line first and a closing line ('refused', 'error' or
+    'result'). A run is refused if the log already holds a 'result'."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def entries(self):
+        if not os.path.exists(self.path):
+            return []
+        with open(self.path, encoding="utf-8") as f:
+            return [json.loads(line) for line in f if line.strip()]
+
+    def has_result(self):
+        return any(e.get("event") == "result" for e in self.entries())
+
+    def append(self, event, **info):
+        rec = {"time_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+               "event": event}
+        rec.update(info)
+        os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
+        with open(self.path, "a", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps(rec, sort_keys=True, default=str) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+
+
+def claim_output(out_dir, run_log):
+    """Single-run guarantee: refuse if the run log already records a result
+    or if the output folder exists; then create it."""
+    if run_log.has_result():
+        raise GateError("the run log %s already records a result" % run_log.path)
+    if os.path.exists(out_dir):
+        raise GateError("output folder %s exists" % out_dir)
+    os.makedirs(out_dir)
+    run_log.claimed = out_dir
+
+
+def release_output(run_log):
+    """After an error: remove the output folder claimed by this run if it is
+    still empty, so that a fixed run can use the same path. A folder with any
+    file in it is kept. Returns True if removed."""
+    out_dir = getattr(run_log, "claimed", None)
+    if out_dir and os.path.isdir(out_dir) and not os.listdir(out_dir):
+        os.rmdir(out_dir)
+        run_log.claimed = None
+        return True
+    return False
+
+
+def write_new(path, text):
+    """Write a file that must not exist yet (no silent overwrite)."""
+    with open(path, "x", encoding="utf-8", newline="\n") as f:
+        f.write(text)
 
 
 def check_token(token):
