@@ -246,6 +246,13 @@ M6 and pure B are limit models. Which models the level was verified on, at
 which lags, percentiles and densities of events, and where it fails, is
 stated in docs/lineA_design.md, section 3.
 
+Predictors of the gap model (`--gap-members regional|radius`, default
+regional; decision D020): the gaps of an N2 copy are completed from the mean
+of the valid members of the regional neighbourhood (12 members within
+300 km), or, with `radius`, of all sites within 300 km, at most 60 members
+(`reference.gap_members`). The setting is stored only when it is not the
+default.
+
 Normal scores (`--score site|pooled`, default none; faultline.scores,
 decision D019). The statistics are computed on rank-based normal scores of
 the field instead of its values: per site and component, clipped at 3
@@ -1229,6 +1236,9 @@ def check_lag(run, lag, sites, neighbourhoods, model, settings, work, masks=None
     scored_view = [work.array("scored_%s" % c, shape) for c in COMPONENTS] if scoring else None
     scored_real = [work.array("scored_real_%s" % c, shape) for c in COMPONENTS] if scoring else None
 
+    gap_nb = ref.gap_members(sites.xyz, neighbourhoods["regional"].members,
+                             settings.get("gap_members", "regional"))   # predictors of the gap model
+
     def view(field):
         """What the statistics see: the field, or its normal scores (written into `scored_view`)."""
         return sc.normal_scores(field, score, out=scored_view) if scoring else field
@@ -1278,7 +1288,7 @@ def check_lag(run, lag, sites, neighbourhoods, model, settings, work, masks=None
         """The first pass of the iterated reference: copies of `real` as in the single pass, their
         levels at the percentile of the option, and `masked` = `real` with the detections of the
         field above them masked. Returns the fraction of the valid values masked."""
-        gap_model = ref.fit_gap_model(real, neighbourhoods["regional"].members, scratch=scratch,
+        gap_model = ref.fit_gap_model(real, gap_nb, scratch=scratch,
                                       **ref.gap_model_settings(rescale))
         values = {}
         for k in range(settings["copies"]):
@@ -1307,7 +1317,7 @@ def check_lag(run, lag, sites, neighbourhoods, model, settings, work, masks=None
             got["masked_fraction"] = first_pass(r, field_tables)
             source, pattern = masked, real
         if completion or residual_form:
-            gap_model = ref.fit_gap_model(source, neighbourhoods["regional"].members, scratch=scratch,
+            gap_model = ref.fit_gap_model(source, gap_nb, scratch=scratch,
                                           **ref.gap_model_settings(rescale))
         for k in range(settings["copies"]):
             copy_seed = [seed, COPY_STREAM, r, k, lag]
@@ -1539,6 +1549,9 @@ def main(argv=None):
     ap.add_argument("--recall-events-series", default="",
                     help="with --recall: further numbers of events per field, comma-separated; each gets its "
                          "own injection, copies and rows of the recall table")
+    ap.add_argument("--gap-members", default="regional", choices=list(ref.GAP_MEMBER_MODES),
+                    help="predictor sites of the gap model of the copies: the regional neighbourhoods, or all "
+                         "sites within %g km, at most %d members (decision D020)" % (ref.GAP_RADIUS_KM, ref.GAP_MAX_MEMBERS))
     ap.add_argument("--score", default="none", choices=list(sc.SCORE_VARIANTS),
                     help="statistics on rank-based normal scores: per site and component, clipped at %g (site), "
                          "or one map per component for all sites, clipped at %g (pooled); none = on the values"
@@ -1664,6 +1677,9 @@ def main(argv=None):
                                "injected_events": "[seed, %d, realisation, lag]" % INJECT_STREAM,
                                "regional_scale": "[seed, %d, realisation, lag]" % REGION_STREAM,
                                "b_sites_and_scales": "[seed, %d, realisation, lag]" % B_STREAM}}
+    if args.gap_members != "regional":                          # absent by default: earlier checks stay valid
+        settings.update({"gap_members": args.gap_members, "gap_radius_km": ref.GAP_RADIUS_KM,
+                         "gap_max_members": ref.GAP_MAX_MEMBERS})
     if args.score != "none":                                    # absent without scores: earlier checks stay valid
         settings.update({"score": args.score, "score_clip": sc.SCORE_CLIP[args.score],
                          "score_min_values": sc.SCORE_MIN_VALUES, "score_rules": sc.SCORE_RULES})

@@ -1,8 +1,12 @@
-"""Synthetic checks of the normal-score statistic of Line A tier 1 (decision D019, ledger T012).
+"""Synthetic checks of the normal-score statistic of Line A tier 1 (decision D019, ledger T012;
+rerun with the gap model of decision D020, ledger T013).
 
     py scripts/lineA_score_check.py coverage OUT        mask-only coverage of 400 sites
-    py scripts/lineA_score_check.py run OUT [--set a|b|all] [--processes N]
-    py scripts/lineA_score_check.py summary OUT
+    py scripts/lineA_score_check.py run OUT [--set a|b|all] [--processes N] [--gap-members regional|radius]
+    py scripts/lineA_score_check.py summary OUT [--test T012|T013]
+
+`--gap-members` is passed to every check (default regional, as in T012;
+radius = all sites within 300 km, at most 60 members, for T013).
 
 Every run is one call of `lineA_reference_check.py` on synthetic noise with the
 validity mask of the synthetic 400-site coverage (`synthetic_coverage.py`); no
@@ -30,7 +34,7 @@ Noise models (the reference check's own, regional correlation as in T008):
        the additivity diagnostic (T010), used at every lag
   B    M2 with model B at every site
 
-`summary` writes `T012_summary.json` and `T012_summary.txt`: the D008 class
+`summary` writes `<test>_summary.json` and `<test>_summary.txt`: the D008 class
 per lag, model, variant, neighbourhood, statistic and percentile (99.9, 99.99,
 99.999), pooled over the two seeds (ratio of the sums of the counts over all
 fields; also per seed), the pass rule of D019 3(a) per lag and variant, the
@@ -39,7 +43,11 @@ events and detections: ratio copies/field below 0.7 "no_reference", below 1
 "raise", else "as_is"; fewer than 30 events or detections in the fields
 "undetermined". A lag passes for a variant if no row is "no_reference" under
 M2, M5, M7 or B, no row is "no_reference" under M1, and the class is
-determined in at least one row under every model.
+determined in at least one row under every model. The summary also gives,
+under M1 at every lag, the copies against the oracle (phase copies of the
+complete synthetic field with the same phases, the gaps set afterwards) and
+the oracle against the field, for the "all" rows at 99.9 and 99.99, pooled
+over the seeds as ratios of sums.
 """
 import argparse
 import csv
@@ -92,7 +100,7 @@ def configurations(which):
 
 
 def one(job):
-    (name, model, variant, lag, seed, height, duration), cov, out, fractions = job
+    (name, model, variant, lag, seed, height, duration), cov, out, fractions, gap = job
     d = os.path.join(out, "runs", name)
     if os.path.isfile(os.path.join(d, "DONE")):
         return name, 0.0
@@ -104,6 +112,8 @@ def one(job):
     args = ["--run", cov, "--out", d, "--lags", str(lag), "--realisations", str(REALISATIONS[lag]),
             "--seed", str(seed), "--score", variant, "--inject-height", repr(height),
             "--inject-duration-lags", repr(duration), "--force"] + COMMON + WIDE + model_args(model, fractions)
+    if gap != "regional":
+        args += ["--gap-members", gap]
     t0 = time.time()
     stdout = sys.stdout
     with open(os.path.join(d, "run.log"), "w", encoding="utf-8") as log:
@@ -117,7 +127,7 @@ def one(job):
     return name, time.time() - t0
 
 
-def run(out, which, processes):
+def run(out, which, processes, gap="regional"):
     os.environ["OMP_NUM_THREADS"] = "1"
     from multiprocessing import Pool
     cov = os.path.join(out, "coverage400")
@@ -127,7 +137,7 @@ def run(out, which, processes):
     jobs = configurations(which)
     jobs.sort(key=lambda c: -REALISATIONS[c[3]] * {3: 9131, 7: 9131, 14: 3043}.get(c[3], 1304))   # long first
     with Pool(processes, maxtasksperchild=1) as pool:
-        for name, sec in pool.imap_unordered(one, [(c, cov, out, fractions) for c in jobs]):
+        for name, sec in pool.imap_unordered(one, [(c, cov, out, fractions, gap) for c in jobs]):
             print("%s %.0f s" % (name, sec), flush=True)
     print("all done", flush=True)
 
@@ -163,14 +173,14 @@ def worse(a, b):
     return a if RANK[a] <= RANK[b] else b
 
 
-def summary(out):
+def summary(out, test="T012"):
     runs = {}
     for c in configurations("all"):
         d = os.path.join(out, "runs", c[0])
         if os.path.isfile(os.path.join(d, "DONE")):
             runs[c[0]] = (c, read_csv(os.path.join(d, "reference_check.csv")),
                           read_csv(os.path.join(d, "event_recall.csv")))
-    res = {"runs_found": len(runs), "classes": {}, "pass": {}, "recall": [], "criterion": {}}
+    res = {"runs_found": len(runs), "classes": {}, "pass": {}, "recall": [], "criterion": {}, "oracle": {}}
     lines = []
     # (a) D008 classes, pooled over the seeds
     for lag in LAGS:
@@ -264,9 +274,41 @@ def summary(out):
                     res["criterion"][name] = got
                     lines.append("lag %3d %-6s %-2s seed %d  6: %d/%d (of %d)  20: %d/%d (of %d)" % (
                         lag, v, m, seed, *got["6"], *got["20"]))
-    with open(os.path.join(out, "T012_summary.json"), "w", encoding="utf-8") as f:
+    # the copies against the oracle under M1, pooled over the seeds
+    lines.append("")
+    lines.append("M1: copies/oracle and oracle/field, 'all' rows, events and detections, pooled over the seeds")
+    for lag in LAGS:
+        for v in VARIANTS:
+            for nb in ("local", "regional"):
+                for p in ("99.9", "99.99"):
+                    acc = [0.0] * 6                     # real, n2, oracle: events; real, n2, oracle: detections
+                    for seed in SEEDS:
+                        name = "M1_%s_lag%d_s%d_h4_d1" % (v, lag, seed)
+                        for row in runs.get(name, (None, []))[1]:
+                            if (row["neighbourhood"], row["statistic"], row["percentile"]) != (nb, "all", p):
+                                continue
+                            for i, (r, n2r, n2o) in enumerate((("real_events", "n2_over_real", "n2_over_oracle"),
+                                                               ("real_detections", "n2_over_real_detections",
+                                                                "n2_over_oracle_detections"))):
+                                real, a, b = num(row[r]), num(row[n2r]), num(row[n2o])
+                                if real > 0 and a > 0 and b > 0:
+                                    acc[3 * i] += real
+                                    acc[3 * i + 1] += real * a
+                                    acc[3 * i + 2] += real * a / b
+                    if not acc[0]:
+                        continue
+                    q = {"n2_over_oracle_events": acc[1] / acc[2], "oracle_over_real_events": acc[2] / acc[0],
+                         "n2_over_oracle_detections": acc[4] / acc[5] if acc[5] else float("nan"),
+                         "oracle_over_real_detections": acc[5] / acc[3] if acc[3] else float("nan"),
+                         "real_events": acc[0], "real_detections": acc[3]}
+                    res["oracle"]["%d_%s_%s_%s" % (lag, v, nb, p)] = q
+                    lines.append("lag %3d %-6s %-8s %-6s  events n2/orc %.2f orc/real %.2f  "
+                                 "detections n2/orc %.2f orc/real %.2f" % (
+                                     lag, v, nb, p, q["n2_over_oracle_events"], q["oracle_over_real_events"],
+                                     q["n2_over_oracle_detections"], q["oracle_over_real_detections"]))
+    with open(os.path.join(out, "%s_summary.json" % test), "w", encoding="utf-8") as f:
         json.dump(res, f, indent=1, default=lambda o: None)
-    with open(os.path.join(out, "T012_summary.txt"), "w", encoding="utf-8") as f:
+    with open(os.path.join(out, "%s_summary.txt" % test), "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     print("\n".join(lines))
 
@@ -277,15 +319,17 @@ def main(argv=None):
     ap.add_argument("out")
     ap.add_argument("--set", default="all", choices=("a", "b", "all"))
     ap.add_argument("--processes", type=int, default=os.cpu_count() or 1)
+    ap.add_argument("--gap-members", default="regional", choices=("regional", "radius"))
+    ap.add_argument("--test", default="T012", help="name of the summary files")
     args = ap.parse_args(argv)
     if args.command == "coverage":
         sys.path.insert(0, os.path.join(ROOT, "scripts"))
         import synthetic_coverage
         synthetic_coverage.make(os.path.join(args.out, "coverage400"))
     elif args.command == "run":
-        run(args.out, args.set, args.processes)
+        run(args.out, args.set, args.processes, args.gap_members)
     else:
-        summary(args.out)
+        summary(args.out, args.test)
 
 
 if __name__ == "__main__":

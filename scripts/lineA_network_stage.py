@@ -71,6 +71,10 @@ forms need the neighbours and are for N2 only: with them the N1 copies are
 "split" unless said otherwise, and they are refused as `--n1-rescale`. The
 limit and the kind of move are recorded as `split_limit`, `split_move` and
 `n2_split_move`.
+Predictors of the N2 gap model (`--gap-members regional|radius`, default
+regional; decision D020): the mean of the valid regional neighbours, or of
+all sites within 300 km, at most 60 members (`reference.gap_members`).
+One output directory holds one choice.
 Normal scores (`--score site|pooled`, default none; faultline.scores,
 decision D019): the detections, the copies and the event counts use
 rank-based normal scores of the site fields instead of their z: per site and
@@ -203,8 +207,17 @@ class Context:
         return ns.ArrayField(*[np.load(os.path.join(self.lag_out(lag), "%s%s_%s.npy" % (prefix, pas, c)),
                                        mmap_mode="r") for c in COMPONENTS])
 
+    def gap_members(self):
+        """Predictor sites of the gap model: the regional neighbourhoods, or (`--gap-members radius`)
+        all sites within reference.GAP_RADIUS_KM, at most reference.GAP_MAX_MEMBERS members."""
+        mode = self.settings.get("gap_members", "regional")
+        if mode == "regional":
+            return self.members["regional"]
+        _, lat, lon = read_stations(self.run)
+        return ref.gap_members(ns.Sites(lat, lon).xyz, self.members["regional"], mode)
+
     def gap_model(self, lag, pas):
-        """Regression of every site on its regional neighbours, for the gaps of N2 (kept per lag and pass)."""
+        """Regression of every site on its neighbours (`gap_members`), for the gaps of N2 (kept per lag and pass)."""
         if (lag, pas) not in self._gap_models:
             bulk = ref.gap_model_settings(self.settings["n2_rescale"])     # the model of the bulk of a split form
             arrays = self.field(lag, pas).arrays
@@ -215,7 +228,7 @@ class Context:
                 path = os.path.join(tmp, "gap_model_%d.npy" % os.getpid())
                 scratch = open_memmap(path, mode="w+", dtype=np.float32, shape=arrays[0].shape)
             try:
-                self._gap_models = {(lag, pas): ref.fit_gap_model(arrays, self.members["regional"], scratch=scratch,
+                self._gap_models = {(lag, pas): ref.fit_gap_model(arrays, self.gap_members(), scratch=scratch,
                                                                   **bulk)}
             finally:
                 if path is not None:
@@ -503,6 +516,8 @@ def reference_key(ctx, lag, pas, fields_info):
         key["n2_split_move"] = ref.SPLIT_MOVES[s["n2_rescale"]]
     if s.get("score", "none") != "none":
         key["score"] = s["score"]
+    if s.get("gap_members", "regional") != "regional" and s["n2"] > 0:
+        key["gap_members"] = s["gap_members"]
     return json.dumps(key, sort_keys=True, default=_json_default)
 
 
@@ -547,6 +562,9 @@ def other_forms(out, settings, replaced=()):
             stored_score = json.loads(key).get("score", "none")
             if stored_score != settings.get("score", "none"):
                 found.append((path, "score", stored_score, settings.get("score", "none")))
+            stored_gap = json.loads(key).get("gap_members", "regional")
+            if settings["n2"] > 0 and stored_gap != settings.get("gap_members", "regional"):
+                found.append((path, "gap_members", stored_gap, settings.get("gap_members", "regional")))
     return found
 
 
@@ -708,6 +726,9 @@ def main(argv=None):
     ap.add_argument("--keep-reference-tables", action="store_true")
     ap.add_argument("--event-thresholds", default=None, help="e.g. C1H=60,C1U=40,C2H=12,C2U=12")
     ap.add_argument("--max-events", type=int, default=1000)
+    ap.add_argument("--gap-members", default="regional", choices=list(ref.GAP_MEMBER_MODES),
+                    help="predictor sites of the gap model of the N2 copies: the regional neighbourhoods, or all "
+                         "sites within %g km, at most %d members (decision D020)" % (ref.GAP_RADIUS_KM, ref.GAP_MAX_MEMBERS))
     ap.add_argument("--score", default="none", choices=list(sc.SCORE_VARIANTS),
                     help="statistics on rank-based normal scores: per site and component, clipped at %g (site), "
                          "or one map per component for all sites, clipped at %g (pooled); none = on z"
@@ -743,6 +764,8 @@ def main(argv=None):
                 "thresholds": {k: [float(x) for x in v] for k, v in ns.DEFAULT_THRESHOLDS.items()}}
     if args.score != "none":
         settings["score"] = args.score
+    if args.gap_members != "regional":
+        settings["gap_members"] = args.gap_members
     split =bool(set(ref.SPLIT_FORMS) & {settings["n1_rescale"], settings["n2_rescale"]})
     split_limit = ref.SPLIT_LIMIT if split else None
     mixed = other_forms(out, settings, [(lag, pas) for lag in lags for pas in passes] if args.force else ())
@@ -769,6 +792,7 @@ def main(argv=None):
                            for name, (r, k) in ns.NEIGHBOURHOODS.items()},
         "ring_config": ring_config, "max_detections": args.max_detections,
         "score": args.score, "score_rules": sc.SCORE_RULES if args.score != "none" else None,
+        "gap_members": args.gap_members,
     }
     station_json = os.path.join(run, "station_stage.json")
     if os.path.isfile(station_json):

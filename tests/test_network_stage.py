@@ -1348,5 +1348,46 @@ class TestScript(unittest.TestCase):
                                                   err_msg="%s %s %d %s" % (variant, kind, copy, stream))
 
 
+    def test_gap_members_option(self):
+        # --gap-members radius: the N2 copies complete their gaps from the sites within 300 km
+        # (at most 60 members); the key records it, and an output folder holds one choice
+        def stored(out):
+            with np.load(os.path.join(out, "lag14", "reference_A.npz")) as f:
+                return json.loads(str(f["key"])), {k: f[k] for k in f.files if "__" in k}
+
+        self.assertEqual(self.summary["gap_members"], "regional")
+        out = os.path.join(self.tmp.name, "net_gap")
+        args = self.args + ["--out", out, "--lags", "14", "--passes", "A"]
+        plain_key, plain = stored(self.script.main(args) and out)
+        self.assertNotIn("gap_members", plain_key)
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            self.script.main(args + ["--gap-members", "radius"])    # another gap model in the same folder
+        got = self.script.main(args + ["--gap-members", "radius", "--force"])
+        self.assertEqual(got["gap_members"], "radius")
+        key, wide = stored(out)
+        self.assertEqual(key.pop("gap_members"), "radius")
+        self.assertEqual(key, plain_key)
+        for k in plain:                                             # only the N2 copies change
+            if not k.startswith("n2__"):
+                np.testing.assert_array_equal(wide[k], plain[k], err_msg=k)
+        members = {name: np.load(os.path.join(out, "members_%s.npy" % name)) for name in ns.NEIGHBOURHOODS}
+        nbs = {name: ns.Neighbourhood(name, m) for name, m in members.items()}
+        _, lat, lon = self.script.read_stations(self.run_dir)
+        gap = ref.gap_members(ns.Sites(lat, lon).xyz, members["regional"], "radius")
+        self.assertEqual(gap.shape[1], 60)
+        z = [np.load(os.path.join(out, "lag14", "zA_%s.npy" % c)) for c in "ENU"]
+        model = ref.fit_gap_model(z, gap)
+        grid = np.load(os.path.join(self.run_dir, "lag14", "grid.npy"))
+        dst = [np.empty(z[0].shape, dtype=np.float32) for _ in range(3)]
+        for copy in range(3):
+            ref.n2_copy(z, model, [7, 2, copy, 14], dst, ref.COMPLETION_ROUNDS, "unit",
+                        move_seed=[7, ref.MOVE_KIND, ref.N2_KIND, copy, 14])
+            tables, _ = ns.detect_field(ns.ArrayField(*dst), nbs)
+            for stream, t in tables.items():
+                curve = ns.event_count_curve(t, members[t["neighbourhood"]], grid, 14,
+                                             ns.DEFAULT_THRESHOLDS[t["stat"]])
+                np.testing.assert_array_equal(wide["n2__" + stream][copy], curve, err_msg="%d %s" % (copy, stream))
+
+
 if __name__ == "__main__":
     unittest.main()

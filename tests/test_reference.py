@@ -821,6 +821,51 @@ def with_gaps(arrays, seed):
     return out
 
 
+class TestGapMembers(unittest.TestCase):
+    """Predictor sites of the gap model (decision D020)."""
+
+    def test_regional_is_unchanged(self):
+        rng = np.random.default_rng(3)
+        xyz = ns.unit_vectors(rng.uniform(30, 40, 50), rng.uniform(-120, -110, 50))
+        regional = ns.neighbourhood_members(xyz, 300.0, 12)
+        np.testing.assert_array_equal(ref.gap_members(xyz, regional), regional)
+        np.testing.assert_array_equal(ref.gap_members(xyz, regional, "regional"), regional)
+        with self.assertRaises(ValueError):
+            ref.gap_members(xyz, regional, "all")
+
+    def test_radius_against_brute_force(self):
+        self.assertEqual((ref.GAP_RADIUS_KM, ref.GAP_MAX_MEMBERS), (300.0, 60))
+        rng = np.random.default_rng(4)
+        n = 400                                                     # dense part and sparse outliers
+        lat = np.r_[rng.uniform(34, 37, 300), rng.uniform(20, 60, 100)]
+        lon = np.r_[rng.uniform(-119, -116, 300), rng.uniform(-150, -60, 100)]
+        xyz = ns.unit_vectors(lat, lon)
+        regional = ns.neighbourhood_members(xyz, 300.0, 12)
+        got = ref.gap_members(xyz, regional, "radius")
+        self.assertEqual(got.shape, (n, 60))
+        dist = 6371.0 * np.arccos(np.clip(xyz @ xyz.T, -1, 1))     # great-circle distance, km
+        full, short = 0, 0
+        for i in range(n):
+            row = got[i]
+            self.assertEqual(row[0], i)
+            others = row[1:][row[1:] >= 0]
+            self.assertTrue(np.all(row[1 + len(others):] == -1))   # padding only at the end
+            within = np.flatnonzero((dist[i] <= 300.0) & (np.arange(n) != i))
+            self.assertEqual(len(others), min(len(within), 59))
+            self.assertTrue(set(others) <= set(within))
+            self.assertTrue(np.all(np.diff(dist[i, others]) >= -1e-6))   # nearest first
+            if len(within) > 59:                                    # the nearest 59 are taken
+                full += 1
+                self.assertLessEqual(dist[i, others].max(), np.sort(dist[i, within])[59] + 1e-6)
+            else:
+                short += 1
+            # the regional members are the first of these
+            reg = regional[i][regional[i] >= 0]
+            np.testing.assert_array_equal(row[:len(reg)], reg)
+        self.assertGreater(full, 100)
+        self.assertGreater(short, 20)
+
+
 class TestRankCopies(unittest.TestCase):
     """rescale="rank": every site and component keeps its valid values exactly."""
 

@@ -1419,6 +1419,41 @@ class TestScript(unittest.TestCase):
         self.assertTrue(got["recall_rows"])
 
 
+    def test_gap_members_option(self):
+        script = self.script
+        base = self.args + ["--lags", "14"]
+        self.assertNotIn("gap_members", self.summary["settings"])    # absent by default
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            script.main(base + ["--out", os.path.join(self.tmp.name, "gap_bad"), "--gap-members", "all"])
+        # the members handed to the gap model are those of reference.gap_members, and with the
+        # regional lists in their place the run is the default run
+        seen = []
+        real_fit = script.ref.fit_gap_model
+
+        def spy(arrays, members, **kw):
+            seen.append(np.array(members))
+            return real_fit(arrays, members, **kw)
+
+        def regional(xyz, regional_members, mode="regional"):
+            self.assertEqual(mode, "radius")
+            return np.asarray(regional_members)
+
+        with mock.patch.object(script.ref, "fit_gap_model", spy),                 mock.patch.object(script.ref, "gap_members", regional):
+            same = self.run_quiet(base + ["--out", os.path.join(self.tmp.name, "gap_id"), "--gap-members", "radius"])
+        self.assertTrue(seen)
+        for key in ("counts", "thresholds"):
+            self.assertEqual(same["lags"]["14"][key], self.summary["lags"]["14"][key])
+        seen.clear()
+        out = os.path.join(self.tmp.name, "gap_radius")
+        with mock.patch.object(script.ref, "fit_gap_model", spy):
+            got = self.run_quiet(base + ["--out", out, "--gap-members", "radius"])
+        s = strict_json(os.path.join(out, "reference_check.json"))["settings"]
+        self.assertEqual((s["gap_members"], s["gap_radius_km"], s["gap_max_members"]), ("radius", 300.0, 60))
+        self.assertTrue(seen)
+        self.assertEqual(seen[0].shape[1], 60)
+        self.assertEqual(got["lags"]["14"]["counts"]["real"], self.summary["lags"]["14"]["counts"]["real"])
+
+
 class TestRecall(unittest.TestCase):
     """The recall of injected events at the level of the copies, on numbers small enough to follow."""
 

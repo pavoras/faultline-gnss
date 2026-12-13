@@ -1,5 +1,6 @@
 """Tests for the rank-based normal scores and the shared-volatility diagnostic (faultline.scores)."""
 import importlib
+import json
 import os
 import sys
 import tempfile
@@ -235,6 +236,43 @@ class TestScoreCheckDriver(unittest.TestCase):
         names = [c[0] for c in a + b]
         self.assertEqual(len(set(names)), len(names))
         self.assertEqual(self.drv.configurations("all"), a + b)
+
+    def test_gap_members_and_oracle_summary(self):
+        import tempfile
+        from unittest import mock
+        import lineA_reference_check as chk
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = self.drv.configurations("a")[0]
+            got = []
+            with mock.patch.object(chk, "main", lambda args: got.append(list(args))):
+                for gap in ("regional", "radius"):
+                    self.drv.one((conf, "cov", os.path.join(tmp, gap), {"H": 0.3, "U": 0.2}, gap))
+            self.assertNotIn("--gap-members", got[0])
+            self.assertEqual(got[1][got[1].index("--gap-members") + 1], "radius")
+            got[1][got[1].index("--out") + 1] = got[0][got[0].index("--out") + 1]
+            self.assertEqual([a for a in got[1] if a not in ("--gap-members", "radius")], got[0])
+            # the oracle lines: ratios of sums over the seeds
+            head = ["lag", "neighbourhood", "statistic", "percentile", "real_events", "n2_over_real",
+                    "n2_over_oracle", "real_detections", "n2_over_real_detections", "n2_over_oracle_detections"]
+            for seed, (re, a, b, rd, ad, bd) in ((11, (100, 0.8, 0.8, 1000, 0.5, 0.5)),
+                                                 (12, (300, 1.0, 1.0, 3000, 1.0, 0.8))):
+                d = os.path.join(tmp, "s", "runs", "M1_site_lag30_s%d_h4_d1" % seed)
+                os.makedirs(d)
+                open(os.path.join(d, "DONE"), "w").close()
+                with open(os.path.join(d, "reference_check.csv"), "w", newline="", encoding="utf-8") as f:
+                    f.write(",".join(head) + "\n")
+                    f.write("30,regional,all,99.9,%g,%g,%g,%g,%g,%g\n" % (re, a, b, rd, ad, bd))
+                with open(os.path.join(d, "event_recall.csv"), "w", newline="", encoding="utf-8") as f:
+                    f.write("neighbourhood,statistic,percentile,events_per_field,recall_field_level,criterion\n")
+            with mock.patch("sys.stdout"):
+                self.drv.summary(os.path.join(tmp, "s"), "T999")
+            with open(os.path.join(tmp, "s", "T999_summary.json"), encoding="utf-8") as f:
+                q = json.load(f)["oracle"]["30_site_regional_99.9"]
+            self.assertAlmostEqual(q["n2_over_oracle_events"], (80 + 300) / (100 + 300))
+            self.assertAlmostEqual(q["oracle_over_real_events"], (100 + 300) / 400)
+            self.assertAlmostEqual(q["n2_over_oracle_detections"], (500 + 3000) / (1000 + 3750))
+            self.assertAlmostEqual(q["oracle_over_real_detections"], (1000 + 3750) / 4000)
+            self.assertTrue(os.path.isfile(os.path.join(tmp, "s", "T999_summary.txt")))
 
 
 if __name__ == "__main__":

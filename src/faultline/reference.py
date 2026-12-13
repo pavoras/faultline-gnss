@@ -1020,6 +1020,25 @@ def _split_moves(rescale, n_sites, move_seed):
 # N2: completion of the gaps before the common-phase transform
 # ---------------------------------------------------------------------------
 
+GAP_MEMBER_MODES = ("regional", "radius")   # predictor sites of the gap model of the N2 copies
+GAP_RADIUS_KM = 300.0            # mode "radius": all sites within this distance ...
+GAP_MAX_MEMBERS = 60             # ... at most this many members (the site and its nearest others)
+
+
+def gap_members(xyz, regional_members, mode="regional"):
+    """Member lists for `fit_gap_model`: the regional neighbourhoods (mode
+    "regional", the default, as before), or (mode "radius", decision D020)
+    lists of the same kind with all sites within GAP_RADIUS_KM, at most
+    GAP_MAX_MEMBERS members: the site itself and its up to GAP_MAX_MEMBERS - 1
+    nearest other sites within the radius, as the regional lists hold the site
+    and its 11 nearest within 300 km. Fixed before their test; not tuned."""
+    if mode == "regional":
+        return np.asarray(regional_members)
+    if mode != "radius":
+        raise ValueError("gap members %r: one of %s" % (mode, ", ".join(GAP_MEMBER_MODES)))
+    from faultline.network_stage import neighbourhood_members
+    return neighbourhood_members(xyz, GAP_RADIUS_KM, GAP_MAX_MEMBERS)
+
 def neighbour_matrix(members):
     """Sparse (n_sites, n_sites) matrix with a one for every member of a site's
     neighbourhood except the site itself. members : int (n_sites, K), -1 = empty."""
