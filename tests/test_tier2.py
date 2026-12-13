@@ -315,6 +315,21 @@ class TestMatchingAndLabels(unittest.TestCase):
                                {}, {}, None, self.lat, self.lon)
         self.assertIsNone(none[0]["labels"]["common_mode"])
 
+    def test_shift_rates(self):
+        lo, hi = mjd("2008-06-01"), mjd("2008-06-11")
+        ev = [{"span": (lo, hi), "footprint": [0]}]
+        steps = {"S0": np.array([mjd("2007-06-06")], dtype=np.int64), "X": np.array([lo], dtype=np.int64)}
+        shifted = {y: (t2.shift_steps(steps, y, {"S0"}),) * 2 for y in t2.SHIFT_YEARS}
+        self.assertNotIn("X", shifted[1][0])                    # only the region's stations are kept
+        sm = [np.ones((1, 1), bool) if y == 1 else np.zeros((1, 1), bool) for y in t2.SHIFT_YEARS]
+        r = t2.shift_rates(ev, [["S0"]], shifted, sm)
+        # only the +1 year shift puts the step into the span (equipment) and its window (earthquake)
+        self.assertAlmostEqual(r["equipment"], 0.1)
+        self.assertAlmostEqual(r["earthquake"], 0.1)
+        self.assertAlmostEqual(r["matched"], 0.1)
+        self.assertIsNone(t2.shift_rates(ev, [["S0"]], shifted, None)["matched"])
+        self.assertIsNone(t2.shift_rates([], [["S0"]], shifted, None)["equipment"])
+
     def test_season(self):
         base = [mjd("%d-03-10" % y) for y in (2006, 2007, 2008, 2009)] + [mjd("2010-09-01"), mjd("2011-03-12")]
         flags = t2.season_flags([{"peak_mjd": m} for m in base])
@@ -392,6 +407,11 @@ class TestEndToEnd(unittest.TestCase):
         self.assertFalse(e["events"][0]["labels"]["weak_match"])
         self.assertEqual((e["weak"]["recall"], e["weak"]["matched"], e["weak"]["eligible"]), (1.0, 1, 1))
         self.assertIn("weak(K)", t2.format_region(self.res))
+        self.assertIn("weak_match", t2.format_region(self.res))
+        sr = e["shift_rates"]                                       # no steps given: label rates 0
+        self.assertEqual((sr["equipment"], sr["earthquake"]), (0.0, 0.0))
+        self.assertTrue(0.0 <= sr["matched"] <= 1.0)
+        self.assertNotIn("shift_rates", rows[(7, "A", "local_C1H")]["by_k"].get("2", {}))
         self.assertEqual(e["events"][0]["class"], "matched")
         self.assertEqual(e["baseline_shifts"], 9)                  # -5 years: both entries before the grid
         self.assertLess(e["baseline_mean"], 0.5)

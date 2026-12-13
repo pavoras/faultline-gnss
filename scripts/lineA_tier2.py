@@ -264,10 +264,11 @@ def _run(run_log):
         results[region] = res
         texts.append(t2.format_region(res))
         seconds[region] = round(time.time() - t0, 1)
-        print(texts[-1], flush=True)
     header = "T018 tier-2 tuning diagnostic; gate HEAD %s, code %s; seconds %s" % (
         token.head, reg["code_commit"], seconds)
-    lk.write_new(os.path.join(OUT, "T018_summary.txt"), header + "\n" + "\n".join(texts) + "\n")
+    summary = header + "\n" + "\n".join(texts) + "\n"
+    print(summary, end="", flush=True)                 # nothing is printed before all regions are done
+    lk.write_new(os.path.join(OUT, "T018_summary.txt"), summary)
     lk.write_new(os.path.join(OUT, "T018_results.json"),
                  json.dumps({"gate": token.as_dict(), "code_commit": reg["code_commit"], "seconds": seconds,
                              "results": results}, indent=1, default=_json_default))

@@ -557,6 +557,8 @@ def analyse_region(token, region, lags, passes, load, catalogue, steps1, steps2,
     shifted = {y: shift_catalogue(catalogue, y) for y in SHIFT_YEARS} if catalogue else {}
     near = near_matrix(catalogue, site_lat, site_lon) if catalogue else None
     weak = np.array([bool(c.get("weak", False)) for c in catalogue]) if catalogue else None
+    region_stations_ = {st for sts in site_stations for st in sts}
+    steps_shifted = {y: tuple(shift_steps(st, y, region_stations_) for st in (steps1, steps2)) for y in SHIFT_YEARS}
     tremor = np.array([c["tremor"] == "yes" for c in catalogue]) if catalogue else None
     for lag in lags:
         grid = load.grid(lag)
@@ -629,6 +631,9 @@ def analyse_region(token, region, lags, passes, load, catalogue, steps1, steps2,
                 entry["classes"] = {c: classes.count(c) for c in ("matched", "artefact", "earthquake",
                                                                   "unexplained")}
                 entry["labels"] = {lab: sum(1 for e in ev if e["labels"].get(lab)) for lab in LABELS}
+                if kk == k:                                     # chance rates of matched and labels 1, 2
+                    entry["shift_rates"] = shift_rates(ev, site_stations, steps_shifted,
+                                                       [ms[y][:, ~weak] for y in SHIFT_YEARS] if catalogue else None)
                 entry["common_mode_applicable"] = cm is not None
                 row["by_k"][str(kk)] = entry
                 if kk == k:
@@ -654,6 +659,34 @@ def analyse_region(token, region, lags, passes, load, catalogue, steps1, steps2,
             "catalogue_entries": len(catalogue) if catalogue else 0,
             "weak_entries": int(weak.sum()) if catalogue else 0,
             "centre_sites": int(len(centres))}
+
+
+def shift_steps(steps, years, stations):
+    """The steps of `stations` with their dates moved by whole calendar years."""
+    return {st: np.array(sorted(_shift_year(int(m), years) for m in steps[st]), dtype=np.int64)
+            for st in stations if st in steps}
+
+
+def shift_rates(events, site_stations, steps_shifted, shifted_matches=None):
+    """Mean over the calendar shifts of the share of events that match the
+    shifted list (non-weak entries; None without a list) and that carry
+    label 1 (equipment) or 2 (earthquake) with the step dates shifted."""
+    if not events:
+        return {"matched": None, "equipment": None, "earthquake": None}
+    eq, qu = [], []
+    for s1, s2 in steps_shifted.values():
+        a = b = 0
+        for e in events:
+            lo, hi = e["span"]
+            stations = [st for s in e["footprint"] for st in site_stations[int(s)]]
+            a += _steps_in(stations, s1, lo, hi)
+            b += _steps_in(stations, s2, lo - EARTHQUAKE_BEFORE_DAYS, hi)
+        eq.append(a / len(events))
+        qu.append(b / len(events))
+    m = None
+    if shifted_matches is not None:
+        m = float(np.mean([x.any(axis=1).mean() if x.size else 0.0 for x in shifted_matches]))
+    return {"matched": m, "equipment": float(np.mean(eq)), "earthquake": float(np.mean(qu))}
 
 
 def _recall_block(m, ms, elig, elig_shift, subset):
@@ -721,7 +754,8 @@ def format_region(res):
     lines = ["== %s: K = %d (also %d, %d); %d centre sites; %d catalogue entries" % (
         res["region"], res["k"], ks[0], ks[2], res["centre_sites"], res["catalogue_entries"])]
     lines.append("lag pass stream            | k'/K flag | recall K/2 K 2K | base(K) mean [min,max] excess |"
-                 " tremor(K) | matched artefact quake unexpl | equip cm edge season"
+                 " tremor(K) | matched artefact quake unexpl | equip quake cm edge season weak_match"
+                 " | shift share matched equip quake"
                  + (" | weak(K) recall/n base (description)" if res.get("weak_entries") else ""))
     for row in res["rows"]:
         e = row["by_k"][str(res["k"])]
@@ -731,10 +765,13 @@ def format_region(res):
         trem = "%s/%d" % (_f(e.get("recall_tremor")), e.get("eligible_tremor", 0) or 0)
         c, lab = e["classes"], e["labels"]
         cm = lab["common_mode"] if e["common_mode_applicable"] else "-"
-        lines.append("%3d %s%s %-17s | %3d/%-3d %s | %s (n=%s) | %s | %s | %d %d %d %d | %d %s %d %d" % (
+        sr = e.get("shift_rates", {})
+        lines.append("%3d %s%s %-17s | %3d/%-3d %s | %s (n=%s) | %s | %s | %d %d %d %d | %d %d %s %d %d %d | %s %s %s" % (
             row["lag"], row["pass"], "" if row["primary"] else "*", row["stream"], e["found"], res["k"],
             "F" if e["flagged"] else " ", rec, e.get("eligible", "-"), base, trem, c["matched"], c["artefact"],
-            c["earthquake"], c["unexplained"], lab["equipment"], cm, lab["edge_gap"], lab["season"])
+            c["earthquake"], c["unexplained"], lab["equipment"], lab["earthquake"], cm, lab["edge_gap"],
+            lab["season"], lab["weak_match"], _f(sr.get("matched")), _f(sr.get("equipment")),
+            _f(sr.get("earthquake")))
             + (" | %s/%d %s" % (_f(e["weak"]["recall"]), e["weak"]["eligible"], _f(e["weak"]["baseline_mean"]))
                if "weak" in e else ""))
     lines.append("(* = descriptive lag; F = fewer than k events above the floor; recall, baseline, tremor and"
