@@ -164,6 +164,8 @@ Both reference levels are built per lag, so real and reference counts are compar
 
 Later addition (needs the loading predictions): the per-station stage repeated on positions minus predicted loading displacement, as a parallel pass.
 
+**Revision options (decision D024; implemented, off by default, not yet registered).** (a) Seasonal noise scale (`--seasonal-scale site`, `faultline.seasonal`): the site field of each pass is divided by a factor per site, component and time of year, the ratio of the robust spread in a two-month window around that day of the year to the spread over the whole record, estimated leaving out the year being scaled; lags up to 60 days. It removes a seasonal change of the noise spread, which the sinusoids of 1.1a (mean seasonal motion) and the yearly scale of 1.6 do not touch; anything that recurs in the same season in most years is scaled with it. (b) In tier 2 (`faultline.tier2`): fragments of one episode (events whose spans overlap and whose footprints come within a set distance) are merged before ranking, and episodes with fewer than a set number of footprint sites are dropped; the recall blocks can list the baseline per calendar shift with its eligible count.
+
 ## 4. What is deliberately not in v0
 No fitted transient shapes, no machine-learned detector, no use of the earthquake catalogue or the step list inside the detector (they enter only at attribution, and the step list as a negative control), no threshold, no attribution. Single-site anomalies are out of scope for Line A (they belong to Line C).
 

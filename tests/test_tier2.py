@@ -209,6 +209,98 @@ class TestTopK(unittest.TestCase):
         self.assertEqual(t2.StreamEvents(tab, self.members, self.grid, 3).count(12.0), 2)
 
 
+class TestRevisionOptions(unittest.TestCase):
+    """Fragment merging, the minimum footprint and the per-shift baseline (decision D024)."""
+
+    def setUp(self):
+        self.lat, self.lon = lattice(1, 8, spacing_km=40.0)      # sites 40 km apart along a line
+        n_sites = len(self.lat)
+        self.members = np.full((n_sites, 1), -1, dtype=np.int64)
+        self.members[:, 0] = np.arange(n_sites)                  # every site its own neighbourhood
+        self.grid = np.arange(50000, 52000, dtype=np.int64)
+
+    def table(self, rows):
+        site, t, value = (np.array(x) for x in zip(*rows))
+        return {"site": site.astype(np.int32), "t": t.astype(np.int32), "value": value.astype(np.float32),
+                "full": value.astype(np.float32), "n": np.full(len(site), 5, np.uint8), "floor": 12.0,
+                "stat": "C1H", "neighbourhood": "local"}
+
+    def stream(self, rows, **options):
+        return t2.StreamEvents(self.table(rows), self.members, self.grid, 7, self.lat, self.lon, options)
+
+    def test_defaults_are_the_t018_rules(self):
+        self.assertEqual(t2.check_options(None), t2.OPTION_DEFAULTS)
+        self.assertNotIn("options", t2.settings())
+        self.assertEqual(t2.settings(), t2.settings({"min_footprint": 1}))
+        self.assertEqual(t2.settings({"merge_km": 100})["options"]["merge_km"], 100.0)
+        for bad in ({"merge": 1}, {"merge_km": -1}, {"min_footprint": 0}):
+            with self.assertRaises(ValueError):
+                t2.check_options(bad)
+        rows = [(0, 100, 30.0), (1, 110, 25.0), (5, 400, 20.0)]
+        plain = t2.StreamEvents(self.table(rows), self.members, self.grid, 7)
+        same = self.stream(rows)
+        self.assertEqual(plain.count(12.0), 3)
+        self.assertEqual(same.count(12.0), 3)
+        self.assertNotIn("n_fragments", same.events(12.0)[0])
+        with self.assertRaises(ValueError):
+            t2.StreamEvents(self.table(rows), self.members, self.grid, 7, options={"merge_km": 100})
+
+    def test_fragments_are_merged_in_space_and_time(self):
+        # sites 0 and 1 (40 km) 10 days apart: separate events (no shared site), spans overlap (+-10.5 d)
+        rows = [(0, 100, 30.0), (1, 110, 25.0), (2, 118, 22.0),   # a chain 0-1-2 within 40 km each
+                (5, 105, 28.0),                                    # 200 km from site 2: not merged
+                (0, 300, 26.0)]                                    # same site, far in time: not merged
+        se = self.stream(rows, merge_km=t2.MATCH_KM)
+        self.assertEqual(t2.StreamEvents(self.table(rows), self.members, self.grid, 7).count(12.0), 5)
+        ev = se.events(12.0)
+        self.assertEqual(len(ev), 3)
+        self.assertEqual(se.count(12.0), 3)
+        first = ev[0]
+        self.assertEqual((first["peak_value"], first["peak_site"], first["n_fragments"]), (30.0, 0, 3))
+        self.assertEqual(first["footprint"].tolist(), [0, 1, 2])
+        self.assertEqual((first["first_mjd"], first["last_mjd"], first["n_detections"]), (50100, 50118, 3))
+        self.assertEqual(first["span"], (50100 - 10.5, 50118 + 10.5))
+        self.assertEqual([e["n_fragments"] for e in ev], [3, 1, 1])
+        # a smaller distance breaks the chain at 40 km
+        self.assertEqual(self.stream(rows, merge_km=30.0).count(12.0), 5)
+        # spans that do not overlap: 22 days apart at lag 7 (2 x 10.5 = 21)
+        self.assertEqual(self.stream([(0, 100, 30.0), (1, 122, 25.0)], merge_km=100.0).count(12.0), 2)
+        self.assertEqual(self.stream([(0, 100, 30.0), (1, 121, 25.0)], merge_km=100.0).count(12.0), 1)
+
+    def test_minimum_footprint(self):
+        rows = [(0, 100, 30.0),                                    # one site
+                (2, 300, 27.0), (3, 302, 26.0), (4, 304, 25.0),    # three sites, fragments
+                (6, 600, 24.0), (7, 600, 23.0)]                    # two sites
+        se = self.stream(rows, min_footprint=3)
+        self.assertEqual(se.count(12.0), 0)                       # without merging: all single-site events
+        se = self.stream(rows, min_footprint=3, merge_km=t2.MATCH_KM)
+        self.assertEqual(se.count(12.0), 1)
+        u, found, flagged, ev = se.top(1)
+        self.assertEqual((found, flagged), (1, False))
+        self.assertEqual((ev[0]["peak_site"], ev[0]["footprint"].tolist()), (2, [2, 3, 4]))
+        self.assertEqual(self.stream(rows, min_footprint=2, merge_km=t2.MATCH_KM).count(12.0), 2)
+        # the threshold search counts qualifying episodes only: two of them need the floor
+        u, found, flagged, ev = self.stream(rows, min_footprint=2, merge_km=t2.MATCH_KM).top(2)
+        self.assertEqual(([e["peak_site"] for e in ev], found), ([2, 6], 2))
+        self.assertLess(u, 23.0)
+
+    def test_baseline_by_shift(self):
+        m = np.array([[True, False]])
+        elig = np.array([True, True])
+        ms = {y: np.array([[False, y > 0]]) for y in t2.SHIFT_YEARS}
+        es = {y: np.array([y != -5, True]) for y in t2.SHIFT_YEARS}
+        sub = np.array([True, True])
+        plain = t2._recall_block(m, ms, elig, es, sub)
+        self.assertNotIn("baseline_by_shift", plain)
+        full = t2._recall_block(m, ms, elig, es, sub, by_shift=True)
+        self.assertEqual({k: v for k, v in full.items() if k != "baseline_by_shift"}, plain)
+        per = full["baseline_by_shift"]
+        self.assertEqual([p["years"] for p in per], list(t2.SHIFT_YEARS))
+        self.assertEqual([p["eligible"] for p in per], [1] + [2] * 9)
+        self.assertEqual([p["matched"] for p in per], [0] * 5 + [1] * 5)
+        self.assertAlmostEqual(np.mean([p["recall"] for p in per]), plain["baseline_mean"])
+
+
 class TestMatchingAndLabels(unittest.TestCase):
     def setUp(self):
         self.lat, self.lon = lattice(3, 3, spacing_km=60.0)
@@ -428,6 +520,28 @@ class TestEndToEnd(unittest.TestCase):
         self.assertIn("B/local_C1H#1", hit[0]["streams"])
         p = self.res["pooled_recall_descriptive"][7]
         self.assertEqual((p["recall"], p["matched"], p["eligible"]), (0.5, 1, 2))
+
+    def test_revision_options(self):
+        opts = {"merge_km": t2.MATCH_KM, "min_footprint": 3, "baseline_by_shift": True}
+        res = t2.analyse_region(token(), "synthetic", (7,), ("A", "B"), self.load, self.catalogue, {}, {}, 1, opts)
+        self.assertEqual(res["options"], opts)
+        self.assertNotIn("options", self.res)
+        rows = {(r["lag"], r["pass"], r["stream"]): r for r in res["rows"]}
+        e = rows[(7, "A", "local_C1H")]["by_k"]["1"]
+        self.assertEqual(e["events"][0]["matched_ids"][0], "hit")             # the injected event survives
+        self.assertGreaterEqual(len(e["events"][0]["footprint"]), 3)
+        self.assertGreaterEqual(e["events"][0]["n_fragments"], 1)
+        per = e["baseline_by_shift"]
+        self.assertEqual(len(per), len(t2.SHIFT_YEARS))
+        self.assertEqual(sum(p["recall"] is not None for p in per), e["baseline_shifts"])
+        self.assertEqual(len(e["weak"]["baseline_by_shift"]), len(t2.SHIFT_YEARS))
+        p = res["pooled_recall_descriptive"][7]
+        self.assertEqual(len(p["baseline_by_shift"]), len(t2.SHIFT_YEARS))
+        base = [q["recall"] for q in p["baseline_by_shift"] if q["recall"] is not None]
+        self.assertAlmostEqual(np.mean(base), p["baseline_mean"])
+        plain = {(r["lag"], r["pass"], r["stream"]): r for r in self.res["rows"]}
+        self.assertNotIn("baseline_by_shift", plain[(7, "A", "local_C1H")]["by_k"]["1"])
+        self.assertNotIn("n_fragments", plain[(7, "A", "local_C1H")]["by_k"]["1"]["events"][0])
 
     def test_footprints_are_centres_in_the_box(self):
         lat, lon, _, centre = self.load.sites()

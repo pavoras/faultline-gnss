@@ -87,6 +87,15 @@ the copies with whole-year shifts move the scored values and are not scored
 again (a shift keeps the values of a site, apart from those shifted out of
 its record). The thresholds keep their values and are then in units of the
 scored statistic. One output directory holds one choice of scores.
+Seasonal noise scale (`--seasonal-scale site`, default none;
+faultline.seasonal, decision D024 point 1): the field of each pass is
+divided, per site and component, by the leave-one-year-out factor by which
+its robust spread at that time of year differs from its spread over the
+year, and clipped at 8; written as `lag<tau>/qA_<c>.npy` and `qB_<c>.npy`
+for the lags up to `--seasonal-max-lag` (default 60 days; longer lags keep
+z). The detections and the copies use it; the copies are not scaled again.
+With `--score`, the normal scores are taken of the scaled field. One output
+directory holds one choice.
 Regional runs (`--region LAT_MIN,LAT_MAX,LON_MIN,LON_MAX`): detections
 (of the real field and of every copy) are made only for the neighbourhoods
 centred on sites inside the box (edges included, longitudes in [-180, 180),
@@ -134,6 +143,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from faultline import network_stage as ns  # noqa: E402
 from faultline import reference as ref  # noqa: E402
 from faultline import scores as sc  # noqa: E402
+from faultline import seasonal as se  # noqa: E402
 from faultline.lock import LOCK_MJD  # noqa: E402
 
 STAGE_VERSION = "lineA-network-0.3"
@@ -225,9 +235,18 @@ class Context:
     def score(self):
         return self.settings.get("score", "none")
 
+    @property
+    def seasonal(self):
+        return self.settings.get("seasonal_scale", "none")
+
+    def seasonal_at(self, lag):
+        """True if the field of this lag is seasonally scaled (`--seasonal-scale`)."""
+        return self.seasonal != "none" and lag <= self.settings["seasonal_max_lag"]
+
     def field(self, lag, pas):
-        """The field that the statistics see: z of the pass, or its normal scores (`--score`)."""
-        prefix = "z" if self.score == "none" else "s"
+        """The field that the statistics see: z of the pass, its seasonally
+        scaled form (`--seasonal-scale`), or the normal scores of either (`--score`)."""
+        prefix = "s" if self.score != "none" else ("q" if self.seasonal_at(lag) else "z")
         return ns.ArrayField(*[np.load(os.path.join(self.lag_out(lag), "%s%s_%s.npy" % (prefix, pas, c)),
                                        mmap_mode="r") for c in COMPONENTS])
 
@@ -303,6 +322,8 @@ def _fields_key(ctx, lag, passes, rings_cfg):
         key.update(score=ctx.score, score_rules=sc.SCORE_RULES)
     if ctx.settings.get("region") is not None:                  # likewise
         key.update(region=[float(x) for x in ctx.settings["region"]])
+    if ctx.seasonal_at(lag):                                    # likewise
+        key.update(seasonal_scale=ctx.seasonal, seasonal_rules=se.RULES)
     return key
 
 
@@ -385,9 +406,25 @@ def build_fields(ctx, sites, lag, passes, ring_config, ring_cache, force=False, 
         del ring_out, res_out, z_b
         info["ring_share_of_valid_values"] = {g: (n_ring[g] / n_valid[g] if n_valid[g] else None) for g in ns.GROUPS}
         info["sites_counting_in_pass_B"] = {c: int((~desc_b[:, i]).sum()) for i, c in enumerate(COMPONENTS)}
-    if ctx.score != "none":
+    if ctx.seasonal_at(lag):
+        info["seasonal"] = {}
         for pas in passes:
-            src = [np.load(os.path.join(dout, "z%s_%s.npy" % (pas, c)), mmap_mode="r") for c in COMPONENTS]
+            for c in COMPONENTS:
+                src = np.load(os.path.join(dout, "z%s_%s.npy" % (pas, c)), mmap_mode="r")
+                dst = new("q%s_%s.npy" % (pas, c))
+                for r0 in range(0, shape[0], 256):
+                    r1 = min(r0 + 256, shape[0])
+                    part, summ = se.apply(np.array(src[r0:r1], dtype=np.float64), grid)
+                    dst[r0:r1] = part
+                    acc = info["seasonal"].setdefault("%s_%s" % (pas, c), {"rows_scaled": 0, "rows_too_few_years": 0})
+                    acc["rows_scaled"] += summ["rows_scaled"]
+                    acc["rows_too_few_years"] += summ["rows_too_few_years"]
+                dst.flush()
+                del src, dst
+    if ctx.score != "none":
+        base = "q" if ctx.seasonal_at(lag) else "z"
+        for pas in passes:
+            src = [np.load(os.path.join(dout, "%s%s_%s.npy" % (base, pas, c)), mmap_mode="r") for c in COMPONENTS]
             dst = [new("s%s_%s.npy" % (pas, c)) for c in COMPONENTS]
             sc.normal_scores(src, ctx.score, out=dst)
             info.setdefault("scored_sites", {})[pas] = {
@@ -543,6 +580,9 @@ def reference_key(ctx, lag, pas, fields_info):
         key["n2_split_move"] = ref.SPLIT_MOVES[s["n2_rescale"]]
     if s.get("score", "none") != "none":
         key["score"] = s["score"]
+    if s.get("seasonal_scale", "none") != "none":
+        key["seasonal_scale"] = s["seasonal_scale"]
+        key["seasonal_max_lag"] = s["seasonal_max_lag"]
     if s.get("gap_members", "regional") != "regional" and s["n2"] > 0:
         key["gap_members"] = s["gap_members"]
     return json.dumps(key, sort_keys=True, default=_json_default)
@@ -589,6 +629,13 @@ def other_forms(out, settings, replaced=()):
             stored_score = json.loads(key).get("score", "none")
             if stored_score != settings.get("score", "none"):
                 found.append((path, "score", stored_score, settings.get("score", "none")))
+            stored_season = json.loads(key).get("seasonal_scale", "none")
+            want_season = settings.get("seasonal_scale", "none")
+            if stored_season != want_season:
+                found.append((path, "seasonal_scale", stored_season, want_season))
+            elif want_season != "none" and json.loads(key).get("seasonal_max_lag") != settings["seasonal_max_lag"]:
+                found.append((path, "seasonal_max_lag", json.loads(key).get("seasonal_max_lag"),
+                              settings["seasonal_max_lag"]))
             stored_gap = json.loads(key).get("gap_members", "regional")
             if settings["n2"] > 0 and stored_gap != settings.get("gap_members", "regional"):
                 found.append((path, "gap_members", stored_gap, settings.get("gap_members", "regional")))
@@ -760,6 +807,11 @@ def main(argv=None):
                     help="statistics on rank-based normal scores: per site and component, clipped at %g (site), "
                          "or one map per component for all sites, clipped at %g (pooled); none = on z"
                          % (sc.SCORE_CLIP["site"], sc.SCORE_CLIP["pooled"]))
+    ap.add_argument("--seasonal-scale", default="none", choices=list(se.SEASONAL_VARIANTS),
+                    help="divide each site's field by its leave-one-year-out seasonal spread factor (site); "
+                         "none = unchanged (decision D024)")
+    ap.add_argument("--seasonal-max-lag", type=int, default=se.MAX_LAG_DEFAULT,
+                    help="largest lag (days) whose field is seasonally scaled (default %(default)s)")
     ap.add_argument("--region", default=None,
                     help="LAT_MIN,LAT_MAX,LON_MIN,LON_MAX: detections only of neighbourhoods centred on sites "
                          "in this box, and pass B only at their member sites (identical values there)")
@@ -796,6 +848,9 @@ def main(argv=None):
         settings["score"] = args.score
     if args.gap_members != "regional":
         settings["gap_members"] = args.gap_members
+    if args.seasonal_scale != "none":
+        settings["seasonal_scale"] = args.seasonal_scale
+        settings["seasonal_max_lag"] = args.seasonal_max_lag
     if args.region:
         try:
             box = [float(x) for x in args.region.split(",")]
@@ -832,6 +887,9 @@ def main(argv=None):
         "ring_config": ring_config, "max_detections": args.max_detections,
         "score": args.score, "score_rules": sc.SCORE_RULES if args.score != "none" else None,
         "gap_members": args.gap_members,
+        "seasonal_scale": args.seasonal_scale,
+        "seasonal_max_lag": args.seasonal_max_lag if args.seasonal_scale != "none" else None,
+        "seasonal_rules": se.RULES if args.seasonal_scale != "none" else None,
         "region": settings.get("region"),
     }
     if ctx.centres is not None:

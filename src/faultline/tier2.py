@@ -55,6 +55,23 @@ number. This module holds the fixed rules of the tuning diagnostic:
   `unexplained` = not matched and none of equipment, earthquake,
   common_mode, edge_gap.
 
+Revision options (decision D024 points 2, 3 and 7; all off by default, so
+the T018 diagnostic is unchanged; `OPTION_DEFAULTS`):
+- `merge_km` (point 3, fragment linking before ranking): after the
+  within-lag linking at u, two events are joined into one episode if their
+  spans overlap and a footprint site of one lies within `merge_km` of a
+  footprint site of the other; joining is transitive (connected
+  components). An episode's peak is the highest of its fragments, its
+  detections, footprint and dates are the union, and `n_fragments` counts
+  the events joined. Counting, the threshold search and the ranking then
+  use episodes.
+- `min_footprint` (point 2): only episodes (or events, without merging)
+  whose footprint holds at least this many distinct centre sites are
+  counted, ranked and kept; applied after merging.
+- `baseline_by_shift` (point 7): the recall blocks also list, per calendar
+  shift, the recall, matched and eligible counts of the shifted catalogue,
+  and the descriptive pooled recall lists its shifts too.
+
 Nothing here selects or scores a time window by earthquakes; code-2 steps
 only label events that were selected without them. Every date used is
 before 2018-01-01; steps and catalogue rows dated on or after it are skipped
@@ -100,8 +117,38 @@ ARTEFACT_LABELS = ("equipment", "earthquake", "common_mode", "edge_gap")
 TREMOR_VALUES = ("yes", "no", "unknown")
 
 
-def settings():
-    """Every fixed number of the diagnostic (stored in the inputs file)."""
+OPTION_DEFAULTS = {"merge_km": None, "min_footprint": 1, "baseline_by_shift": False}
+
+
+def check_options(options):
+    """The revision options with defaults filled in (see the module docstring)."""
+    opts = dict(OPTION_DEFAULTS)
+    for key, value in (options or {}).items():
+        if key not in OPTION_DEFAULTS:
+            raise ValueError("unknown tier-2 option %r" % (key,))
+        opts[key] = value
+    if opts["merge_km"] is not None:
+        opts["merge_km"] = float(opts["merge_km"])
+        if not opts["merge_km"] >= 0:
+            raise ValueError("merge_km must be >= 0")
+    opts["min_footprint"] = int(opts["min_footprint"])
+    if opts["min_footprint"] < 1:
+        raise ValueError("min_footprint must be >= 1")
+    opts["baseline_by_shift"] = bool(opts["baseline_by_shift"])
+    return opts
+
+
+def settings(options=None):
+    """Every fixed number of the diagnostic (stored in the inputs file). The
+    revision options are added only when one differs from its default."""
+    out = _settings()
+    opts = check_options(options)
+    if opts != OPTION_DEFAULTS:
+        out["options"] = opts
+    return out
+
+
+def _settings():
     return {"cutoff": mjd_to_date(CUTOFF_MJD).isoformat(), "regions": {k: list(v) for k, v in REGIONS.items()},
             "lags": list(LAGS), "primary_lags": list(PRIMARY_LAGS), "buffer_km": BUFFER_KM,
             "min_years": MIN_YEARS, "sy_per_k": SY_PER_K, "k_min": K_MIN, "ladder_step": LADDER_STEP,
@@ -278,10 +325,52 @@ def fine_ladder(floor, vmax, step=LADDER_STEP):
     return floor * (1.0 + step) ** np.arange(n)
 
 
-class StreamEvents:
-    """Linking of one stream's detections at chosen thresholds (cached)."""
+def _unit_vectors(lat, lon):
+    la, lo = np.radians(np.asarray(lat, dtype=np.float64)), np.radians(np.asarray(lon, dtype=np.float64))
+    return np.stack([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)], axis=-1)
 
-    def __init__(self, table, members, grid, lag):
+
+def merge_fragments(site, mjd, labels, n, lag, xyz, merge_km):
+    """Episode label per detection: the events (`labels`, 0..n-1) whose spans
+    [first - 1.5 lag, last + 1.5 lag] overlap and whose footprints come
+    within `merge_km` (great circle) are joined, transitively.
+
+    site, mjd : per detection (centre site, MJD); xyz : unit vectors of all sites
+    Returns (number of episodes, episode label per detection, fragments per episode).
+    """
+    if n == 0:
+        return 0, np.asarray(labels), np.zeros(0, dtype=np.int64)
+    labels = np.asarray(labels, dtype=np.int64)
+    first = np.full(n, np.iinfo(np.int64).max)
+    last = np.full(n, np.iinfo(np.int64).min)
+    np.minimum.at(first, labels, mjd)
+    np.maximum.at(last, labels, mjd)
+    lo, hi = first - SPAN_FACTOR * lag, last + SPAN_FACTOR * lag
+    pairs = np.unique(np.stack([labels, site]), axis=1)            # (event, footprint site), sorted by event
+    cut = np.searchsorted(pairs[0], np.arange(n + 1))
+    foot = [pairs[1, cut[i]:cut[i + 1]] for i in range(n)]
+    cos_lim = math.cos(min(merge_km / ns.EARTH_RADIUS_KM, math.pi))
+    order = np.argsort(lo, kind="stable")
+    lo_sorted = lo[order]
+    a, b = [], []
+    for pos, i in enumerate(order):
+        stop = np.searchsorted(lo_sorted, hi[i], side="right")  # later-starting events overlapping i
+        for j in order[pos + 1:stop]:
+            if (xyz[foot[i]] @ xyz[foot[j]].T).max() >= cos_lim - 1e-12:
+                a.append(i)
+                b.append(j)
+    m, comp = ns._components(n, np.array(a, dtype=np.int64), np.array(b, dtype=np.int64))
+    return m, comp[labels], np.bincount(comp, minlength=m)
+
+
+class StreamEvents:
+    """Linking of one stream's detections at chosen thresholds (cached).
+
+    site_lat, site_lon : site coordinates, needed with `merge_km`
+    options : revision options (module docstring; default: none, T018 rules)
+    """
+
+    def __init__(self, table, members, grid, lag, site_lat=None, site_lon=None, options=None):
         self.table = table
         self.members = members
         self.grid = np.asarray(grid, dtype=np.int64)
@@ -290,13 +379,33 @@ class StreamEvents:
         self.value = np.asarray(table["value"], dtype=np.float64)
         self.site = np.asarray(table["site"], dtype=np.int64)
         self.floor = float(table["floor"])
+        self.options = check_options(options)
+        self._xyz = None
+        if self.options["merge_km"] is not None:
+            if site_lat is None or site_lon is None:
+                raise ValueError("merge_km needs the site coordinates")
+            self._xyz = _unit_vectors(site_lat, site_lon)
         self._count = {}
 
     def link(self, u):
+        """(selected detections, number of kept events, label per selected
+        detection: 0..n-1 for kept events, -1 for dropped ones, fragments per
+        kept event). Without options: the within-lag events of the network stage."""
         sel = np.flatnonzero(self.value > u)
-        n, labels = ns.link_detections(self.site[sel], self.mjd[sel], self.members, self.lag)
+        s, m = self.site[sel], self.mjd[sel]
+        n, labels = ns.link_detections(s, m, self.members, self.lag)
+        labels = np.asarray(labels, dtype=np.int64)
+        frags = np.ones(n, dtype=np.int64)
+        if self._xyz is not None:
+            n, labels, frags = merge_fragments(s, m, labels, n, self.lag, self._xyz, self.options["merge_km"])
+        if self.options["min_footprint"] > 1 and n:
+            sizes = np.bincount(np.unique(np.stack([labels, s]), axis=1)[0], minlength=n)
+            keep = sizes >= self.options["min_footprint"]
+            new = np.full(n, -1, dtype=np.int64)
+            new[keep] = np.arange(int(keep.sum()))
+            labels, frags, n = new[labels], frags[keep], int(keep.sum())
         self._count[float(u)] = n
-        return sel, n, labels
+        return sel, n, labels, frags
 
     def count(self, u):
         u = float(u)
@@ -322,10 +431,12 @@ class StreamEvents:
 
     def events(self, u):
         """All events at threshold u, ranked (peak value down, then peak MJD, then peak site)."""
-        sel, n, labels = self.link(u)
+        sel, n, labels, frags = self.link(u)
         out = []
         if n == 0:
             return out
+        keep = labels >= 0
+        sel, labels = sel[keep], labels[keep]
         v, m, s = self.value[sel], self.mjd[sel], self.site[sel]
         order = np.lexsort((s, m, -v, labels))
         lab = labels[order]
@@ -337,6 +448,8 @@ class StreamEvents:
             out.append({"peak_value": float(v[p]), "peak_mjd": int(m[p]), "peak_site": int(s[p]),
                         "first_mjd": int(m[idx].min()), "last_mjd": int(m[idx].max()),
                         "n_detections": int(len(idx)), "footprint": np.unique(s[idx])})
+            if self.options != OPTION_DEFAULTS:
+                out[-1]["n_fragments"] = int(frags[lab[a]])
         out.sort(key=lambda e: (-e["peak_value"], e["peak_mjd"], e["peak_site"]))
         for e in out:
             e["span"] = (e["first_mjd"] - SPAN_FACTOR * self.lag, e["last_mjd"] + SPAN_FACTOR * self.lag)
@@ -539,16 +652,19 @@ def _group(stat):
     return stat[-1]
 
 
-def analyse_region(token, region, lags, passes, load, catalogue, steps1, steps2, k):
+def analyse_region(token, region, lags, passes, load, catalogue, steps1, steps2, k, options=None):
     """Tier-2 diagnostic of one region. Needs the gate token (real fields).
 
     load : object with `sites()` -> (lat, lon, stations per site, centre mask),
         `members(kind)`, `grid(lag)`, `tables(lag, pass)` (network-stage
         streams), `valid(lag, pass, group, centres)` -> bool (n_centres, T)
     catalogue : list of entries, or None (no known-event list)
+    options : revision options (module docstring); None = the T018 rules
     Returns a dict with per-stream rows and the top events per lag.
     """
     check_token(token)
+    opts = check_options(options)
+    by_shift = opts["baseline_by_shift"]
     site_lat, site_lon, site_stations, centre_mask = load.sites()
     centres = np.flatnonzero(centre_mask)
     row_of_site = {int(s): i for i, s in enumerate(centres)}
@@ -568,7 +684,8 @@ def analyse_region(token, region, lags, passes, load, catalogue, steps1, steps2,
         for pas in passes:
             tables = load.tables(lag, pas)
             for name, t in tables.items():
-                streams[(pas, name)] = StreamEvents(t, load.members(t["neighbourhood"]), grid, lag)
+                streams[(pas, name)] = StreamEvents(t, load.members(t["neighbourhood"]), grid, lag,
+                                                      site_lat, site_lon, options)
         valid = {(pas, g): load.valid(lag, pas, g, centres) for pas in passes for g in ("H", "U")}
         elig_cache = {}
         if catalogue:
@@ -600,11 +717,11 @@ def analyse_region(token, region, lags, passes, load, catalogue, steps1, steps2,
                 if catalogue:
                     m = match_matrix(ev, catalogue, site_lat, site_lon, near)
                     ms = {y: match_matrix(ev, shifted[y], site_lat, site_lon, near) for y in SHIFT_YEARS}
-                    entry.update(_recall_block(m, ms, elig, elig_shift, ~weak))
+                    entry.update(_recall_block(m, ms, elig, elig_shift, ~weak, by_shift))
                     rt, _, nt = recall(m, elig & ~weak & tremor)
                     entry.update(recall_tremor=rt, eligible_tremor=nt)
                     if weak.any():                                 # description only
-                        entry["weak"] = _recall_block(m, ms, elig, elig_shift, weak)
+                        entry["weak"] = _recall_block(m, ms, elig, elig_shift, weak, by_shift)
                     if kk == k:
                         hit_v = (m.any(axis=0) if m.size else np.zeros(len(catalogue), bool)) & elig & ~weak
                         pool_hit = hit_v if pool_hit is None else (pool_hit | hit_v)
@@ -642,6 +759,7 @@ def analyse_region(token, region, lags, passes, load, catalogue, steps1, steps2,
                                         "first_date": mjd_to_date(e["first_mjd"]).isoformat(),
                                         "last_date": mjd_to_date(e["last_mjd"]).isoformat(),
                                         "n_detections": e["n_detections"],
+                                        **({"n_fragments": e["n_fragments"]} if "n_fragments" in e else {}),
                                         "footprint": [int(s) for s in e["footprint"]], "class": e["class"],
                                         "labels": e["labels"], "matched_ids": e["matched_ids"]} for e in ev]
                     for e in ev:
@@ -654,11 +772,18 @@ def analyse_region(token, region, lags, passes, load, catalogue, steps1, steps2,
             pooled_recall[lag] = {"recall": (int(pool_hit.sum()) / n) if n else None, "matched": int(pool_hit.sum()),
                                   "eligible": n, "baseline_mean": float(np.mean(base)) if base else None,
                                   "baseline_shifts": len(base)}
-    return {"region": region, "k": k, "k_values": list(ks), "rows": rows, "top": top_lists,
+            if by_shift:
+                pooled_recall[lag]["baseline_by_shift"] = [
+                    {"years": y, "recall": (int(h.sum()) / int(e.sum())) if e.sum() else None,
+                     "matched": int(h.sum()), "eligible": int(e.sum())} for y, (h, e) in sorted(pool_shift.items())]
+    out = {"region": region, "k": k, "k_values": list(ks), "rows": rows, "top": top_lists,
             "pooled_recall_descriptive": pooled_recall,
             "catalogue_entries": len(catalogue) if catalogue else 0,
             "weak_entries": int(weak.sum()) if catalogue else 0,
             "centre_sites": int(len(centres))}
+    if opts != OPTION_DEFAULTS:
+        out["options"] = opts
+    return out
 
 
 def shift_steps(steps, years, stations):
@@ -689,19 +814,24 @@ def shift_rates(events, site_stations, steps_shifted, shifted_matches=None):
     return {"matched": m, "equipment": float(np.mean(eq)), "earthquake": float(np.mean(qu))}
 
 
-def _recall_block(m, ms, elig, elig_shift, subset):
-    """Recall of the entries in `subset` with its calendar-shift baseline."""
+def _recall_block(m, ms, elig, elig_shift, subset, by_shift=False):
+    """Recall of the entries in `subset` with its calendar-shift baseline;
+    with `by_shift` also the recall, matched and eligible counts per shift."""
     r, hit, n = recall(m, elig & subset)
-    base = []
+    base, per = [], []
     for y in SHIFT_YEARS:
-        rb, _, _ = recall(ms[y], elig_shift[y] & subset)
+        rb, hb, nb = recall(ms[y], elig_shift[y] & subset)
+        per.append({"years": y, "recall": rb, "matched": hb, "eligible": nb})
         if rb is not None:
             base.append(rb)
     mean = float(np.mean(base)) if base else None
-    return {"recall": r, "matched": hit, "eligible": n, "baseline_mean": mean,
-            "baseline_min": float(np.min(base)) if base else None,
-            "baseline_max": float(np.max(base)) if base else None, "baseline_shifts": len(base),
-            "excess": (r - mean) if (r is not None and base) else None}
+    out = {"recall": r, "matched": hit, "eligible": n, "baseline_mean": mean,
+           "baseline_min": float(np.min(base)) if base else None,
+           "baseline_max": float(np.max(base)) if base else None, "baseline_shifts": len(base),
+           "excess": (r - mean) if (r is not None and base) else None}
+    if by_shift:
+        out["baseline_by_shift"] = per
+    return out
 
 
 def pool_top(events, site_lat, site_lon, n=TOP_PRINT):

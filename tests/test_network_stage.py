@@ -1417,6 +1417,71 @@ class TestScript(unittest.TestCase):
                                                   err_msg="%s %s %d %s" % (variant, kind, copy, stream))
 
 
+    def test_seasonal_scale_option(self):
+        # --seasonal-scale: the scaled fields are written next to the fields up to the largest lag,
+        # the detections and the copies use them, and an output folder holds one choice
+        from faultline import seasonal as se
+
+        def stored(out, lag):
+            with np.load(os.path.join(out, "lag%d" % lag, "reference_A.npz")) as f:
+                return json.loads(str(f["key"])), {k: f[k] for k in f.files if "__" in k}
+
+        self.assertEqual(self.summary["seasonal_scale"], "none")
+        out = os.path.join(self.tmp.name, "net_season")
+        args = self.args + ["--out", out, "--lags", "7,14", "--passes", "A"]
+        self.script.main(args)
+        plain = {lag: stored(out, lag) for lag in (7, 14)}
+        self.assertNotIn("seasonal_scale", plain[7][0])
+        self.assertFalse(os.path.exists(os.path.join(out, "lag7", "qA_E.npy")))
+        season = ["--seasonal-scale", "site", "--seasonal-max-lag", "7"]
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            self.script.main(args + season)                       # another choice in the same folder: refused
+        # the identity in place of the scale gives the run without it
+        with mock.patch.object(self.script.se, "apply",
+                               lambda rows, grid, out=None, row_mask=None: (np.array(rows, dtype=np.float32),
+                                                                            {"rows_scaled": 0,
+                                                                             "rows_too_few_years": 0})):
+            got = self.script.main(args + season + ["--force"])
+        self.assertEqual((got["seasonal_scale"], got["seasonal_max_lag"]), ("site", 7))
+        for lag in (7, 14):
+            key, counts = stored(out, lag)
+            self.assertEqual((key["seasonal_scale"], key["seasonal_max_lag"]), ("site", 7))
+            self.assertEqual("seasonal_scale" in key["fields"], lag == 7)
+            self.assertTrue(all(np.array_equal(counts[k], plain[lag][1][k]) for k in plain[lag][1]))
+        self.assertTrue(os.path.exists(os.path.join(out, "lag7", "qA_E.npy")))
+        self.assertFalse(os.path.exists(os.path.join(out, "lag14", "qA_E.npy")))
+        # another largest lag in the same folder: refused
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            self.script.main(args + ["--seasonal-scale", "site", "--seasonal-max-lag", "14"])
+        # the scale itself
+        self.script.main(args + season + ["--force"])
+        z = [np.load(os.path.join(out, "lag7", "zA_%s.npy" % c)) for c in "ENU"]
+        q = [np.load(os.path.join(out, "lag7", "qA_%s.npy" % c)) for c in "ENU"]
+        grid = np.load(os.path.join(self.run_dir, "lag7", "grid.npy"))
+        for a, b in zip(z, q):
+            np.testing.assert_array_equal(se.apply(a, grid)[0], b)
+        self.assertFalse(np.array_equal(np.nan_to_num(z[0]), np.nan_to_num(q[0])))
+        members = {name: np.load(os.path.join(out, "members_%s.npy" % name)) for name in ns.NEIGHBOURHOODS}
+        nbs = {name: ns.Neighbourhood(name, m) for name, m in members.items()}
+        key, counts = stored(out, 7)
+        tables, _ = ns.detect_field(ns.ArrayField(*q), nbs)
+        for stream, t in tables.items():
+            curve = ns.event_count_curve(t, members[t["neighbourhood"]], grid, 7, ns.DEFAULT_THRESHOLDS[t["stat"]])
+            np.testing.assert_array_equal(counts["real__%s" % stream], curve, err_msg=stream)
+        # an N1 copy is made from the scaled field and not scaled again
+        dst = [np.empty(q[0].shape, dtype=np.float32) for _ in range(3)]
+        ref.site_phase_arrays(q, [7, 1, 0, 7], dst, "unit", move_seed=[7, ref.MOVE_KIND, ref.N1_KIND, 0, 7])
+        tables, _ = ns.detect_field(ns.ArrayField(*dst), nbs)
+        for stream, t in tables.items():
+            curve = ns.event_count_curve(t, members[t["neighbourhood"]], grid, 7, ns.DEFAULT_THRESHOLDS[t["stat"]])
+            np.testing.assert_array_equal(counts["n1__%s" % stream][0], curve, err_msg=stream)
+        # with normal scores: the scores of the scaled field
+        from faultline import scores as sc
+        self.script.main(args + season + ["--score", "site", "--force"])
+        s_ = [np.load(os.path.join(out, "lag7", "sA_%s.npy" % c)) for c in "ENU"]
+        for a, b in zip(sc.normal_scores(q, "site"), s_):
+            np.testing.assert_array_equal(a, b)
+
     def test_gap_members_option(self):
         # --gap-members radius: the N2 copies complete their gaps from the sites within 300 km
         # (at most 60 members); the key records it, and an output folder holds one choice
