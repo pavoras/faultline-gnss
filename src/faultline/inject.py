@@ -120,6 +120,31 @@ class LogDecay:
         return _daily_midpoint(self, mjd, t0)
 
 
+@dataclass
+class ExpAccel:
+    """Accelerating growth from 0 at t = 0 to 1 at t = duration (days):
+
+        f(t) = (exp(t / tau) - 1) / (exp(duration / tau) - 1)  for 0 <= t <= duration,
+
+    0 before onset and 1 after `duration`. A small tau concentrates the
+    motion at the end (pre-event slip accelerating towards the origin time);
+    tau -> infinity gives the linear ramp.
+    """
+    duration: float
+    tau: float
+
+    def __post_init__(self):
+        if self.duration <= 0 or self.tau <= 0:
+            raise ValueError("duration and tau must be positive")
+
+    def __call__(self, t):
+        t = np.clip(np.asarray(t, float), 0.0, self.duration)
+        return np.expm1(t / self.tau) / np.expm1(self.duration / self.tau)
+
+    def daily(self, mjd, t0):
+        return _daily_midpoint(self, mjd, t0)
+
+
 def displacement_series(source, time_function, t0_mjd, station_lat, station_lon, mjd,
                         max_distance_m=500e3):
     """Displacement (n_days, 3) = (east, north, up) in metres of one station.

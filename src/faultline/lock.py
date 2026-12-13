@@ -7,6 +7,9 @@ through `load_station_prelock`. It returns only epochs strictly before
 
 A daily NGL solution is labelled with its calendar day (MJD); the last day
 that may be returned is 2018-12-31 (MJD 58483).
+
+`read_catalogue_prelock` reads the stored earthquake catalogue up to the
+lock and stops before the first hold-out row (pre-registration, rule 2).
 """
 import datetime as _dt
 import os
@@ -72,6 +75,65 @@ def mjd_label(mjd):
     """Human-readable label for an MJD."""
     from .io_ngl import mjd_to_date
     return "%s (MJD %d)" % (mjd_to_date(mjd).isoformat(), mjd)
+
+
+LOCK_ISO_DAY = "2019-01-01"
+
+
+def read_catalogue_prelock(csv_path, meta_path=None):
+    """Read the rows of a stored ComCat CSV whose origin time is before the lock.
+
+    The file is read in order and reading stops at the first row whose origin
+    time (first column, ISO 8601 UTC) is on or after 2019-01-01; no later row
+    is parsed (hold-out earthquakes are never read). The part read must be in
+    ascending time order (ValueError otherwise). If `meta_path` (the JSON
+    written with the retrieval) is given, the number of rows read must equal
+    the sum of its `events_per_year` over the years before 2019; this proves
+    that no row before the lock lies after the stop (ValueError otherwise).
+
+    Returns a list of dicts (CSV columns as strings) with an added float
+    `mjd` (origin time as fractional MJD).
+    """
+    import csv
+    rows = []
+    last = ""
+    with open(csv_path, newline="", encoding="utf-8") as f:
+        reader = csv.reader(f)
+        header = next(reader)
+        if not header or header[0] != "time":
+            raise ValueError("first column of the catalogue must be 'time'")
+        for rec in reader:
+            if not rec:
+                continue
+            t = rec[0]
+            if t[:10] >= LOCK_ISO_DAY:
+                break  # hold-out part starts here; nothing after this is parsed
+            if t < last:
+                raise ValueError("catalogue not in ascending time order before the lock (%s after %s)"
+                                 % (t, last))
+            last = t
+            row = dict(zip(header, rec))
+            row["mjd"] = _iso_to_mjd(t)
+            rows.append(row)
+    if meta_path is not None:
+        import json
+        with open(meta_path, encoding="utf-8") as f:
+            meta = json.load(f)
+        expected = sum(int(n) for y, n in meta["events_per_year"].items() if str(y) < LOCK_ISO_DAY[:4])
+        if expected != len(rows):
+            raise ValueError("read %d rows before the lock, the retrieval metadata lists %d"
+                             % (len(rows), expected))
+    return rows
+
+
+def _iso_to_mjd(text):
+    """Fractional MJD of an ISO 8601 UTC time such as 1994-01-01T02:32:12.490Z."""
+    s = text.strip().rstrip("Z")
+    fmt = "%Y-%m-%dT%H:%M:%S.%f" if "." in s else "%Y-%m-%dT%H:%M:%S"
+    t = _dt.datetime.strptime(s, fmt)
+    day = date_to_mjd(t.date())
+    secs = t.hour * 3600 + t.minute * 60 + t.second + t.microsecond * 1e-6
+    return day + secs / 86400.0
 
 
 def load_station_prelock(station, start=None, end=None, daily_dir=DEFAULT_DAILY_DIR):
