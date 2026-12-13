@@ -253,3 +253,17 @@ Decisions, in order of work:
 3. A base rate for months-long, large-scale reversals of motion like those reported before two great subduction earthquakes: how often do they occur without a following great earthquake? This uses no hold-out. The statistic is fixed before it is computed, and it is not tuned on the two published cases.
 4. Later, lower in order: a uniform afterslip census (where the stack has power) and the modulation of seismicity by seasonal loading.
 5. Before 2 and 4 are registered, the closest published work is read in full.
+
+## D024 (2026-12-14) Line A is not frozen after the tuning diagnostic T018; registered revisions first
+
+Context: T018 shows that the detector as it stands recovers the large Cascadia slow-slip episodes in the horizontal streams at lags 14 to 30 days (pass B above all) and the Kilauea intrusions at lags 3 to 30. It does not hold the short-term slow-slip events of SW Japan in its top K more often than under shifted dates (cause not determined). Its top lists at short lags follow the seasonal change of the noise (about 80 % of lag-3 top events in November to March in Cascadia and Central Europe), contain many one- and two-site events and several ranks per episode, and the labels do not separate artefacts from signals. A global top-K catalogue made now would mostly document winter noise and record gaps.
+
+Decision: Line A is not frozen and no global census run is made yet. The following changes are designed, each registered before it is tuned on the four tuning regions (pre-2018), and the revised detector is then checked once on regions not yet looked at (candidates before 2018: Guerrero/Oaxaca, Hikurangi, Alaska, Boso/Kanto, a second quiet control):
+1. a seasonal noise model in the statistic or the ranking (variance by day of year per site or neighbourhood), judged by the month distribution of the top K;
+2. a minimum footprint of three centre sites for an event to be ranked;
+3. linking of fragments before ranking, so that K counts episodes;
+4. labels redesigned: record edge as a share of footprint sites, season tested against its chance expectation at K, equipment steps from a second source where NGL lists few;
+5. an injection test with a rank curve in SW Japan, to separate detector failure from list density;
+6. the census restricted to the streams for which a diagnostic shows recall, the others reported as description;
+7. the per-shift eligible counts written to the results file.
+The four tuning regions before 2018 are tuning data from here on. The Line B alarm test (D023 point 2) waits for the frozen detector.
