@@ -50,7 +50,7 @@ Search the daily GNSS station position time series of the Nevada Geodetic Labora
 
 **Guard against tuning to the answer.** The detector is developed on a fixed set of tuning regions with known events, using only dates before 2019-01-01 (this keeps Line A's tuning out of Line B's hold-out period). Thresholds and settings are then frozen in `prereg/` and the global run is made once. Any later change is a new, logged run, and both are reported. Every variant compared during development is entered in `log/LEDGER.md`.
 
-- **Two tiers (D019).** Calibrated detections use the statistics on rank-based normal scores, where the checks of D019 pass; everything else is a ranked list (top K per lag and neighbourhood, K fixed in advance) without a false-alarm number.
+- **Rankings, not false-alarm rates (D019, D022).** Line A reports ranked lists (top K per lag and neighbourhood, K fixed in advance) without a false-alarm number. A calibrated tier on rank-based normal scores was built and tested (T012 to T014), but it could not be validated on a real coverage pattern, so it is suspended. Candidates are judged by independent evidence and by follow-up tests fixed in advance.
 
 ## 7. Line B: design
 
