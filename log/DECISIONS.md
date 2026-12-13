@@ -183,3 +183,23 @@ Decisions:
 4. The transform is a new detection statistic. It is implemented with tests and reviewed independently before any of the checks above count.
 5. Line B does not need an absolute level from Line A. It compares windows before earthquakes with matched control windows: same places, other times in the same era, matched for season and station density. Alarm fractions are fixed in advance and scored on a Molchan diagram. Exploration (step B1) of hypotheses that do not use Line A output, such as stacked displacement before events, starts now on the exploration set (before 2019-01-01). Hypotheses that use Line A output wait for the Line A freeze (step 2).
 6. Stated limits: shared regional volatility (M6) is not covered by any surrogate null; dense events (about 60 per field) lower the level's sensitivity; vertical single-component statistics have little tier-1 power. All of this evidence is synthetic, from lag 120 and mostly one seed, and is re-measured by check (a).
+
+## D020 (2026-12-13) T012 stands: no calibrated tier with the current gap completion; its cause is located; one repair is fixed in advance and tested once
+
+Context: T012 applied the rule of D019 point 3(a), written before the runs. No lag from 3 to 240 days passes, because under Gaussian noise (M1) the copies set the level too low for detections. Lag 480 passes (a) only with a "raise" and fails (c). An independent review of the code and of the outcome found:
+- No error in the transform or in the aggregation. The rule was applied correctly.
+- The cause is the gap completion of the first-form copies. On the same fields and phases, copies against fields drawn from the true model on the same mask give detection ratios of 0.72, 0.73, 0.76, 0.78 and 0.83 at lags 7, 30, 120, 240 and 480 (regional, 99.9th percentile).
+  - The completed values carry too little of the coherent regional signal: the variance of the regional coherent mean is 0.93 of the field's. Iterating the completion does not change this.
+  - The review ruled out: the spectrum or correlation estimate (a gap-free mask gives 1.02 to 1.08), the number of fields (the same with 120 to 300 fields), and the transform (the same with no scores, per-site scores and pooled scores).
+- A gap model fitted on all sites within 300 km, with at most 60 members instead of 12 regional members, removes the deficit at every lag tried under M1. It overshoots to the strict side: detections 1.15 to 1.25 times the reference drawn from the true model. Using every other site as predictor is worse.
+- The field-to-field scatter of the D008 ratio (about ±0.1) is about three times its jackknife error. With the true value near the 0.7 limit, single classes near the limit are partly chance.
+
+Decisions:
+1. T012's outcome stands: with the current gap completion there is no calibrated tier at any lag, and lag 480 is not adopted.
+2. One repair is fixed now, before it is tested. The gap model of the copies uses all sites within 300 km of the gap, at most 60 members (the nearest), in place of the regional members.
+   - The radius and the member count are not tuned afterwards.
+   - The T012 battery (D019 3(a) to (c)) is rerun with this gap model, unchanged otherwise, as a new ledger test written before its runs.
+   - If it passes at a lag, that lag gets tier 1 after an independent review of the run. Otherwise Line A reports tier 2 only (D019 point 2), and no further gap models are tried for tier 1.
+3. The rule of D019 3(a) is not changed after seeing T012. Whether the classification should use the field-to-field scatter instead of the jackknife error is a separate question. It is decided on grounds independent of any outcome, and only before a run it would apply to.
+4. The pooled variant stays chosen. The review found no evidence for or against it.
+5. Recall under the repaired gap model is measured, because copies that are stricter lower the sensitivity (D019 3(b)).
