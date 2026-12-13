@@ -109,9 +109,11 @@ class TestRules(unittest.TestCase):
             p = os.path.join(d, "c.csv")
             head = list(t2.CATALOGUE_COLUMNS)
             write_csv(p, head, [("e1", "2010-01-01", "2010-01-20", "45", "-124", "0", "sse", "yes", "x"),
-                                ("e2", "2018-02-01", "garbage", "", "", "", "", "", "")])
+                                ("e2", "2018-02-01", "garbage", "", "", "", "", "", ""),
+                                ("e3", "2011-01-01", "2011-01-02", "45", "-124", "0", "sse", "no", "WEAK(peak) y")])
             rows = t2.read_catalogue(p)
-            self.assertEqual([r["id"] for r in rows], ["e1"])
+            self.assertEqual([r["id"] for r in rows], ["e1", "e3"])
+            self.assertEqual([r["weak"] for r in rows], [False, True])
             self.assertEqual(rows[0]["end_mjd"] - rows[0]["start_mjd"], 19)
             write_csv(p, head, [("e1", "2010-01-20", "2010-01-01", "45", "-124", "0", "sse", "yes", "x")])
             with self.assertRaises(ValueError):
@@ -254,6 +256,24 @@ class TestMatchingAndLabels(unittest.TestCase):
             t2.eligible([entry], 7, np.arange(t2.CUTOFF_MJD - 10, t2.CUTOFF_MJD + 1), valid, centres,
                         self.lat, self.lon)
 
+    def test_weak_entries_match_in_time_only(self):
+        t = mjd("2010-06-01")
+        e = self.event([0], t, t + 3)
+        far = {"id": "w", "start_mjd": t, "end_mjd": t + 2, "lat": self.lat[0] + 20.0, "lon": self.lon[0],
+               "patch_km": 0.0, "weak": True}
+        self.assertTrue(t2.match_matrix([e], [far], self.lat, self.lon)[0, 0])
+        self.assertFalse(t2.match_matrix([e], [dict(far, weak=False)], self.lat, self.lon)[0, 0])
+        self.assertFalse(t2.match_matrix([e], [dict(far, start_mjd=t + 40, end_mjd=t + 41)], self.lat,
+                                         self.lon)[0, 0])
+        centres = np.arange(9)
+        valid = np.ones((9, len(self.grid)), dtype=bool)
+        self.assertEqual(t2.eligible([far, dict(far, weak=False)], 7, self.grid, valid, centres, self.lat,
+                                     self.lon).tolist(), [True, False])
+        valid[3:, :] = False
+        self.assertTrue(t2.eligible([far], 7, self.grid, valid, centres, self.lat, self.lon)[0])
+        valid[2, :] = False
+        self.assertFalse(t2.eligible([far], 7, self.grid, valid, centres, self.lat, self.lon)[0])
+
     def test_recall(self):
         m = np.array([[True, False, False], [False, False, True]])
         self.assertEqual(t2.recall(m, np.array([True, True, False])), (0.5, 1, 2))
@@ -346,6 +366,10 @@ class TestEndToEnd(unittest.TestCase):
              "lon": lon[c], "patch_km": 0.0, "kind": "sse", "tremor": "yes", "source": "synthetic"},
             {"id": "miss", "start_mjd": mjd("2006-02-01"), "end_mjd": mjd("2006-02-10"), "lat": lat[c],
              "lon": lon[c], "patch_km": 0.0, "kind": "sse", "tremor": "no", "source": "synthetic"},
+            # weak entry: same time as the injected event, location far outside (matched in time only)
+            {"id": "far", "start_mjd": mjd("2008-05-30"), "end_mjd": mjd("2008-06-02"), "lat": lat[c] + 8.0,
+             "lon": lon[c], "patch_km": 0.0, "kind": "sse", "tremor": "yes", "source": "WEAK(x) synthetic",
+             "weak": True},
         ]
         cls.res = t2.analyse_region(token(), "synthetic", (7, 14), ("A", "B"), cls.load, cls.catalogue, {}, {}, 1)
 
@@ -362,8 +386,12 @@ class TestEndToEnd(unittest.TestCase):
         self.assertEqual(len(rows), 2 * 2 * 2 * 4)
         e = rows[(7, "A", "local_C1H")]["by_k"]["1"]
         self.assertEqual((e["found"], e["eligible"], e["matched"], e["recall"]), (1, 2, 1, 0.5))
-        self.assertEqual(e["recall_tremor"], 1.0)
-        self.assertEqual(e["events"][0]["matched_ids"], ["hit"])
+        self.assertEqual(e["recall_tremor"], 1.0)             # the weak tremor entry is not counted
+        self.assertEqual(e["eligible_tremor"], 1)
+        self.assertEqual(e["events"][0]["matched_ids"], ["hit", "far(weak)"])
+        self.assertFalse(e["events"][0]["labels"]["weak_match"])
+        self.assertEqual((e["weak"]["recall"], e["weak"]["matched"], e["weak"]["eligible"]), (1.0, 1, 1))
+        self.assertIn("weak(K)", t2.format_region(self.res))
         self.assertEqual(e["events"][0]["class"], "matched")
         self.assertEqual(e["baseline_shifts"], 9)                  # -5 years: both entries before the grid
         self.assertLess(e["baseline_mean"], 0.5)
@@ -374,7 +402,7 @@ class TestEndToEnd(unittest.TestCase):
         self.assertFalse(b["common_mode_applicable"])
         self.assertTrue(all(r["primary"] for r in self.res["rows"]))
         self.assertEqual(self.res["k_values"], [1, 1, 2])
-        hit = [x for x in self.res["top"][7] if x["matched_ids"] == ["hit"]]
+        hit = [x for x in self.res["top"][7] if "hit" in x["matched_ids"]]
         self.assertEqual(len(hit), 1)                               # the event appears once, merged over streams
         self.assertIn("A/local_C1H#1", hit[0]["streams"])
         self.assertIn("B/local_C1H#1", hit[0]["streams"])

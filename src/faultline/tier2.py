@@ -27,7 +27,13 @@ number. This module holds the fixed rules of the tuning diagnostic:
   detection); footprint: the centre sites of its detections.
 - Matching: a catalogue entry is matched by an event if a footprint site
   lies within 100 km plus the entry's patch radius of the entry's centroid
-  and the event span overlaps [start - 5 d, end + 5 d].
+  and the event span overlaps [start - 5 d, end + 5 d]. A weak entry (its
+  `source` starts with "WEAK": location unreliable) is matched in time only,
+  by any event (footprints lie in the region box), is eligible with any 3
+  valid centre sites, and enters only a separate descriptive recall; the
+  primary recall, its baseline, the tremor recall and the pooled recall
+  count non-weak entries only, and an event matched only by weak entries
+  is not "matched" but carries the descriptive label `weak_match`.
 - Eligibility of an entry at a lag (per pass and component group): its
   window [start - 1.5 lag, end + 1.5 lag] lies inside the grid, which ends
   before 2018-01-01, and at least 3 centre sites within the matching
@@ -88,7 +94,8 @@ EARTHQUAKE_BEFORE_DAYS = 365
 SEASON_DAYS = 30
 SEASON_MIN_OTHERS = 3
 TOP_PRINT = 10
-LABELS = ("equipment", "earthquake", "common_mode", "edge_gap", "season")
+LABELS = ("equipment", "earthquake", "common_mode", "edge_gap", "season", "weak_match")
+WEAK_PREFIX = "WEAK"                                     # `source` starting with it: weak entry
 ARTEFACT_LABELS = ("equipment", "earthquake", "common_mode", "edge_gap")
 TREMOR_VALUES = ("yes", "no", "unknown")
 
@@ -234,7 +241,8 @@ def read_catalogue(path):
                 raise ValueError("%s: entry %s: negative patch_km" % (path, r["id"]))
             rows.append({"id": r["id"], "start_mjd": start, "end_mjd": end, "lat": float(r["lat"]),
                          "lon": (float(r["lon"]) + 180.0) % 360.0 - 180.0, "patch_km": patch,
-                         "kind": r["kind"], "tremor": r["tremor"], "source": r["source"]})
+                         "kind": r["kind"], "tremor": r["tremor"], "source": r["source"],
+                         "weak": r["source"].startswith(WEAK_PREFIX)})
     return rows
 
 
@@ -360,14 +368,17 @@ def entry_distance_km(entry, site_lat, site_lon):
 
 
 def near_matrix(entries, site_lat, site_lon):
-    """bool (n_sites, n_entries): site within MATCH_KM plus the patch radius."""
+    """bool (n_sites, n_entries): site within MATCH_KM plus the patch radius.
+    A weak entry (unreliable location) is near every site: it is matched in
+    time only, by any event (whose footprint lies in the region box)."""
     if not entries:
         return np.zeros((len(site_lat), 0), dtype=bool)
     clat = np.array([c["lat"] for c in entries])
     clon = np.array([c["lon"] for c in entries])
     patch = np.array([c["patch_km"] for c in entries])
+    weak = np.array([bool(c.get("weak", False)) for c in entries])
     d = ns.great_circle_km(np.asarray(site_lat)[:, None], np.asarray(site_lon)[:, None], clat[None, :], clon[None, :])
-    return d <= MATCH_KM + patch[None, :]
+    return (d <= MATCH_KM + patch[None, :]) | weak[None, :]
 
 
 def match_matrix(events, entries, site_lat, site_lon, near=None):
@@ -411,7 +422,10 @@ def eligible(entries, lag, grid, valid, centres, site_lat, site_lon):
         t = int(np.clip(np.searchsorted(grid, mid), 0, len(grid) - 1))
         if t > 0 and abs(grid[t - 1] - mid) <= abs(grid[t] - mid):
             t -= 1
-        near = ns.great_circle_km(lat, lon, c["lat"], c["lon"]) <= MATCH_KM + c["patch_km"]
+        if c.get("weak", False):                              # any centre site of the box
+            near = np.ones(len(centres), dtype=bool)
+        else:
+            near = ns.great_circle_km(lat, lon, c["lat"], c["lon"]) <= MATCH_KM + c["patch_km"]
         out[j] = int((near & valid[:, t]).sum()) >= ELIGIBLE_MIN_SITES
     return out
 
@@ -542,6 +556,8 @@ def analyse_region(token, region, lags, passes, load, catalogue, steps1, steps2,
     rows, top_lists, pooled_recall = [], {}, {}
     shifted = {y: shift_catalogue(catalogue, y) for y in SHIFT_YEARS} if catalogue else {}
     near = near_matrix(catalogue, site_lat, site_lon) if catalogue else None
+    weak = np.array([bool(c.get("weak", False)) for c in catalogue]) if catalogue else None
+    tremor = np.array([c["tremor"] == "yes" for c in catalogue]) if catalogue else None
     for lag in lags:
         grid = load.grid(lag)
         if len(grid) and int(grid[-1]) >= CUTOFF_MJD:
@@ -581,37 +597,32 @@ def analyse_region(token, region, lags, passes, load, catalogue, steps1, steps2,
                 entry = {"k": kk, "u": u, "found": found, "flagged": flagged}
                 if catalogue:
                     m = match_matrix(ev, catalogue, site_lat, site_lon, near)
-                    r, hit, n = recall(m, elig)
-                    tremor = np.array([c["tremor"] == "yes" for c in catalogue])
-                    rt, _, nt = recall(m, elig & tremor)
-                    base = []
-                    for y in SHIFT_YEARS:
-                        ms = match_matrix(ev, shifted[y], site_lat, site_lon, near)
-                        rb, _, nb = recall(ms, elig_shift[y])
-                        if rb is not None:
-                            base.append(rb)
-                    entry.update(recall=r, matched=hit, eligible=n, recall_tremor=rt, eligible_tremor=nt,
-                                 baseline_mean=float(np.mean(base)) if base else None,
-                                 baseline_min=float(np.min(base)) if base else None,
-                                 baseline_max=float(np.max(base)) if base else None,
-                                 baseline_shifts=len(base))
-                    entry["excess"] = (r - entry["baseline_mean"]) if (r is not None and base) else None
+                    ms = {y: match_matrix(ev, shifted[y], site_lat, site_lon, near) for y in SHIFT_YEARS}
+                    entry.update(_recall_block(m, ms, elig, elig_shift, ~weak))
+                    rt, _, nt = recall(m, elig & ~weak & tremor)
+                    entry.update(recall_tremor=rt, eligible_tremor=nt)
+                    if weak.any():                                 # description only
+                        entry["weak"] = _recall_block(m, ms, elig, elig_shift, weak)
                     if kk == k:
-                        hit_v = (m.any(axis=0) if m.size else np.zeros(len(catalogue), bool)) & elig
+                        hit_v = (m.any(axis=0) if m.size else np.zeros(len(catalogue), bool)) & elig & ~weak
                         pool_hit = hit_v if pool_hit is None else (pool_hit | hit_v)
-                        pool_elig = elig if pool_elig is None else (pool_elig | elig)
+                        pool_elig = (elig & ~weak) if pool_elig is None else (pool_elig | (elig & ~weak))
                         for y in SHIFT_YEARS:
-                            ms = match_matrix(ev, shifted[y], site_lat, site_lon, near)
-                            hv = (ms.any(axis=0) if ms.size else np.zeros(len(catalogue), bool)) & elig_shift[y]
+                            es = elig_shift[y] & ~weak
+                            hv = (ms[y].any(axis=0) if ms[y].size else np.zeros(len(catalogue), bool)) & es
                             ph, pe = pool_shift.get(y, (np.zeros(len(catalogue), bool),) * 2)
-                            pool_shift[y] = (ph | hv, pe | elig_shift[y])
-                    ev_matched = m.any(axis=1) if m.size else np.zeros(len(ev), dtype=bool)
+                            pool_shift[y] = (ph | hv, pe | es)
+                    ev_matched = m[:, ~weak].any(axis=1) if m.size else np.zeros(len(ev), dtype=bool)
+                    ev_weak = m[:, weak].any(axis=1) if m.size else np.zeros(len(ev), dtype=bool)
                     for i, e in enumerate(ev):
-                        e["matched_ids"] = [catalogue[j]["id"] for j in np.flatnonzero(m[i])]
+                        e["matched_ids"] = [catalogue[j]["id"] + ("(weak)" if weak[j] else "")
+                                            for j in np.flatnonzero(m[i])]
+                        e["labels"]["weak_match"] = bool(ev_weak[i] and not ev_matched[i])
                 else:
                     ev_matched = np.zeros(len(ev), dtype=bool)
                     for e in ev:
                         e["matched_ids"] = []
+                        e["labels"]["weak_match"] = False
                 classes = [classify(e, bool(mm)) for e, mm in zip(ev, ev_matched)]
                 for e, c in zip(ev, classes):
                     e["class"] = c
@@ -641,7 +652,23 @@ def analyse_region(token, region, lags, passes, load, catalogue, steps1, steps2,
     return {"region": region, "k": k, "k_values": list(ks), "rows": rows, "top": top_lists,
             "pooled_recall_descriptive": pooled_recall,
             "catalogue_entries": len(catalogue) if catalogue else 0,
+            "weak_entries": int(weak.sum()) if catalogue else 0,
             "centre_sites": int(len(centres))}
+
+
+def _recall_block(m, ms, elig, elig_shift, subset):
+    """Recall of the entries in `subset` with its calendar-shift baseline."""
+    r, hit, n = recall(m, elig & subset)
+    base = []
+    for y in SHIFT_YEARS:
+        rb, _, _ = recall(ms[y], elig_shift[y] & subset)
+        if rb is not None:
+            base.append(rb)
+    mean = float(np.mean(base)) if base else None
+    return {"recall": r, "matched": hit, "eligible": n, "baseline_mean": mean,
+            "baseline_min": float(np.min(base)) if base else None,
+            "baseline_max": float(np.max(base)) if base else None, "baseline_shifts": len(base),
+            "excess": (r - mean) if (r is not None and base) else None}
 
 
 def pool_top(events, site_lat, site_lon, n=TOP_PRINT):
@@ -694,7 +721,8 @@ def format_region(res):
     lines = ["== %s: K = %d (also %d, %d); %d centre sites; %d catalogue entries" % (
         res["region"], res["k"], ks[0], ks[2], res["centre_sites"], res["catalogue_entries"])]
     lines.append("lag pass stream            | k'/K flag | recall K/2 K 2K | base(K) mean [min,max] excess |"
-                 " tremor(K) | matched artefact quake unexpl | equip cm edge season")
+                 " tremor(K) | matched artefact quake unexpl | equip cm edge season"
+                 + (" | weak(K) recall/n base (description)" if res.get("weak_entries") else ""))
     for row in res["rows"]:
         e = row["by_k"][str(res["k"])]
         rec = " ".join(_f(row["by_k"][str(kk)].get("recall")) for kk in ks)
@@ -706,8 +734,11 @@ def format_region(res):
         lines.append("%3d %s%s %-17s | %3d/%-3d %s | %s (n=%s) | %s | %s | %d %d %d %d | %d %s %d %d" % (
             row["lag"], row["pass"], "" if row["primary"] else "*", row["stream"], e["found"], res["k"],
             "F" if e["flagged"] else " ", rec, e.get("eligible", "-"), base, trem, c["matched"], c["artefact"],
-            c["earthquake"], c["unexplained"], lab["equipment"], cm, lab["edge_gap"], lab["season"]))
-    lines.append("(* = descriptive lag; F = fewer than k events above the floor)")
+            c["earthquake"], c["unexplained"], lab["equipment"], cm, lab["edge_gap"], lab["season"])
+            + (" | %s/%d %s" % (_f(e["weak"]["recall"]), e["weak"]["eligible"], _f(e["weak"]["baseline_mean"]))
+               if "weak" in e else ""))
+    lines.append("(* = descriptive lag; F = fewer than k events above the floor; recall, baseline, tremor and"
+                 " pooled numbers count non-weak entries only)")
     for lag, p in res.get("pooled_recall_descriptive", {}).items():
         lines.append("pooled over streams, lag %d, at K (description only): recall %s (%d/%d), shift baseline %s (%d)"
                      % (int(lag), _f(p["recall"]), p["matched"], p["eligible"], _f(p["baseline_mean"]),
