@@ -153,6 +153,26 @@ class TestGeometry(unittest.TestCase):
                 self.assertEqual(got, [int(j) for j in expect])
                 self.assertTrue((members[i, 1 + len(got):] == -1).all())
 
+    def test_box_centres_and_zone(self):
+        lat = np.array([10.0, 10.0, 12.0, 9.0, 10.0, 10.0, 10.0])
+        lon = np.array([5.0, 6.0, 5.0, 5.0, 179.5, -179.5, -175.0])
+        box = (10.0, 12.0, 5.0, 6.0)                                 # edges included
+        self.assertEqual(ns.in_box(lat, lon, box).tolist(), [True, True, True, False, False, False, False])
+        self.assertEqual(ns.in_box(lat, lon + 360.0, box).tolist(), ns.in_box(lat, lon, box).tolist())
+        across = (9.5, 10.5, 179.0, -179.0)                          # crosses the date line
+        self.assertEqual(ns.in_box(lat, lon, across).tolist(), [False] * 4 + [True, True, False])
+        self.assertEqual(ns.in_box(lat, lon, (9.5, 10.5, 179.0, 181.0)).tolist(),
+                         ns.in_box(lat, lon, across).tolist())
+        with self.assertRaises(ValueError):
+            ns.in_box(lat, lon, (12.0, 10.0, 5.0, 6.0))
+        members = {"local": np.array([[0, 1, -1], [1, 0, 2], [2, 1, -1], [3, -1, -1]]),
+                   "regional": np.array([[0, 3, -1], [1, 0, -1], [2, -1, -1], [3, 2, 1]])}
+        centres = np.array([False, True, False, False])
+        self.assertEqual(ns.zone_of_centres(members, centres).tolist(), [True, True, True, False])
+        m = ns.centre_members(members["local"], centres)
+        self.assertEqual(m.tolist(), [[-1, -1, -1], [1, 0, 2], [-1, -1, -1], [-1, -1, -1]])
+        self.assertEqual(members["local"][0].tolist(), [0, 1, -1])          # the input is not changed
+
     def test_ring_lists_against_brute_force(self):
         rng = np.random.default_rng(3)
         lat = np.r_[np.degrees(np.arcsin(rng.uniform(-1, 1, 300))), rng.uniform(-10, 10, 100), rng.uniform(80, 90, 60)]
@@ -199,6 +219,15 @@ class TestRingCommonMode(unittest.TestCase):
         got = ns.ring_median(v, rings, 8)
         for threads, width in ((3, 64), (1, 2), (2, 1), (4, 1000)):
             np.testing.assert_array_equal(ns.ring_median(v, rings, 8, threads=threads, width=width), got)
+        # only some rows wanted: those are unchanged (their rings still hold every site), the rest NaN
+        rows = rng.random(len(lat)) < 0.4
+        for threads, width in ((1, 64), (3, 2)):
+            part = ns.ring_median(v, rings, 8, threads=threads, width=width, rows=rows)
+            np.testing.assert_array_equal(part[rows], got[rows])
+            self.assertTrue(np.isnan(part[~rows]).all())
+        self.assertTrue(np.isnan(ns.ring_median(v, rings, 8, rows=np.zeros(len(lat), dtype=bool))).all())
+        with self.assertRaises(ValueError):
+            ns.ring_median(v, rings, 8, rows=np.ones(3, dtype=bool))
         for i in range(len(lat)):
             ring = (d[i] >= 400.0) & (d[i] <= 1500.0)
             for t in range(v.shape[1]):
@@ -1023,6 +1052,46 @@ class TestScript(unittest.TestCase):
                                                         ns.DEFAULT_THRESHOLDS["C1H"])
                                    != stored["n1__regional_C1H"][copy]).any())
         self.assertEqual(differ, 8)
+
+    def test_region_gives_the_detections_of_its_centres_unchanged(self):
+        # a box over part of the lattice: the detections of the centres in the box and the pass-B
+        # values at their member sites are those of the run without --region; nothing else is detected
+        full = os.path.join(self.tmp.name, "net_full")
+        part = os.path.join(self.tmp.name, "net_region")
+        common = self.args[:2] + ["--ring-config", self.ring_cfg, "--lags", "7,14", "--threads", "2"]
+        self.script.main(common + ["--out", full])
+        box = "40.0,40.5,-110.0,-109.5"
+        s = self.script.main(common + ["--out", part, "--region", box])
+        _, lat, lon = self.script.read_stations(self.run_dir)
+        sites = ns.Sites(lat, lon)
+        centres = ns.in_box(sites.lat, sites.lon, [float(x) for x in box.split(",")])
+        members = {name: np.load(os.path.join(full, "members_%s.npy" % name)) for name in ns.NEIGHBOURHOODS}
+        zone = ns.zone_of_centres(members, centres)
+        self.assertTrue(0 < centres.sum() < zone.sum() < sites.n_sites)
+        self.assertEqual((s["region_centre_sites"], s["region_pass_b_sites"]), (int(centres.sum()), int(zone.sum())))
+        self.assertEqual(s["neighbourhoods"]["local"]["usable"], int(centres.sum()))
+        n_compared = 0
+        for lag in (7, 14):
+            for c in "ENU":
+                a = np.load(os.path.join(full, "lag%d" % lag, "zB_%s.npy" % c))
+                b = np.load(os.path.join(part, "lag%d" % lag, "zB_%s.npy" % c))
+                np.testing.assert_array_equal(b[zone], a[zone])
+                self.assertTrue(np.isnan(b[~zone]).all())
+                np.testing.assert_array_equal(np.load(os.path.join(part, "lag%d" % lag, "zA_%s.npy" % c)),
+                                              np.load(os.path.join(full, "lag%d" % lag, "zA_%s.npy" % c)))
+            for pas in ("A", "B"):
+                ta = self.script.load_tables(os.path.join(full, "lag%d" % lag, "detections_real_%s.npz" % pas))
+                tb = self.script.load_tables(os.path.join(part, "lag%d" % lag, "detections_real_%s.npz" % pas))
+                self.assertEqual(sorted(ta), sorted(tb))
+                for stream in ta:
+                    keep = centres[ta[stream]["site"]]
+                    self.assertTrue(centres[tb[stream]["site"]].all())
+                    for k in ("site", "t", "value", "full", "n"):
+                        np.testing.assert_array_equal(tb[stream][k], ta[stream][k][keep], err_msg=stream)
+                    n_compared += int(keep.sum())
+        self.assertGreater(n_compared, 100)
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            self.script.main(common + ["--out", part, "--region", "41,40,-110,-109"])
 
     def test_statistics_over_copies_need_every_copy(self):
         # a copy that raised its floor has no count below it (-1); it is a copy with many

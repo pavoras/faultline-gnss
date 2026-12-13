@@ -323,7 +323,50 @@ def ring_lists(xyz, inner_km=RING_DEFAULT["inner_km"], outer_km=RING_DEFAULT["ou
     return indptr, indices
 
 
-def ring_median(values, rings, min_sites=RING_DEFAULT["min_sites"], threads=1, width=64):
+def in_box(lat, lon, box):
+    """Bool mask of the points inside a latitude-longitude box.
+
+    box : (lat_min, lat_max, lon_min, lon_max) in degrees, edges included;
+        longitudes are taken in [-180, 180), and a box with lon_min > lon_max
+        crosses the date line.
+    """
+    lat = np.asarray(lat, dtype=np.float64)
+    lon = (np.asarray(lon, dtype=np.float64) + 180.0) % 360.0 - 180.0
+    lat0, lat1, lon0, lon1 = (float(x) for x in box)
+    lon0, lon1 = ((lon0 + 180.0) % 360.0 - 180.0, (lon1 + 180.0) % 360.0 - 180.0)
+    if not lat0 <= lat1:
+        raise ValueError("box: lat_min must not exceed lat_max")
+    ok_lon = (lon >= lon0) & (lon <= lon1) if lon0 <= lon1 else (lon >= lon0) | (lon <= lon1)
+    return (lat >= lat0) & (lat <= lat1) & ok_lon
+
+
+def centre_members(members, centres):
+    """Member lists with every row that is not a centre emptied (-1).
+
+    A neighbourhood with an emptied row has no valid site and is never
+    evaluated, so the detections of a field are then exactly those of the
+    centres (each detection depends only on its own row of members).
+    """
+    m = np.array(members, dtype=np.int32, copy=True)
+    m[~np.asarray(centres, dtype=bool)] = -1
+    return m
+
+
+def zone_of_centres(members, centres):
+    """Bool mask of the sites that are members of a centre's neighbourhood
+    (any kind); the centres themselves are members of their own.
+
+    members : dict name -> member array (n_sites, size), -1 = none
+    """
+    centres = np.asarray(centres, dtype=bool)
+    zone = centres.copy()
+    for m in members.values():
+        used = np.asarray(m)[centres]
+        zone[used[used >= 0]] = True
+    return zone
+
+
+def ring_median(values, rings, min_sites=RING_DEFAULT["min_sites"], threads=1, width=64, rows=None):
     """Median of `values` over the ring of every site, column by column.
 
     values : float (n_sites, T), NaN where invalid. Columns are independent.
@@ -332,6 +375,10 @@ def ring_median(values, rings, min_sites=RING_DEFAULT["min_sites"], threads=1, w
     rings : (indptr, indices) from `ring_lists`
     threads : number of threads (the result does not depend on it)
     width : number of columns worked on together
+    rows : None (every site) or a bool mask (n_sites,) of the sites whose
+        ring median is wanted; the other rows are NaN. The ring members are
+        all sites whatever `rows` says, so a wanted row is the same as
+        without `rows`.
     Returns float32 (n_sites, T): the exact median of the valid ring values;
     NaN where fewer than `min_sites` ring sites are valid in that column or
     where the site's own value is invalid.
@@ -342,19 +389,24 @@ def ring_median(values, rings, min_sites=RING_DEFAULT["min_sites"], threads=1, w
     """
     values = np.asarray(values, dtype=np.float32)
     n, n_col = values.shape
+    if rows is not None:
+        rows = np.asarray(rows, dtype=bool)
+        if rows.shape != (n,):
+            raise ValueError("rows must be a bool mask with one entry per site")
     out = np.full((n, n_col), np.nan, dtype=np.float32)
     for c0 in range(0, n_col, max(int(width), 1)):
         c1 = min(c0 + max(int(width), 1), n_col)
-        _ring_median_block(values[:, c0:c1], rings, int(min_sites), int(threads), out[:, c0:c1])
+        _ring_median_block(values[:, c0:c1], rings, int(min_sites), int(threads), out[:, c0:c1], rows)
     return out
 
 
-def _ring_median_block(values, rings, min_sites, threads, out):
+def _ring_median_block(values, rings, min_sites, threads, out, rows=None):
     n, n_col = values.shape
     finite = np.isfinite(values)
     sub = np.flatnonzero(finite.any(axis=1))
     if sub.size < min_sites or n_col == 0:
         return
+    todo = sub if rows is None else sub[rows[sub]]           # the ring members stay all of `sub`
     pos = np.full(n, -1, dtype=np.int64)
     pos[sub] = np.arange(sub.size)
     xt = np.ascontiguousarray(values[sub].T)               # (T, sites with data in this block)
@@ -381,11 +433,11 @@ def _ring_median_block(values, rings, min_sites, threads, out):
             med[nv < min_sites] = np.nan
             out[i, a:b] = med
 
-    if threads > 1 and sub.size >= 8 * threads:
+    if threads > 1 and todo.size >= 8 * threads:
         with ThreadPoolExecutor(threads) as pool:          # sorting releases the interpreter lock
-            list(pool.map(work, np.array_split(sub, 8 * threads)))
+            list(pool.map(work, np.array_split(todo, 8 * threads)))
     else:
-        work(sub)
+        work(todo)
     out[~finite] = np.nan
 
 

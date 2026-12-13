@@ -87,6 +87,22 @@ the copies with whole-year shifts move the scored values and are not scored
 again (a shift keeps the values of a site, apart from those shifted out of
 its record). The thresholds keep their values and are then in units of the
 scored statistic. One output directory holds one choice of scores.
+Regional runs (`--region LAT_MIN,LAT_MAX,LON_MIN,LON_MAX`): detections
+(of the real field and of every copy) are made only for the neighbourhoods
+centred on sites inside the box (edges included, longitudes in [-180, 180),
+LON_MIN > LON_MAX crosses the date line), and the ring median and the pass-B
+scaling are computed only for the sites that are members of these
+neighbourhoods (pass B is NaN at all other sites; pass A is computed
+everywhere). A detection depends only on the z of its members, and the ring
+median of a site uses the R of all sites in its ring, so the detections of
+the centres are identical to those of a run without `--region` on the same
+stations above the higher of the two floors (a floor raised by
+`--max-detections` depends on the number of detections of the whole field,
+so a regional run can keep a lower floor). The input must hold all stations within the largest ring radius
+plus 300 km of the box, else the ring medians near the box edge differ from
+a global run. What is not identical: the copies (they are made from the
+regional field, with pass B NaN outside the member sites) and pooled normal
+scores of pass B (`--score pooled`: one map over the sites that have values).
 The N2 level is to be used only with the correction measured by
 scripts/lineA_reference_check.py on the coverage of the run (see
 faultline.reference). An N2 copy needs, besides its three output
@@ -184,8 +200,16 @@ class Context:
         self.run, self.out, self.settings = run, out, settings
         self.thresholds = {k: np.asarray(v, dtype=np.float64) for k, v in settings["thresholds"].items()}
         self.members = {name: np.load(os.path.join(out, "members_%s.npy" % name)) for name in ns.NEIGHBOURHOODS}
-        self.neighbourhoods = {name: ns.Neighbourhood(name, m) for name, m in self.members.items()}
         self.n_sites = len(self.members["local"])
+        self.centres, self.zone = None, None
+        if settings.get("region") is not None:                  # `--region`: detections at centres in the box
+            _, lat, lon = read_stations(run)
+            sites = ns.Sites(lat, lon)
+            self.centres = ns.in_box(sites.lat, sites.lon, settings["region"])
+            self.zone = ns.zone_of_centres(self.members, self.centres)
+        self.neighbourhoods = {name: ns.Neighbourhood(name, m if self.centres is None
+                                                      else ns.centre_members(m, self.centres))
+                               for name, m in self.members.items()}
         self._gap_models = {}
 
     def lag_in(self, lag):
@@ -277,6 +301,8 @@ def _fields_key(ctx, lag, passes, rings_cfg):
            "n_sites": ctx.n_sites, "source_mtime": os.path.getmtime(src), "source_bytes": os.path.getsize(src)}
     if ctx.score != "none":                                     # absent without scores: stored fields stay valid
         key.update(score=ctx.score, score_rules=sc.SCORE_RULES)
+    if ctx.settings.get("region") is not None:                  # likewise
+        key.update(region=[float(x) for x in ctx.settings["region"]])
     return key
 
 
@@ -339,7 +365,8 @@ def build_fields(ctx, sites, lag, passes, ring_config, ring_cache, force=False, 
                 for c in (COMPONENTS.index(name) for name in comps):
                     n_valid[g] += int(np.isfinite(r_site[c]).sum())
                     if g in rings:
-                        med = ns.ring_median(r_site[c], rings[g], rings_cfg[g]["min_sites"], threads)
+                        med = ns.ring_median(r_site[c], rings[g], rings_cfg[g]["min_sites"], threads,
+                                             rows=ctx.zone)
                     else:
                         med = np.full(r_site[c].shape, np.nan, dtype=np.float32)
                     n_ring[g] += int(np.isfinite(med).sum())
@@ -733,6 +760,9 @@ def main(argv=None):
                     help="statistics on rank-based normal scores: per site and component, clipped at %g (site), "
                          "or one map per component for all sites, clipped at %g (pooled); none = on z"
                          % (sc.SCORE_CLIP["site"], sc.SCORE_CLIP["pooled"]))
+    ap.add_argument("--region", default=None,
+                    help="LAT_MIN,LAT_MAX,LON_MIN,LON_MAX: detections only of neighbourhoods centred on sites "
+                         "in this box, and pass B only at their member sites (identical values there)")
     ap.add_argument("--force", action="store_true")
     args = ap.parse_args(argv)
 
@@ -766,6 +796,15 @@ def main(argv=None):
         settings["score"] = args.score
     if args.gap_members != "regional":
         settings["gap_members"] = args.gap_members
+    if args.region:
+        try:
+            box = [float(x) for x in args.region.split(",")]
+            if len(box) != 4:
+                raise ValueError
+            ns.in_box([0.0], [0.0], box)
+        except ValueError:
+            ap.error("--region must be LAT_MIN,LAT_MAX,LON_MIN,LON_MAX with LAT_MIN <= LAT_MAX")
+        settings["region"] = box
     split =bool(set(ref.SPLIT_FORMS) & {settings["n1_rescale"], settings["n2_rescale"]})
     split_limit = ref.SPLIT_LIMIT if split else None
     mixed = other_forms(out, settings, [(lag, pas) for lag in lags for pas in passes] if args.force else ())
@@ -793,7 +832,11 @@ def main(argv=None):
         "ring_config": ring_config, "max_detections": args.max_detections,
         "score": args.score, "score_rules": sc.SCORE_RULES if args.score != "none" else None,
         "gap_members": args.gap_members,
+        "region": settings.get("region"),
     }
+    if ctx.centres is not None:
+        summary["region_centre_sites"] = int(ctx.centres.sum())
+        summary["region_pass_b_sites"] = int(ctx.zone.sum())
     station_json = os.path.join(run, "station_stage.json")
     if os.path.isfile(station_json):
         with open(station_json, "rb") as f:
