@@ -1,0 +1,110 @@
+{
+ "settings": {
+  "min_mag": 6.0,
+  "max_depth_km": 60.0,
+  "catalogue_min_mag": 5.0,
+  "r_signal_km": 200.0,
+  "n_signal_max": 50,
+  "n_signal_min": 3,
+  "colocate_km": 2.0,
+  "ring_in_km": 250.0,
+  "ring_out_km": 1000.0,
+  "n_ring_max": 40,
+  "n_ring_min": 5,
+  "windows": [
+   7,
+   30,
+   90,
+   180
+  ],
+  "block_divisor": 8.0,
+  "ref_span_factor": 3.0,
+  "ref_span_min": 365,
+  "clean_k": 5.0,
+  "stress_drop_pa": 100000.0,
+  "phi_ref": 0.01,
+  "min_top_depth_m": 1000.0,
+  "mechanism": "proxy",
+  "n_controls": 20,
+  "min_controls": 10,
+  "max_candidates_factor": 10,
+  "doy_halfwidth": 30,
+  "control_end_max": 58119,
+  "min_weight_frac": 0.5,
+  "pre_event_guard_days": 365,
+  "guard_min_mag": 6.0,
+  "guard_extra_km": 100.0,
+  "r0_cap_km": 2000.0,
+  "block_disp_mm": 1.0,
+  "sigma_floor_mm": [
+   0.3,
+   0.3,
+   1.0
+  ],
+  "min_sigma_values": 8,
+  "clip_z": 6.0,
+  "shapes": [
+   "ramp",
+   "exp"
+  ],
+  "exp_tau_fraction": 0.25,
+  "phi_levels": [
+   0.0001,
+   0.00017782794100389227,
+   0.00031622776601683794,
+   0.0005623413251903491,
+   0.001,
+   0.0017782794100389228,
+   0.0031622776601683794,
+   0.005623413251903491,
+   0.01,
+   0.01778279410038923,
+   0.03162277660168379,
+   0.05623413251903491,
+   0.1,
+   0.1778279410038923,
+   0.31622776601683794,
+   0.5623413251903491,
+   1.0,
+   1.7782794100389228,
+   3.1622776601683795,
+   5.623413251903491,
+   10.0
+  ],
+  "s_max": 0.1,
+  "n_draws": 4000,
+  "alphas": [
+   0.01,
+   0.05
+  ],
+  "power_targets": [
+   0.5,
+   0.8
+  ],
+  "seed": 20261213
+ },
+ "catalogue": "D:\\Faultline\\raw\\catalogs\\comcat\\comcat_M5_19940101_20261212_retr20261212T011518Z.csv",
+ "catalogue_rows_before_lock": 42127,
+ "earthquakes_before_lock": 42058,
+ "selected_events": 3000,
+ "stations_with_prelock_data": 19493,
+ "equipment_step_stations": 5406,
+ "counts": {
+  "7": {
+   "eligible": 562,
+   "eligible_and_clean": 46
+  },
+  "30": {
+   "eligible": 559,
+   "eligible_and_clean": 42
+  },
+  "90": {
+   "eligible": 545,
+   "eligible_and_clean": 26
+  },
+  "180": {
+   "eligible": 510,
+   "eligible_and_clean": 21
+  }
+ }
+}

@@ -1,0 +1,27 @@
+W=7 d: 38 events, null sd 0.00695, max share 0.10
+  N=5 phi50(a=0.01, median over subsets): cap ramp 1.99, cap exp 2.37, nocap ramp 0.0408, nocap exp 0.0496
+  N=10 phi50(a=0.01, median over subsets): cap ramp 1.13, cap exp 1.36, nocap ramp 0.0101, nocap exp 0.0122
+  N=20 phi50(a=0.01, median over subsets): cap ramp 0.0638, cap exp 0.0757, nocap ramp 0.00598, nocap exp 0.00732
+  N=38 phi50(a=0.01, median over subsets): cap ramp 0.0183, cap exp 0.0223, nocap ramp 0.00444, nocap exp 0.00583
+  ramp: preslip Mw median 5.24 (p10-p90 4.91-5.94), max-station signal 0.11 mm
+  exp: preslip Mw median 5.30 (p10-p90 4.97-6.00), max-station signal 0.13 mm
+W=30 d: 35 events, null sd 0.00668, max share 0.10
+  N=5 phi50(a=0.01, median over subsets): cap ramp 0.813, cap exp 0.949, nocap ramp 0.0265, nocap exp 0.034
+  N=10 phi50(a=0.01, median over subsets): cap ramp 0.857, cap exp 1.1, nocap ramp 0.0194, nocap exp 0.0225
+  N=20 phi50(a=0.01, median over subsets): cap ramp 0.0466, cap exp 0.0589, nocap ramp 0.00615, nocap exp 0.00704
+  N=35 phi50(a=0.01, median over subsets): cap ramp 0.0171, cap exp 0.0206, nocap ramp 0.0046, nocap exp 0.00579
+  ramp: preslip Mw median 5.22 (p10-p90 4.86-5.84), max-station signal 0.11 mm
+  exp: preslip Mw median 5.28 (p10-p90 4.92-5.90), max-station signal 0.14 mm
+W=90 d: 21 events, null sd 0.0117, max share 0.10
+  N=5 phi50(a=0.01, median over subsets): cap ramp 1.73, cap exp 2.1, nocap ramp 0.0241, nocap exp 0.0304
+  N=10 phi50(a=0.01, median over subsets): cap ramp 1.15, cap exp 1.33, nocap ramp 0.0143, nocap exp 0.0185
+  N=20 phi50(a=0.01, median over subsets): cap ramp 0.0378, cap exp 0.0444, nocap ramp 0.00106, nocap exp 0.00147
+  N=21 phi50(a=0.01, median over subsets): cap ramp 0.0323, cap exp 0.0384, nocap ramp 0.00103, nocap exp 0.00145
+  ramp: preslip Mw median 5.41 (p10-p90 5.11-5.91), max-station signal 0.39 mm
+  exp: preslip Mw median 5.46 (p10-p90 5.16-5.96), max-station signal 0.46 mm
+W=180 d: 15 events, null sd 0.0228, max share 0.10
+  N=5 phi50(a=0.01, median over subsets): cap ramp 0.369, cap exp 0.416, nocap ramp 0.0657, nocap exp 0.0771
+  N=10 phi50(a=0.01, median over subsets): cap ramp 0.257, cap exp 0.32, nocap ramp 0.0121, nocap exp 0.0138
+  N=15 phi50(a=0.01, median over subsets): cap ramp 0.0624, cap exp 0.0733, nocap ramp 0.0118, nocap exp 0.0137
+  ramp: preslip Mw median 5.60 (p10-p90 5.28-6.06), max-station signal 0.74 mm
+  exp: preslip Mw median 5.64 (p10-p90 5.32-6.10), max-station signal 0.86 mm
