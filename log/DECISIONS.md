@@ -232,7 +232,7 @@ Decisions:
 ## D022 (2026-12-13) Line A's calibrated tier is suspended; Line A reports tier 2 only
 
 Context: tier 1 needed check (d) of D019 on the real tuning data before it could count (D021 point 5). A rule for (d) was drafted and reviewed, revised, and then run on synthetic fields with a real coverage pattern before any real data were used (T014). The rule cannot validate. The pass conditions are out of reach at the size of a block of sites: the shift in E that would matter is about as large as the scatter of E between blocks. A synthetic null built from many realisations per block (the only other route found) would cost more than 100 hours of computing with no shown power. Another reading of the controls was considered and rejected:
-- "The copies underestimate their own error." This is not established: with 8 copies the expected root mean square of the null z values is about 1.2, near the 1.6 seen, and only two realisations were run.
+- "The copies underestimate their own error." This is not established: with 8 copies the expected root mean square of the null z values is already about 1.2 rather than 1, which explains part of the 1.6 seen, and only two realisations were run.
 - The calibration at the 99.99th percentile cannot be established for groups of about 1000 sites at all.
 
 Decisions:
