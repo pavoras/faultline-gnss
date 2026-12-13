@@ -203,3 +203,28 @@ Decisions:
 3. The rule of D019 3(a) is not changed after seeing T012. Whether the classification should use the field-to-field scatter instead of the jackknife error is a separate question. It is decided on grounds independent of any outcome, and only before a run it would apply to.
 4. The pooled variant stays chosen. The review found no evidence for or against it.
 5. Recall under the repaired gap model is measured, because copies that are stricter lower the sensitivity (D019 3(b)).
+
+## D021 (2026-12-13) After the review of T013: where Line A may have a calibrated tier, read strictly
+
+Context: T013 (the T012 battery rerun with the gap model of D020) passes check (a) of D019 at every lag for both variants. An independent review of the run found:
+- The pre-written line was followed. The arguments match T012 except the gap flag, with no tuning. The summary recomputes independently, a rerun is byte-identical, and there is no leak between the gap model and the tested values.
+- Four limits:
+  1. Check (c) names the criterion per row (D018 point 2) but not how many failing rows fail a lag. Failing rows:
+     - lags 3 to 60: 0 to 3 of 120 per lag and variant;
+     - lag 120: 9 of 240 per site, all at 99.999; 50 of 240 pooled, spread over 99.99 and 99.999;
+     - lag 240: most rows at 20 events fail in both variants;
+     - lag 480: fails widely.
+  2. The choice rule for the variant does not look at (c). Pooled, the chosen variant, is the worse one under (c) at lags 120 and 240.
+  3. Under heavy-tailed noise the copies are much stricter than the minimum ratios suggest. The median event ratio of copies to field is 1.4 to 2.0, 2 to 4 and 2 to 10 at the 99.9th, 99.99th and 99.999th percentiles. Recall of height-4 events under M7 at lag 7 is 0.83 with the raw statistic and 0.41 at the copies' level.
+  4. One dense geometry was tested: 393 of 400 sites have the full 60 members within 300 km.
+
+Decisions:
+1. Where a reading of (c) is open, the stricter reading holds. This reading was chosen after seeing T013, so it is used only to deny a calibrated level, never to grant one.
+2. Tier 1 may go on to check (d) for the pooled variant (unchanged; the choice rule of D019 stands and is not reopened) at:
+   - lags 3, 7, 14, 30 and 60, all percentiles;
+   - lag 120 at the 99.9th percentile only.
+   Lags 120 above 99.9, 240 and 480 are tier 2 only.
+   For every future battery, (c) at a lag, variant and percentile fails if more than 5 % of its rows fail. This rule is written here before the runs it will apply to.
+3. Tier 1 applies only to sites whose 300 km neighbourhood holds the full 60 gap-model members. Sparser sites are tier 2 only, until a battery on a sparse coverage pattern, written before its runs, passes (a) and (c).
+4. Tier 1 is conservative under heavy-tailed noise, and its levels are an upper bound on the false-alarm rate there. Its recall loss goes into the completeness statement. Tier 2, the raw statistic ranked per lag and neighbourhood, remains the search's main sensitivity, as D019 intended.
+5. No lag has tier 1 until (d) on the tuning data (before 2018) passes. The rule for (d), including its limit on the volatility diagnostic E, is written in the ledger before (d) is run.
