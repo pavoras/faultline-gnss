@@ -256,6 +256,30 @@ def summary(out, test="T012"):
                             cells.append("%.2f/%.2f" % tuple(vals))
                     lines.append("lag %3d %-2s h%g d%g %-6s %s | %s" % (lag, m, h, dur, v, " ".join(cells[:3]),
                                                                        " ".join(cells[3:])))
+    # recall at the level of the copies (the level a detection is judged against), 6 events
+    lines.append("")
+    lines.append("recall at the copies' level, 6 events, 99.999 / 99.99 (local | regional): C1H C2H all")
+    res["recall_copies"] = []
+    for lag in RECALL_LAGS:
+        for m in ("M1", "M7"):
+            for (h, dur) in RECALL_SHAPES:
+                for v in ("none",) + VARIANTS:
+                    name = "%s_%s_lag%d_s11_h%g_d%g" % (m, v, lag, h, dur)
+                    if name not in runs:
+                        continue
+                    cells = []
+                    for nb in ("local", "regional"):
+                        for st in ("C1H", "C2H", "all"):
+                            x = {r["percentile"]: r for r in runs[name][2] if r["neighbourhood"] == nb
+                                 and r["statistic"] == st and r["events_per_field"] == "6"}
+                            vals = [num(x[p]["recall_plain"]) if p in x and "recall_plain" in x[p] else float("nan")
+                                    for p in ("99.999", "99.99")]
+                            res["recall_copies"].append({"lag": lag, "model": m, "variant": v, "height": h,
+                                                         "duration_lags": dur, "neighbourhood": nb, "statistic": st,
+                                                         "recall_99.999": vals[0], "recall_99.99": vals[1]})
+                            cells.append("%.2f/%.2f" % tuple(vals))
+                    lines.append("lag %3d %-2s h%g d%g %-6s %s | %s" % (lag, m, h, dur, v, " ".join(cells[:3]),
+                                                                       " ".join(cells[3:])))
     # (c) the recall criterion of D018 (b), M2 and M7, 6 and 20 events
     lines.append("")
     lines.append("recall criterion D018 (b): rows met / rows judged (6 events, 20 events)")
