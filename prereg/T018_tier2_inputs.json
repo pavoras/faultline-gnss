@@ -1,0 +1,281 @@
+{
+ "code_commit": "bc25c12aa01ae889dbc976af34a28a7aea1227be",
+ "settings": {
+  "cutoff": "2018-01-01",
+  "regions": {
+   "cascadia": [
+    40.0,
+    50.5,
+    -128.0,
+    -120.0
+   ],
+   "swjapan": [
+    31.0,
+    36.0,
+    130.0,
+    139.0
+   ],
+   "hawaii": [
+    18.5,
+    20.5,
+    -156.5,
+    -154.5
+   ],
+   "ceurope": [
+    46.0,
+    54.0,
+    4.0,
+    16.0
+   ]
+  },
+  "lags": [
+   3,
+   7,
+   14,
+   30,
+   60,
+   120,
+   240,
+   480
+  ],
+  "primary_lags": [
+   3,
+   7,
+   14,
+   30,
+   60,
+   120
+  ],
+  "buffer_km": 2800.0,
+  "min_years": 3.0,
+  "sy_per_k": 100.0,
+  "k_min": 10,
+  "ladder_step": 0.01,
+  "coarse_every": 16,
+  "match_km": 100.0,
+  "span_factor": 1.5,
+  "catalogue_tol_days": 5,
+  "eligible_min_sites": 3,
+  "shift_years": [
+   -5,
+   -4,
+   -3,
+   -2,
+   -1,
+   1,
+   2,
+   3,
+   4,
+   5
+  ],
+  "earthquake_before_days": 365,
+  "season_days": 30,
+  "season_min_others": 3,
+  "top_print": 10
+ },
+ "K": {
+  "cascadia": 44,
+  "swjapan": 118,
+  "hawaii": 10,
+  "ceurope": 63
+ },
+ "passes": {
+  "cascadia": [
+   "A",
+   "B"
+  ],
+  "swjapan": [
+   "A",
+   "B"
+  ],
+  "hawaii": [
+   "A"
+  ],
+  "ceurope": [
+   "A",
+   "B"
+  ]
+ },
+ "commands": {
+  "cascadia": [
+   [
+    "python.exe",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\scripts\\lineA_station_stage.py",
+    "--out",
+    "D:\\Faultline\\runs\\T018_tier2\\cascadia\\station",
+    "--kernel",
+    "d2",
+    "--stations",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T018_tier2\\stations_cascadia.txt",
+    "--end",
+    "2018-01-01",
+    "--processes",
+    "4"
+   ],
+   [
+    "python.exe",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\scripts\\lineA_network_stage.py",
+    "--run",
+    "D:\\Faultline\\runs\\T018_tier2\\cascadia\\station\\d2",
+    "--out",
+    "D:\\Faultline\\runs\\T018_tier2\\cascadia\\network",
+    "--lags",
+    "3,7,14,30,60,120,240,480",
+    "--passes",
+    "A,B",
+    "--threads",
+    "4",
+    "--ring-config",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T004_cm_scale\\ring_config.json",
+    "--region=40,50.5,-128,-120"
+   ]
+  ],
+  "swjapan": [
+   [
+    "python.exe",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\scripts\\lineA_station_stage.py",
+    "--out",
+    "D:\\Faultline\\runs\\T018_tier2\\swjapan\\station",
+    "--kernel",
+    "d2",
+    "--stations",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T018_tier2\\stations_swjapan.txt",
+    "--end",
+    "2018-01-01",
+    "--processes",
+    "4"
+   ],
+   [
+    "python.exe",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\scripts\\lineA_network_stage.py",
+    "--run",
+    "D:\\Faultline\\runs\\T018_tier2\\swjapan\\station\\d2",
+    "--out",
+    "D:\\Faultline\\runs\\T018_tier2\\swjapan\\network",
+    "--lags",
+    "3,7,14,30,60,120,240,480",
+    "--passes",
+    "A,B",
+    "--threads",
+    "4",
+    "--ring-config",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T004_cm_scale\\ring_config.json",
+    "--region=31,36,130,139"
+   ]
+  ],
+  "hawaii": [
+   [
+    "python.exe",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\scripts\\lineA_station_stage.py",
+    "--out",
+    "D:\\Faultline\\runs\\T018_tier2\\hawaii\\station",
+    "--kernel",
+    "d2",
+    "--stations",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T018_tier2\\stations_hawaii.txt",
+    "--end",
+    "2018-01-01",
+    "--processes",
+    "4"
+   ],
+   [
+    "python.exe",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\scripts\\lineA_network_stage.py",
+    "--run",
+    "D:\\Faultline\\runs\\T018_tier2\\hawaii\\station\\d2",
+    "--out",
+    "D:\\Faultline\\runs\\T018_tier2\\hawaii\\network",
+    "--lags",
+    "3,7,14,30,60,120,240,480",
+    "--passes",
+    "A",
+    "--threads",
+    "4",
+    "--ring-config",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T004_cm_scale\\ring_config.json",
+    "--region=18.5,20.5,-156.5,-154.5"
+   ]
+  ],
+  "ceurope": [
+   [
+    "python.exe",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\scripts\\lineA_station_stage.py",
+    "--out",
+    "D:\\Faultline\\runs\\T018_tier2\\ceurope\\station",
+    "--kernel",
+    "d2",
+    "--stations",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T018_tier2\\stations_ceurope.txt",
+    "--end",
+    "2018-01-01",
+    "--processes",
+    "4"
+   ],
+   [
+    "python.exe",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\scripts\\lineA_network_stage.py",
+    "--run",
+    "D:\\Faultline\\runs\\T018_tier2\\ceurope\\station\\d2",
+    "--out",
+    "D:\\Faultline\\runs\\T018_tier2\\ceurope\\network",
+    "--lags",
+    "3,7,14,30,60,120,240,480",
+    "--passes",
+    "A,B",
+    "--threads",
+    "4",
+    "--ring-config",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T004_cm_scale\\ring_config.json",
+    "--region=46,54,4,16"
+   ]
+  ]
+ },
+ "out": "D:\\Faultline\\runs\\T018_tier2",
+ "run_log": "D:\\Faultline\\runs\\T018_tier2.runlog.jsonl",
+ "files": {
+  "catalogue_cascadia": {
+   "path": "D:\\Faultline\\raw\\catalogues\\T018\\cascadia.csv",
+   "sha256": "960d98f0a679e82e9626a0ebc7bcd6938079e7d1c25f386c547a0443abbe544e"
+  },
+  "catalogue_hawaii": {
+   "path": "D:\\Faultline\\raw\\catalogues\\T018\\hawaii.csv",
+   "sha256": "087c2f0f553ab10abbad4cb41172c2573414f10babd70eb72bb236c07371f2fd"
+  },
+  "catalogue_swjapan": {
+   "path": "D:\\Faultline\\raw\\catalogues\\T018\\swjapan.csv",
+   "sha256": "19be2b98ece9d6d0373cea27e1ca43aca1b4c2007bc88d82d45a9cca3c6090e7"
+  },
+  "k_values": {
+   "path": "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T018_tier2\\k_values.json",
+   "sha256": "e08fd09a50a247e2020ad72b5075dc3d8fbe31452d555d2772e08ff61581308f"
+  },
+  "quality": {
+   "path": "D:\\Faultline\\derived\\station_quality.csv",
+   "sha256": "2a36119267bc370e4ef1817a805c6eafd8020a240e38c24b42e1759d025e4c89"
+  },
+  "ring_config": {
+   "path": "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T004_cm_scale\\ring_config.json",
+   "sha256": "b14481157e65c7427bc20715122c35ddfb2f2f1f8e7de58a6bd22f200a692caa"
+  },
+  "stations_cascadia": {
+   "path": "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T018_tier2\\stations_cascadia.txt",
+   "sha256": "d663e14f652893ae00bdfe910fe0c5daaa6b9dbb9562d76452aaeee6278621c3"
+  },
+  "stations_ceurope": {
+   "path": "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T018_tier2\\stations_ceurope.txt",
+   "sha256": "32c5d88ae65115488a882c009f5f4751db52e1e844fb3018fd87652f59302e69"
+  },
+  "stations_hawaii": {
+   "path": "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T018_tier2\\stations_hawaii.txt",
+   "sha256": "4bc0a4f4502b2409e7b9e60299bc3f1147fb9c120e18af40c8a4d22e49271e16"
+  },
+  "stations_swjapan": {
+   "path": "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T018_tier2\\stations_swjapan.txt",
+   "sha256": "d1ae111840839b03c0451732e3b7f55a36460ff55e3c5f833790ed7c8c2094f1"
+  },
+  "steps": {
+   "path": "D:\\Faultline\\raw\\ngl\\meta\\steps.txt",
+   "sha256": "562afb1481ab290224b4b157c182d3e51835cd305493e8ad0c4b135580ecefb5"
+  }
+ }
+}
