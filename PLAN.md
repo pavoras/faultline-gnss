@@ -70,7 +70,7 @@ Search the daily GNSS station position time series of the Nevada Geodetic Labora
 | 1 | Line A detector, null calibration, injections, known events in tuning regions | Recovery curves and chance counts for tuning regions; negative controls pass |
 | 2 | Freeze; global run; attribution | Catalogue of events with attribution; counts against chance expectation |
 | 3 | Vetting of unexplained events; sensitivity map | Dossiers; survivors or a documented null |
-| B1 | Line B exploration: hypotheses not using Line A output start at once (D019); those using it after step 2 | Hypotheses written or "nothing worth testing" documented |
+| B1 | Line B exploration: hypotheses not using Line A output start at once (D019); those using it after step 2. Preslip stack done and closed (T016 power, T017 pre-registered bound; D023). Next: base rate of long-term reversals of motion; alarm test of earthquake rates against Line A transients after Line A is frozen; later an afterslip census and seasonal modulation (D023) | Hypotheses written or "nothing worth testing" documented |
 | B2 | Pre-registration, hold-out test | One run, reported |
 | C | Line C looks, as time allows, after step 0 | Notes; hypotheses passed on |
 | 4 | Write-up | Manuscript(s), public code and catalogue |
