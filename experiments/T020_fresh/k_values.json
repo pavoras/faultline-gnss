@@ -1,0 +1,115 @@
+{
+ "rule": "K = max(10, round(SY / 100)); SY = data years before 2019-01-01 of stations in the box with a span of at least 3 years; pass B if at least 50 stations lie 400 to 1500 km from the box",
+ "quality_sha256": "2a36119267bc370e4ef1817a805c6eafd8020a240e38c24b42e1759d025e4c89",
+ "regions": {
+  "guerrero_oaxaca": {
+   "box": [
+    15.5,
+    18.5,
+    -102.0,
+    -95.0
+   ],
+   "stations_counted": 30,
+   "station_years": 139.885,
+   "K": 10,
+   "k_values": [
+    5,
+    10,
+    20
+   ],
+   "input_stations": 4586,
+   "ring_stations_400_1500_km": 581,
+   "passes": [
+    "A",
+    "B"
+   ]
+  },
+  "hikurangi": {
+   "box": [
+    -42.5,
+    -37.5,
+    173.5,
+    179.5
+   ],
+   "stations_counted": 152,
+   "station_years": 1652.37,
+   "K": 17,
+   "k_values": [
+    9,
+    17,
+    34
+   ],
+   "input_stations": 815,
+   "ring_stations_400_1500_km": 16,
+   "passes": [
+    "A"
+   ]
+  },
+  "alaska": {
+   "box": [
+    58.0,
+    62.5,
+    -155.0,
+    -146.0
+   ],
+   "stations_counted": 71,
+   "station_years": 777.793,
+   "K": 10,
+   "k_values": [
+    5,
+    10,
+    20
+   ],
+   "input_stations": 1784,
+   "ring_stations_400_1500_km": 164,
+   "passes": [
+    "A",
+    "B"
+   ]
+  },
+  "boso": {
+   "box": [
+    34.0,
+    36.0,
+    139.5,
+    141.5
+   ],
+   "stations_counted": 48,
+   "station_years": 1022.292,
+   "K": 10,
+   "k_values": [
+    5,
+    10,
+    20
+   ],
+   "input_stations": 2018,
+   "ring_stations_400_1500_km": 925,
+   "passes": [
+    "A",
+    "B"
+   ]
+  },
+  "central_us_control": {
+   "box": [
+    41.0,
+    46.0,
+    -98.0,
+    -91.0
+   ],
+   "stations_counted": 244,
+   "station_years": 1762.565,
+   "K": 18,
+   "k_values": [
+    9,
+    18,
+    36
+   ],
+   "input_stations": 8004,
+   "ring_stations_400_1500_km": 3792,
+   "passes": [
+    "A",
+    "B"
+   ]
+  }
+ }
+}
