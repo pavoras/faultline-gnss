@@ -7,6 +7,7 @@ Subcommands
             settings, the seasonal layers, the variants, K per region, the
             passes, the criteria, the injection cases, the network-stage
             commands of P and A1, the output folder, the run log, and the
+            C2 judged set (fixed from the T018 results alone), the
             sha256 of the T018 files reused (checked against
             `prereg/T018_tier2_inputs.json`), of the T018 results file and of
             two manifests (path, bytes, sha256 per file) written to
@@ -22,9 +23,13 @@ Subcommands
             not exist. Then: the network stage of P (both seasonal layers)
             and A1 (layer 1) per region from the T018 station-stage output;
             the tier-2 diagnostic of the variants P, A1, A0 and A2; the
-            saturation rule, C1, C2 and the decision; the injection cases;
-            the capped summary is printed only when everything is computed
-            and is stored with the full results (never overwritten).
+            injection cases (with a check that the injection path's
+            amplitude-0 top K equals the main run's); C1, C2 and the
+            outcome ('P adopted' or 'rework'; A1, A0 and A2 are described
+            only). The run log's result line (with the sha256 of the result
+            files) is written before the result files; the capped summary is
+            printed only when everything is computed and is stored with the
+            full results (never overwritten).
 
 Variants: P = both layers, rules R; A1 = layer 1, R; A0 = the T018 network
 output, R; A2 = P's network output with the T018 rules (and the per-shift
@@ -37,6 +42,7 @@ is read; the slow-slip lists of T018 are matched as in T018.
 """
 import argparse
 import csv
+import hashlib
 import io
 import json
 import math
@@ -97,18 +103,24 @@ C2_STEP = 0.11
 C2_MEDIAN_MIN = -0.06
 C2_NET_MIN = 3
 C2_NET_SHARE = 0.25
-CRITERIA = {"saturation_baseline_max": SATURATION_MAX, "saturation_min_judged_share": SATURATION_MIN_SHARE,
-            "saturation_from": ["P", "T018"],
+C2_SATURATED_SHARE = 0.25
+CRITERIA = {"C2_judged_set": {"from": "T018 alone", "baseline_mean_max": SATURATION_MAX,
+                              "lag_min_judged_share": SATURATION_MIN_SHARE,
+                              "rule": "a stream (lag, pass, statistic) of a C2 lag is judged if its T018 mean shift "
+                                      "baseline at K is known and <= 0.5 and its T018 excess is known; a lag is "
+                                      "judged if at least half of its streams are; the list is fixed in the inputs "
+                                      "file (c2_judged) before the run"},
             "C1": {"lags": list(C1_LAGS), "winter_months": list(WINTER), "grid_share": GRID_WINTER_SHARE,
-                   "max_share": C1_MAX, "over_correction_below": C1_OVER,
-                   "injection_rules_in_C1": ["NY", "LG"], "injection_rules_apply_to": ["P", "A2"]},
+                   "max_share": C1_MAX, "over_correction_below": C1_OVER},
             "C2": {"regions": {k: list(v) for k, v in C2_LAGS.items()}, "step": C2_STEP,
                    "median_min": C2_MEDIAN_MIN, "net_losses_min": C2_NET_MIN, "net_losses_share": C2_NET_SHARE,
+                   "saturated_in_variant": "baseline mean at K above 0.5 or unknown in the variant; such a "
+                                           "judged stream keeps its d where the excess is known",
+                   "saturated_max_share": C2_SATURATED_SHARE,
                    "no_judged_streams": "C2 does not hold"},
-            "decision_order": ["P", "C2 fails in P, holds in A0: A1 if C1 and C2 hold in A1, else A0",
-                               "C2 fails in P and A0: A2 if C1 and C2 hold in A2",
-                               "C1 fails in P, C2 holds: A1 if C1 holds in A1, else P",
-                               "none: T018 rules"]}
+            "decision": "'P adopted' only if, in P, the C1 shares hold, C2 holds in cascadia and hawaii, NY passes "
+                        "in every NY-testable region (NY not testable overall does not block) and LG passes; "
+                        "otherwise 'rework'. A1, A0 and A2 are described only."}
 
 DIRECTION = (0.6, -0.8, 0.0)                            # unit horizontal vector towards south-east
 CENTRES = {"swjapan": (33.6, 133.3), "ceurope": (50.0, 10.0)}
@@ -136,12 +148,15 @@ CASES = {
            "rule": "describe; flag if P's median ratio increase from 0 to 4 mm < 0.5 x A0's in a C1H or C2H "
                    "stream"},
     "NY": {"regions": {"swjapan": 15, "ceurope": 10}, "lags": [7], "amplitudes": [8.0], "duration": 5,
-           "onsets": "winters", "rule": "pass if, per region, the median over the used winters of "
-                                        "r(30 Dec) / mean(r(15 Dec), r(15 Jan)) in P lies in [0.8, 1.25]"},
+           "onsets": "winters", "rule": "a region is testable only with 3 free winters; per testable region pass "
+                                        "if the median over the winters of r(30 Dec) / mean(r(15 Dec), r(15 Jan)) "
+                                        "in P lies in [0.8, 1.25] (r: highest ratio over the streams; the "
+                                        "quotient per stream is reported); NY passes if every testable region "
+                                        "passes, and is not testable if no region is"},
     "LG": {"region": "ceurope", "lags": [14], "n_sites": 10, "amplitudes": [8.0], "duration": 14,
            "onsets": "first free of 2012-08-01, then 1 August 2008 to 2016",
            "rule": "pass if in P the best stream (highest ratio) ranks it in the top 3 and its ratio is >= 0.8 x "
-                   "A0's best ratio"},
+                   "A0's best ratio (the ratio per stream is reported); no free onset: fails"},
 }
 INJECTION = {"direction": list(DIRECTION), "kernel": "d2", "z_clip": se.Z_CLIP, "valid_share_min": 0.8,
              "variants": list(INJ_VARIANTS), "centres": {k: list(v) for k, v in CENTRES.items()},
@@ -151,7 +166,12 @@ INJECTION = {"direction": list(DIRECTION), "kernel": "d2", "z_clip": se.Z_CLIP, 
              "ny_days": list(NY_DAYS), "ny_winters": [NY_FIRST, NY_LAST, NY_N], "ny_range": list(NY_RANGE),
              "lg_first_choice": LG_FIRST_CHOICE, "lg_years": list(LG_YEARS), "lg_top": LG_TOP,
              "lg_min_ratio": LG_MIN_RATIO, "an_flag_share": AN_FLAG_SHARE, "an_streams": list(AN_STREAMS),
-             "ratio_when_nothing_near": 0.0, "cases": CASES,
+             "ratio_when_nothing_near": 0.0, "cases": CASES, "ny_min_winters": NY_N,
+             "ny_not_testable": "fewer than 3 free winters: the region is reported as not testable and neither "
+                                "passes nor fails NY",
+             "consistency_check": "the amplitude-0 top-K episodes (peak date, footprint) of the injection path "
+                                  "per stream equal the pass-A top K of the main run of the same variant at "
+                                  "the case lags (P and A0); reported, not a criterion",
              "known_cost": "Shikoku January: top-K matches of the AN dates at amplitude 0, P and A0"}
 
 
@@ -266,10 +286,19 @@ def expected_inputs(head):
                              "options": t2.check_options(d["options"])} for v, d in VARIANTS.items()},
             "K": {r: kv["regions"][r]["K"] for r in t2.REGIONS},
             "passes": {r: list(p) for r, p in runner.PASSES.items()},
-            "criteria": CRITERIA, "injection": INJECTION,
+            "criteria": CRITERIA, "injection": INJECTION, "c2_judged": registered_judged(),
             "commands": {v: {r: runner.portable(network_command(v, r)) for r in t2.REGIONS} for v in RERUNS},
             "t018_out": T018, "out": OUT, "run_log": RUN_LOG,
             "files": {k: {"path": p, "sha256": lk.sha256_file(p)} for k, p in sorted(registered_files().items())}}
+
+
+def registered_judged():
+    """The C2 judged set from T018's results alone, in the form written to the inputs file."""
+    with open(runner.K_FILE, encoding="utf-8") as f:
+        kv = json.load(f)
+    with open(T018_RESULTS, encoding="utf-8") as f:
+        t018 = json.load(f)["results"]
+    return judged_to_json(judged_streams(t018, {r: kv["regions"][r]["K"] for r in t2.REGIONS}))
 
 
 def check_t018_files():
@@ -325,7 +354,7 @@ def check_lock():
 
 
 # ---------------------------------------------------------------------------
-# per-stream description, saturation, C1, C2, decision (pure)
+# per-stream description, C2 judged set, C1, C2, outcome (pure)
 # ---------------------------------------------------------------------------
 
 def month_of(date):
@@ -372,27 +401,43 @@ def stream_rows(res, lags=None):
     return {(r["lag"], r["pass"], r["stream"]): r for r in res["rows"] if lags is None or r["lag"] in lags}
 
 
-def judged_streams(p_res, t018_res, K):
-    """Saturation rule. Per region with a list: per (lag, pass, stream) whether it is judged (baseline
-    mean at K known and <= 0.5 in P and in T018, excess known in both), and per lag whether at least
-    half of its streams are judged."""
+def judged_streams(t018_res, K):
+    """C2 judged set from T018 alone. Per region of C2_LAGS: per (lag, pass, stream) of its C2 lags whether
+    the stream is judged (T018 baseline mean at K known and <= 0.5, T018 excess known), and per lag whether
+    at least half of its streams are judged."""
     out = {}
-    for region, res in p_res.items():
-        if region not in t018_res or not res.get("catalogue_entries"):
+    for region, lags_ in C2_LAGS.items():
+        if region not in t018_res or not t018_res[region].get("catalogue_entries"):
             continue
         k = K[region]
-        p_rows, t_rows = stream_rows(res, LAGS), stream_rows(t018_res[region], LAGS)
         streams, lags = {}, {}
-        for key, row in sorted(p_rows.items()):
-            a, b = at_k(row, k), at_k(t_rows[key], k) if key in t_rows else None
-            ok = (b is not None and a.get("baseline_mean") is not None and b.get("baseline_mean") is not None
-                  and a["baseline_mean"] <= SATURATION_MAX and b["baseline_mean"] <= SATURATION_MAX
-                  and a.get("excess") is not None and b.get("excess") is not None)
-            streams[key] = bool(ok)
+        for key, row in sorted(stream_rows(t018_res[region], lags_).items()):
+            b = at_k(row, k)
+            streams[key] = bool(b.get("baseline_mean") is not None and b["baseline_mean"] <= SATURATION_MAX
+                                and b.get("excess") is not None)
         for lag in sorted({key[0] for key in streams}):
             flags = [v for key, v in streams.items() if key[0] == lag]
             lags[lag] = sum(flags) >= SATURATION_MIN_SHARE * len(flags)
         out[region] = {"streams": streams, "lags": lags}
+    return out
+
+
+def judged_to_json(judged):
+    """{region: {"judged": ["lag/pass/stream", ...], "not_judged": [...], "lags": {"lag": bool}}}."""
+    return {r: {"judged": ["%d/%s/%s" % key for key, ok in sorted(j["streams"].items()) if ok],
+                "not_judged": ["%d/%s/%s" % key for key, ok in sorted(j["streams"].items()) if not ok],
+                "lags": {str(lag): bool(ok) for lag, ok in sorted(j["lags"].items())}}
+            for r, j in sorted(judged.items())}
+
+
+def judged_from_json(reg):
+    out = {}
+    for r, j in reg.items():
+        streams = {}
+        for name, ok in [(x, True) for x in j["judged"]] + [(x, False) for x in j["not_judged"]]:
+            lag, pas, stream = name.split("/", 2)
+            streams[(int(lag), pas, stream)] = ok
+        out[r] = {"streams": streams, "lags": {int(lag): ok for lag, ok in j["lags"].items()}}
     return out
 
 
@@ -424,7 +469,10 @@ def c1(results, K, lags=C1_LAGS):
 
 
 def c2(var_res, t018_res, K, judged):
-    """C2 per region of C2_LAGS: d = excess(variant) - excess(T018) over the judged streams of judged lags."""
+    """C2 per region of C2_LAGS: d = excess(variant) - excess(T018) over the judged streams of judged lags
+    (the set fixed from T018). A judged stream whose baseline mean at K is above 0.5 or unknown in the
+    variant is 'saturated'; it keeps its d where the variant's excess is known. C2 fails in a region if
+    more than a quarter of its judged streams are saturated in the variant."""
     out = {}
     for region, lags in C2_LAGS.items():
         if region not in var_res or region not in judged:
@@ -432,45 +480,46 @@ def c2(var_res, t018_res, K, judged):
             continue
         k = K[region]
         v_rows, t_rows = stream_rows(var_res[region], lags), stream_rows(t018_res[region], lags)
-        ds, missing = [], 0
+        ds, missing, saturated, n_judged = [], 0, [], 0
         for key, ok in sorted(judged[region]["streams"].items()):
             if key[0] not in lags or not ok or not judged[region]["lags"].get(key[0], False):
                 continue
-            ev = at_k(v_rows[key], k).get("excess") if key in v_rows else None
+            n_judged += 1
+            e = at_k(v_rows[key], k) if key in v_rows else {}
+            bm, ev = e.get("baseline_mean"), e.get("excess")
+            if bm is None or bm > SATURATION_MAX:
+                saturated.append("%d/%s/%s" % key)
             if ev is None:
                 missing += 1
                 continue
             ds.append(ev - at_k(t_rows[key], k)["excess"])
-        n = len(ds)
-        if n == 0:
-            out[region] = {"n": 0, "missing": missing, "holds": False, "reason": "no judged streams"}
+        if n_judged == 0:
+            out[region] = {"n": 0, "n_judged": 0, "missing": 0, "saturated": [], "holds": False,
+                           "reason": "no judged streams"}
             continue
+        fail_sat = len(saturated) > C2_SATURATED_SHARE * n_judged
+        n = len(ds)
         losses = sum(d <= -C2_STEP for d in ds)
         gains = sum(d >= C2_STEP for d in ds)
         limit = max(C2_NET_MIN, C2_NET_SHARE * n)
-        med = float(np.median(ds))
-        fail_median, fail_net = med < C2_MEDIAN_MIN, (losses - gains) >= limit
-        out[region] = {"n": n, "missing": missing, "median_d": med, "losses": int(losses), "gains": int(gains),
-                       "net_limit": limit, "fail_median": bool(fail_median), "fail_net": bool(fail_net),
-                       "holds": not (fail_median or fail_net), "d": ds}
+        med = float(np.median(ds)) if ds else None
+        fail_median = med is None or med < C2_MEDIAN_MIN
+        fail_net = (losses - gains) >= limit
+        out[region] = {"n": n, "n_judged": n_judged, "missing": missing, "saturated": saturated,
+                       "n_saturated": len(saturated), "saturated_limit": C2_SATURATED_SHARE * n_judged,
+                       "median_d": med, "losses": int(losses), "gains": int(gains), "net_limit": limit,
+                       "fail_saturation": bool(fail_sat), "fail_median": bool(fail_median),
+                       "fail_net": bool(fail_net), "holds": not (fail_sat or fail_median or fail_net), "d": ds}
     return out
 
 
-def decide(c1_ok, c2_ok):
-    """(adopted variant or None, step, note) by the order of the pre-registration (section 5)."""
-    if c1_ok["P"] and c2_ok["P"]:
-        return "P", "P", None
-    if not c2_ok["P"]:
-        if c2_ok["A0"]:
-            if c1_ok["A1"] and c2_ok["A1"]:
-                return "A1", "1", "layer 2 dropped"
-            return "A0", "1", "season excess reported as a known limit"
-        if c1_ok["A2"] and c2_ok["A2"]:
-            return "A2", "2", None
-        return None, "4", "no revision adopted; Line A keeps the T018 rules"
-    if c1_ok["A1"]:
-        return "A1", "3", None
-    return "P", "3", "season excess reported as a known limit"
+def decide(c1_shares_p, c2_p, ny_status, lg_pass):
+    """The outcome of the pre-registration (section 5): 'P adopted' if every check of P passes, else 'rework'."""
+    checks = {"C1": bool(c1_shares_p), "C2": bool(c2_p), "NY": ny_status in ("pass", "not testable"),
+              "LG": bool(lg_pass)}
+    failed = [name for name, ok in checks.items() if not ok]
+    return {"outcome": "rework" if failed else "P adopted", "failed": failed, "checks": checks,
+            "NY_status": ny_status}
 
 
 def recall_ranges(results, K):
@@ -598,12 +647,37 @@ def ny_rule(r_by_winter):
     return med, q, bool(med is not None and NY_RANGE[0] <= med <= NY_RANGE[1])
 
 
+def ny_region_status(winters, rule_pass):
+    """'not testable' with fewer than NY_N free winters, else 'pass' or 'fail'."""
+    if len(winters) < NY_N:
+        return "not testable"
+    return "pass" if rule_pass else "fail"
+
+
+def ny_overall(statuses):
+    """NY over the regions: 'fail' if a testable region fails, 'pass' if at least one is testable and all
+    testable ones pass, 'not testable' if none is testable."""
+    statuses = list(statuses)
+    if "fail" in statuses:
+        return "fail"
+    return "pass" if "pass" in statuses else "not testable"
+
+
+def per_stream_quotients(r_stream):
+    """{stream: {winter: [r(15 Dec), r(30 Dec), r(15 Jan)]}} -> {stream: median quotient or None}."""
+    return {s: ny_rule(by_w)[0] for s, by_w in sorted(r_stream.items())}
+
+
 def lg_rule(by_stream_p, by_stream_a0):
     sp, rank_p, ratio_p = best_ratio(by_stream_p)
     sa, rank_a, ratio_a = best_ratio(by_stream_a0)
     ok = rank_p is not None and rank_p <= LG_TOP and ratio_p >= LG_MIN_RATIO * ratio_a
+    per = {st: {"P": ratio_of(by_stream_p.get(st)), "A0": ratio_of(by_stream_a0.get(st)),
+                "rank_P": None if by_stream_p.get(st) is None else by_stream_p[st][0],
+                "rank_A0": None if by_stream_a0.get(st) is None else by_stream_a0[st][0]}
+           for st in sorted(set(by_stream_p) | set(by_stream_a0))}
     return {"P": {"stream": sp, "rank": rank_p, "ratio": ratio_p},
-            "A0": {"stream": sa, "rank": rank_a, "ratio": ratio_a}, "pass": bool(ok)}
+            "A0": {"stream": sa, "rank": rank_a, "ratio": ratio_a}, "per_stream": per, "pass": bool(ok)}
 
 
 def an_medians(by_stream_list):
@@ -777,6 +851,7 @@ class Injection:
             sites, near = self.sites(region, n, lag, cands)
             winters = ny_winters(self.free_fn(region, (lag,), {lag: near}, dur))
             r = {v: {} for v in INJ_VARIANTS}
+            r_stream = {v: {} for v in INJ_VARIANTS}
             detail = {}
             for y in winters:
                 for d in ny_dates(y):
@@ -789,15 +864,21 @@ class Injection:
                         desc = self.describe(ranked, base, [d], dur, sites, reg)
                         detail[d][v] = desc
                         r[v].setdefault(y, []).append(best_ratio(desc["by_stream"][0])[2])
+                        for st, e in desc["by_stream"][0].items():
+                            r_stream[v].setdefault(st, {}).setdefault(y, []).append(ratio_of(e))
                     self.log("NY %s %s done" % (region, d))
             rules = {v: ny_rule(r[v]) for v in INJ_VARIANTS}
+            status = ny_region_status(winters, rules["P"][2])
             out[region] = {"K": self.K[region], **self.site_record(region, sites), "winters": winters,
-                           "too_few_winters": len(winters) < NY_N, "onsets": detail,
+                           "testable": len(winters) >= NY_N, "status": status, "onsets": detail,
                            "r": {v: {str(y): x for y, x in r[v].items()} for v in INJ_VARIANTS},
                            "median_quotient": {v: rules[v][0] for v in INJ_VARIANTS},
                            "quotients": {v: {str(y): q for y, q in rules[v][1].items()} for v in INJ_VARIANTS},
-                           "pass": rules["P"][2]}
-        return {"regions": out, "pass": all(x["pass"] for x in out.values())}
+                           "median_quotient_per_stream": {v: per_stream_quotients(r_stream[v])
+                                                          for v in INJ_VARIANTS},
+                           "pass": None if status == "not testable" else status == "pass"}
+        overall = ny_overall(x["status"] for x in out.values())
+        return {"regions": out, "status": overall, "pass": overall == "pass"}
 
     def case_lg(self):
         c = CASES["LG"]
@@ -837,22 +918,53 @@ class Injection:
         return out
 
 
-def evaluate(results, t018, K, injection):
-    """Saturation, C1, C2 and the decision from the ranked variants and the injection results."""
-    judged = judged_streams(results["P"], t018, K)
+def check_injection_settings():
+    """The injection path ranks with the settings of the main run of the same variant."""
+    case_lags = {lag for c in CASES.values() for lag in c["lags"]}
+    ok = (INJ_VARIANTS == {"P": "site+region", "A0": "none"}
+          and VARIANTS["P"]["network"] == "site+region" and VARIANTS["A0"]["network"] == "T018"
+          and t2.check_options(VARIANTS["P"]["options"]) == t2.check_options(RULES_R)
+          and t2.check_options(VARIANTS["A0"]["options"]) == t2.check_options(RULES_R)
+          and max(case_lags) <= SEASONAL_MAX_LAG)
+    if not ok:
+        raise lk.GateError("the injection settings differ from the main run's")
+
+
+def topk_consistency(results, bases, K):
+    """Per (region, lag, variant) of the injection path's amplitude-0 rankings: the streams whose top-K
+    episodes (peak date, footprint, in rank order) equal the pass-A top K of the main run."""
+    out, all_same = {}, True
+    for (region, lag, v), ranked in sorted(bases.items()):
+        rows = stream_rows(results[v][region], (lag,))
+        same, differ = 0, []
+        for stream, r in sorted(ranked.items()):
+            row = rows.get((lag, "A", stream))
+            main = None if row is None else [(e["peak_date"], sorted(int(x) for x in e["footprint"]))
+                                             for e in at_k(row, K[region]).get("events", [])]
+            inj = [(t2.mjd_to_date(int(pk)).isoformat(), sorted(int(x) for x in fp))
+                   for (pk, ps, span, fp, val) in r["events"]]
+            if main == inj:
+                same += 1
+            else:
+                differ.append(stream)
+        all_same = all_same and not differ
+        out["%s/%d/%s" % (region, lag, v)] = {"streams": len(ranked), "identical": same, "differ": differ}
+    return {"cells": out, "all_identical": bool(all_same)}
+
+
+def evaluate(results, t018, K, injection, judged):
+    """Saturation, C1, C2 and the outcome from the ranked variants, the injection results and the judged
+    set fixed from T018 (`judged_streams` form)."""
     c1_all = {v: c1(results[v], K) for v in VARIANTS}
     c1_t018 = c1(t018, K)
-    inj_ok = bool(injection["NY"]["pass"] and injection["LG"]["pass"])
-    c1_ok = {v: bool(c1_all[v]["shares_hold"] and (inj_ok or v not in CRITERIA["C1"]["injection_rules_apply_to"]))
-             for v in VARIANTS}
+    c1_ok = {v: bool(c1_all[v]["shares_hold"]) for v in VARIANTS}
     c2_all = {v: c2(results[v], t018, K, judged) for v in VARIANTS}
     c2_ok = {v: all(r["holds"] for r in c2_all[v].values()) for v in VARIANTS}
-    adopted, step, note = decide(c1_ok, c2_ok)
-    return {"saturation": {r: {"streams": {"%d/%s/%s" % k: v for k, v in j["streams"].items()},
-                               "lags": {str(k): v for k, v in j["lags"].items()}} for r, j in judged.items()},
-            "C1": c1_all, "C1_T018": c1_t018, "C1_injection_ok": inj_ok, "C1_holds": c1_ok,
-            "C2": c2_all, "C2_holds": c2_ok,
-            "decision": {"adopted": adopted, "step": step, "note": note},
+    decision = decide(c1_ok["P"], c2_ok["P"], injection["NY"]["status"], injection["LG"]["pass"])
+    return {"c2_judged": judged_to_json(judged),
+            "C1": c1_all, "C1_T018": c1_t018, "C1_shares_hold": c1_ok,
+            "C2": c2_all, "C2_holds": c2_ok, "NY_status": injection["NY"]["status"],
+            "LG_pass": bool(injection["LG"]["pass"]), "decision": decision,
             "recall_ranges": {**{v: recall_ranges(results[v], K) for v in VARIANTS},
                               "T018": recall_ranges(t018, K)}}
 
@@ -864,10 +976,10 @@ def _f(x, nd=2):
 def summary_text(head, code, seconds, ev, injection, results, K):
     L = ["T019 Line A revision 1, tuning diagnostic; gate HEAD %s, code %s; seconds %s" % (head, code, seconds)]
     d = ev["decision"]
-    L.append("DECISION: adopted %s (step %s)%s" % (d["adopted"] or "none (T018 rules)", d["step"],
-                                                   "; " + d["note"] if d["note"] else ""))
-    L.append("C1 holds: %s; NY and LG pass: %s; C2 holds: %s" % (
-        ev["C1_holds"], ev["C1_injection_ok"], ev["C2_holds"]))
+    L.append("OUTCOME: %s%s; checks of P: %s; NY %s" % (d["outcome"], " (failed: %s)" % ", ".join(d["failed"])
+                                                     if d["failed"] else "", d["checks"], d["NY_status"]))
+    L.append("described only (not used for the outcome): C1 shares hold %s; C2 holds %s" % (
+        ev["C1_shares_hold"], ev["C2_holds"]))
     L.append("C1 winter share of the top-K peaks (limit %.2f, grid %.3f): stream lag  %s  T018"
              % (C1_MAX, GRID_WINTER_SHARE, "  ".join("%5s" % v for v in VARIANTS)))
     t_cells = {(c["stream"], c["lag"]): c for c in ev["C1_T018"]["cells"]}
@@ -882,15 +994,15 @@ def summary_text(head, code, seconds, ev, injection, results, K):
             L.append("  over-correction (< %.2f) in %s: %s" % (C1_OVER, v, ev["C1"][v]["over_correction"]))
     for v in VARIANTS:
         for region, r in ev["C2"][v].items():
-            L.append("C2 %s %-8s judged %2d median d %s losses %s gains %s limit %s -> %s%s" % (
-                v, region, r["n"], _f(r.get("median_d"), 3), r.get("losses", "-"), r.get("gains", "-"),
-                _f(r.get("net_limit"), 1), "holds" if r["holds"] else "FAILS",
-                " (%s)" % r["reason"] if r.get("reason") else ""))
-    for region, j in ev["saturation"].items():
-        L.append("saturation %-8s judged streams per lag: %s" % (region, ", ".join(
-            "%s:%d/%d%s" % (lag, sum(v for k_, v in j["streams"].items() if k_.split("/")[0] == lag),
-                            sum(1 for k_ in j["streams"] if k_.split("/")[0] == lag), "" if ok else "(lag not judged)")
-            for lag, ok in j["lags"].items())))
+            L.append("C2 %s %-8s judged %2s with d %2d median d %s losses %s gains %s limit %s saturated %s/%s "
+                     "-> %s%s" % (
+                         v, region, r.get("n_judged", "-"), r["n"], _f(r.get("median_d"), 3), r.get("losses", "-"),
+                         r.get("gains", "-"), _f(r.get("net_limit"), 1), r.get("n_saturated", "-"),
+                         _f(r.get("saturated_limit"), 2), "holds" if r["holds"] else "FAILS",
+                         " (%s)" % r["reason"] if r.get("reason") else ""))
+    for region, j in ev["c2_judged"].items():
+        L.append("C2 judged set (T018) %-8s judged %d, not judged %d; lags %s" % (
+            region, len(j["judged"]), len(j["not_judged"]), j["lags"]))
     L.append("recall / baseline / excess at K, median [min, max] over streams:")
     for key in ev["recall_ranges"]["P"]:
         parts = []
@@ -925,12 +1037,22 @@ def summary_text(head, code, seconds, ev, injection, results, K):
     L.append("  AN top-K matches of 11 dates %s; flag %s; Shikoku January (amplitude 0) P %d, A0 %d" % (
         an["top_k_matches"], an["flag"], an["shikoku_january"]["P"], an["shikoku_january"]["A0"]))
     for region, x in injection["NY"]["regions"].items():
-        L.append("  NY %-8s winters %s median quotient P %s A0 %s -> %s" % (
-            region, x["winters"], _f(x["median_quotient"]["P"]), _f(x["median_quotient"]["A0"]),
-            "pass" if x["pass"] else "FAIL"))
+        per = x["median_quotient_per_stream"]["P"]
+        L.append("  NY %-8s winters %s median quotient P %s A0 %s -> %s; P per stream: %s" % (
+            region, x["winters"], _f(x["median_quotient"]["P"]), _f(x["median_quotient"]["A0"]), x["status"],
+            " ".join("%s %s" % (st, _f(q)) for st, q in per.items())))
+    L.append("  NY overall: %s" % injection["NY"]["status"])
     lg = injection["LG"]
     L.append("  LG onset %s P %s A0 %s -> %s" % (lg["onset"], lg.get("P"), lg.get("A0"),
                                                "pass" if lg["pass"] else "FAIL"))
+    if lg.get("per_stream"):
+        L.append("  LG per stream (ratio P/A0, rank P): %s" % " ".join(
+            "%s %s/%s/%s" % (st, _f(x["P"]), _f(x["A0"]), x["rank_P"]) for st, x in lg["per_stream"].items()))
+    cons = injection.get("consistency")
+    if cons:
+        L.append("  injection path vs main run, amplitude-0 top K identical: %s (%s)" % (
+            cons["all_identical"], ", ".join("%s %d/%d" % (k_, c["identical"], c["streams"])
+                                             for k_, c in cons["cells"].items())))
     return "\n".join(L) + "\n"
 
 
@@ -947,7 +1069,7 @@ def cmd_run(a):
         run_log.append("error", head=head, error="%s: %s" % (type(e).__name__, e),
                        empty_output_removed=lk.release_output(run_log))
         raise
-    run_log.append("result", **info)
+    return info
 
 
 def _run(run_log):
@@ -961,6 +1083,7 @@ def _run(run_log):
     token = lk.git_gate(REPO, [PREREG_MD, PREREG_INPUTS], code_commit=reg["code_commit"], require_remote=True)
     check_lock()
     verify_inputs(reg)
+    check_injection_settings()
     lk.claim_output(OUT, run_log)
     run_log.append("gate_passed", gate=token.as_dict(), code_commit=reg["code_commit"])
     progress = open(os.path.join(OUT, "progress.log"), "x", encoding="utf-8")
@@ -996,20 +1119,26 @@ def _run(run_log):
     results = {v: {r: results[v][r] for r in t2.REGIONS} for v in VARIANTS}
     seconds["ranking"] = round(time.time() - t0, 1)
     t0 = time.time()
-    injection = Injection(K, log).run_all()
+    inj = Injection(K, log)
+    injection = inj.run_all()
+    injection["consistency"] = topk_consistency(results, inj.base, K)
     seconds["injection"] = round(time.time() - t0, 1)
     with open(T018_RESULTS, encoding="utf-8") as f:
         t018 = json.load(f)["results"]
-    ev = evaluate(results, t018, K, injection)
+    ev = evaluate(results, t018, K, injection, judged_from_json(reg["c2_judged"]))
     summary = summary_text(token.head, reg["code_commit"], seconds, ev, injection, results, K)
-    lk.write_new(os.path.join(OUT, "T019_results.json"),
-                 json.dumps({"gate": token.as_dict(), "code_commit": reg["code_commit"], "seconds": seconds,
-                             "K": K, "evaluation": ev, "injection": injection, "results": results},
-                            indent=1, default=runner._json_default))
+    text = json.dumps({"gate": token.as_dict(), "code_commit": reg["code_commit"], "seconds": seconds,
+                       "K": K, "evaluation": ev, "injection": injection, "results": results},
+                      indent=1, default=runner._json_default)
+    info = {"out": OUT, "seconds": seconds, "decision": ev["decision"],
+            "results_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "summary_sha256": hashlib.sha256(summary.encode("utf-8")).hexdigest()}
+    run_log.append("result", **info)                   # the result line precedes the result files
+    lk.write_new(os.path.join(OUT, "T019_results.json"), text)
     lk.write_new(os.path.join(OUT, "T019_summary.txt"), summary)
     progress.close()
     print(summary, end="", flush=True)                 # nothing is printed before everything is computed
-    return {"out": OUT, "seconds": seconds, "decision": ev["decision"]}
+    return info
 
 
 def main(argv=None):

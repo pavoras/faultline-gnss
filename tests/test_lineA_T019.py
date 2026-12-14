@@ -109,6 +109,7 @@ class TestGate(unittest.TestCase):
                                     (("variants", "P", "options", "merge_cap", "extent_km"), 700.0),
                                     (("injection", "cases", "S4", "amplitudes"), [1.0]),
                                     (("seasonal", "max_lag"), 120), (("out",), "X"),
+                                    (("c2_judged", "cascadia", "judged"), []),
                                     (("files", "steps", "sha256"), "0" * 64)):
                     bad = json.loads(json.dumps(reg))
                     node = bad
@@ -137,25 +138,26 @@ class TestCriteria(unittest.TestCase):
     def region(self, rows, catalogue=True):
         return {"rows": rows, "catalogue_entries": 17 if catalogue else 0}
 
-    def test_saturation(self):
+    def test_judged_set_from_t018_alone(self):
         k = 4
-        p = {"cascadia": self.region([row(3, "A", "s1", k, 0.2), row(3, "A", "s2", k, 0.6),
-                                      row(7, "A", "s1", k, 0.6), row(7, "A", "s2", k, 0.4),
-                                      row(7, "B", "s1", k, 0.4), row(14, "A", "s1", k, None, None)]),
-             "ceurope": self.region([row(3, "A", "s1", 2)], catalogue=False)}
         t = {"cascadia": self.region([row(3, "A", "s1", k, 0.3), row(3, "A", "s2", k, 0.3),
-                                      row(7, "A", "s1", k, 0.3), row(7, "A", "s2", k, 0.51),
-                                      row(7, "B", "s1", k, 0.5), row(14, "A", "s1", k, 0.3)])}
-        j = S.judged_streams(p, t, self.K)
+                                      row(7, "A", "s1", k, 0.6), row(7, "A", "s2", k, 0.51),
+                                      row(7, "B", "s1", k, 0.5), row(14, "A", "s1", k, None, None),
+                                      row(60, "A", "s1", k, 0.3)]),
+             "ceurope": self.region([row(3, "A", "s1", 2)], catalogue=False)}
+        j = S.judged_streams(t, self.K)
         self.assertEqual(set(j), {"cascadia"})
         st = j["cascadia"]["streams"]
         self.assertTrue(st[(3, "A", "s1")])
-        self.assertFalse(st[(3, "A", "s2")])                 # P above 0.5
-        self.assertFalse(st[(7, "A", "s1")])
-        self.assertFalse(st[(7, "A", "s2")])                 # T018 above 0.5
+        self.assertFalse(st[(7, "A", "s1")])                 # above 0.5
         self.assertTrue(st[(7, "B", "s1")])                  # 0.5 is not above the limit
-        self.assertFalse(st[(14, "A", "s1")])                # no baseline in P
+        self.assertFalse(st[(14, "A", "s1")])                # no baseline
+        self.assertNotIn((60, "A", "s1"), st)                # not a C2 lag of Cascadia
         self.assertEqual(j["cascadia"]["lags"], {3: True, 7: False, 14: False})
+        js = S.judged_to_json(j)
+        self.assertEqual(js["cascadia"]["judged"], ["3/A/s1", "3/A/s2", "7/B/s1"])
+        self.assertEqual(js["cascadia"]["lags"], {"3": True, "7": False, "14": False})
+        self.assertEqual(S.judged_from_json(json.loads(json.dumps(js))), j)
 
     def test_c1(self):
         k = self.K
@@ -217,6 +219,26 @@ class TestCriteria(unittest.TestCase):
         self.assertFalse(r["holds"])
         self.assertEqual(r["reason"], "no judged streams")
 
+    def test_c2_saturation_in_the_variant(self):
+        def case(baselines):
+            k = 4
+            p = self.region([row(7, "A", "s%d" % i, k, b, None if b is None else 0.2) for i, b in enumerate(baselines)])
+            t = self.region([row(7, "A", "s%d" % i, k, 0.2, 0.2) for i in range(len(baselines))])
+            judged = {"cascadia": {"streams": {(7, "A", "s%d" % i): True for i in range(len(baselines))},
+                                   "lags": {7: True}}}
+            return S.c2({"cascadia": p}, {"cascadia": t}, {"cascadia": k}, judged)["cascadia"]
+        r = case([0.6, 0.6] + [0.2] * 6)                     # 2 of 8 saturated: not above a quarter
+        self.assertTrue(r["holds"])
+        self.assertEqual((r["n"], r["n_judged"], r["n_saturated"]), (8, 8, 2))
+        self.assertEqual(r["saturated"], ["7/A/s0", "7/A/s1"])
+        r = case([0.6, 0.6, 0.51] + [0.2] * 5)               # 3 of 8 saturated
+        self.assertTrue(r["fail_saturation"])
+        self.assertFalse(r["holds"])
+        self.assertEqual(r["n"], 8)                          # saturated streams keep their d
+        r = case([None, None, None] + [0.2] * 5)             # unknown baseline counts as saturated
+        self.assertTrue(r["fail_saturation"])
+        self.assertEqual((r["n"], r["missing"]), (5, 3))
+
     def test_c2_skips_unjudged_streams_lags_and_other_lags(self):
         k = 4
         p = self.region([row(7, "A", "a", k, 0.2, -0.5), row(7, "A", "b", k, 0.2, 0.0),
@@ -231,19 +253,16 @@ class TestCriteria(unittest.TestCase):
         self.assertEqual(r["d"], [0.0])
         self.assertFalse(S.c2({"cascadia": p}, {"cascadia": t}, {"cascadia": k}, judged)["hawaii"]["holds"])
 
-    def test_decision_order(self):
-        def run(c1, c2):
-            return S.decide(dict(zip(("P", "A0", "A1", "A2"), c1)), dict(zip(("P", "A0", "A1", "A2"), c2)))[:2]
-        T, F = True, False
-        self.assertEqual(run((T, F, F, F), (T, F, F, F)), ("P", "P"))
-        self.assertEqual(run((T, T, T, T), (F, T, T, T)), ("A1", "1"))
-        self.assertEqual(run((T, T, F, T), (F, T, T, T)), ("A0", "1"))
-        self.assertEqual(run((T, T, T, T), (F, T, F, T)), ("A0", "1"))
-        self.assertEqual(run((T, T, T, T), (F, F, T, T)), ("A2", "2"))
-        self.assertEqual(run((T, T, T, F), (F, F, T, T)), (None, "4"))
-        self.assertEqual(run((T, T, T, T), (F, F, T, F)), (None, "4"))
-        self.assertEqual(run((F, F, T, F), (T, F, F, F)), ("A1", "3"))
-        self.assertEqual(run((F, F, F, T), (T, T, T, T)), ("P", "3"))
+    def test_outcome(self):
+        self.assertEqual(S.decide(True, True, "pass", True)["outcome"], "P adopted")
+        self.assertEqual(S.decide(True, True, "not testable", True)["outcome"], "P adopted")
+        for args, failed in (((False, True, "pass", True), ["C1"]), ((True, False, "pass", True), ["C2"]),
+                             ((True, True, "fail", True), ["NY"]), ((True, True, "pass", False), ["LG"]),
+                             ((False, False, "fail", False), ["C1", "C2", "NY", "LG"])):
+            d = S.decide(*args)
+            self.assertEqual((d["outcome"], d["failed"]), ("rework", failed))
+        self.assertFalse(hasattr(S, "RERUN_ADOPTION"))
+        self.assertNotIn("decision_order", S.CRITERIA)
 
     def test_episode_extras(self):
         lat = np.array([0.0, 0.0, 0.0])
@@ -310,11 +329,44 @@ class TestInjectionRules(unittest.TestCase):
         self.assertFalse(S.ny_rule({})[2])
         self.assertTrue(S.ny_rule({2008: [1.0, 1.25, 1.0]})[2])
 
+    def test_ny_testability(self):
+        self.assertEqual(S.ny_region_status([2006, 2007], True), "not testable")
+        self.assertEqual(S.ny_region_status([2006, 2007, 2009], True), "pass")
+        self.assertEqual(S.ny_region_status([2006, 2007, 2009], False), "fail")
+        self.assertEqual(S.ny_overall(["not testable", "pass"]), "pass")
+        self.assertEqual(S.ny_overall(["fail", "pass"]), "fail")
+        self.assertEqual(S.ny_overall(["not testable", "fail"]), "fail")
+        self.assertEqual(S.ny_overall(["not testable", "not testable"]), "not testable")
+        q = S.per_stream_quotients({"a": {2008: [1.0, 0.5, 1.0], 2009: [1.0, 0.7, 1.0]}, "b": {2008: [0.0, 1.0, 0.0]}})
+        self.assertAlmostEqual(q["a"], 0.6)
+        self.assertIsNone(q["b"])
+
     def test_lg_rule(self):
         self.assertTrue(S.lg_rule({"a": [3, 1.6], "b": [None, 0.4]}, {"a": [1, 2.0]})["pass"])
         self.assertFalse(S.lg_rule({"a": [4, 1.6]}, {"a": [1, 2.0]})["pass"])   # not in the top 3
         self.assertFalse(S.lg_rule({"a": [1, 1.5]}, {"a": [1, 2.0]})["pass"])   # ratio below 0.8 of A0
         self.assertFalse(S.lg_rule({"a": [None, 1.9]}, {"a": [1, 2.0]})["pass"])
+        per = S.lg_rule({"a": [3, 1.6], "b": None}, {"a": [1, 2.0], "c": [None, 0.3]})["per_stream"]
+        self.assertEqual(per["a"], {"P": 1.6, "A0": 2.0, "rank_P": 3, "rank_A0": 1})
+        self.assertEqual(per["c"], {"P": 0.0, "A0": 0.3, "rank_P": None, "rank_A0": None})
+
+    def test_injection_settings_and_consistency(self):
+        S.check_injection_settings()
+        with mock.patch.object(S, "INJ_VARIANTS", {"P": "site", "A0": "none"}):
+            with self.assertRaises(lk.GateError):
+                S.check_injection_settings()
+        with mock.patch.dict(S.VARIANTS, {"P": dict(S.VARIANTS["P"], options={"merge_km": 100.0})}):
+            with self.assertRaises(lk.GateError):
+                S.check_injection_settings()
+        m = S.ir.mjd
+        main = {"P": {"hawaii": {"rows": [row(7, "A", "s1", 2, events=[ev("2010-01-05", footprint=(2, 1))]),
+                                          row(7, "A", "s2", 2, events=[ev("2010-01-05")]),
+                                          row(7, "B", "s1", 2, events=[])]}}}
+        bases = {("hawaii", 7, "P"): {"s1": {"events": [(m("2010-01-05"), 1, (0, 0), [1, 2], 3.0)]},
+                                      "s2": {"events": []}}}
+        r = S.topk_consistency(main, bases, {"hawaii": 2})
+        self.assertFalse(r["all_identical"])
+        self.assertEqual(r["cells"]["hawaii/7/P"], {"streams": 2, "identical": 1, "differ": ["s2"]})
 
     def test_an(self):
         dates0 = [{"local_C1H": [None, 0.5], "local_C2H": None, "local_C1U": [1, 3.0]},
@@ -414,12 +466,17 @@ class TestPipeline(unittest.TestCase):
         self.assertEqual(inj["AN"]["top_k_matches"]["P"], {"0": 0, "4": 0})
         self.assertEqual(inj["NY"]["regions"]["swjapan"]["winters"], [2006, 2007, 2008])
         self.assertTrue(inj["NY"]["pass"])
+        self.assertEqual(inj["NY"]["status"], "pass")
+        self.assertEqual(inj["NY"]["regions"]["swjapan"]["status"], "pass")
+        self.assertEqual(set(inj["NY"]["regions"]["swjapan"]["median_quotient_per_stream"]["P"]),
+                         {"local_C1H", "local_C2H", "regional_C1U"})
         self.assertEqual(inj["LG"]["onset"], "2012-08-01")
         self.assertTrue(inj["LG"]["pass"])
         results = {v: synthetic_results() for v in S.VARIANTS}
         t018 = synthetic_results(winter_share=0.6)
-        ev_ = S.evaluate(results, t018, TestCriteria.K, inj)
-        self.assertEqual(ev_["decision"]["adopted"], "P")
+        judged = S.judged_streams(t018, TestCriteria.K)
+        ev_ = S.evaluate(results, t018, TestCriteria.K, inj, judged)
+        self.assertEqual(ev_["decision"]["outcome"], "P adopted")
         self.assertFalse(ev_["C1_T018"]["shares_hold"])
         self.assertEqual(len(ev_["C1"]["P"]["cells"]), 6)
         self.assertEqual(ev_["C2"]["P"]["cascadia"]["n"], 16)
@@ -427,11 +484,17 @@ class TestPipeline(unittest.TestCase):
         results["P"] = synthetic_results(shift=-0.2)
         results["A2"] = synthetic_results(winter_share=0.6)
         inj["LG"]["pass"] = False
-        ev_ = S.evaluate(results, t018, TestCriteria.K, inj)
-        self.assertEqual(ev_["C1_holds"], {"P": False, "A1": True, "A0": True, "A2": False})
-        self.assertEqual(ev_["decision"]["adopted"], "A1")
+        inj["consistency"] = {"all_identical": True, "cells": {"swjapan/7/P": {"streams": 3, "identical": 3,
+                                                                               "differ": []}}}
+        ev_ = S.evaluate(results, t018, TestCriteria.K, inj, judged)
+        self.assertEqual(ev_["C1_shares_hold"], {"P": True, "A1": True, "A0": True, "A2": False})
+        self.assertEqual(ev_["decision"]["outcome"], "rework")
+        self.assertEqual(ev_["decision"]["failed"], ["C2", "LG"])
+        self.assertEqual(ev_["C2"]["P"]["cascadia"]["n_saturated"], 0)
         text = S.summary_text("h", "c", {"x": 1}, ev_, inj, results, TestCriteria.K)
-        self.assertIn("DECISION: adopted A1 (step 1)", text)
+        self.assertIn("OUTCOME: rework (failed: C2, LG)", text)
+        self.assertIn("NY overall: pass", text)
+        self.assertIn("identical: True", text)
         self.assertLess(len(text.splitlines()), 120)
         json.dumps({"evaluation": ev_, "injection": inj}, default=S.runner._json_default)
 
