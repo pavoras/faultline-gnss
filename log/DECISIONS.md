@@ -302,3 +302,12 @@ The four tuning regions before 2018 are tuning data from here on. The Line B ala
   - continuity across the New Year boundary is untested.
 - The Line B alarm test (D023 point 2) may use the frozen P once the full-network run is registered.
 
+## D027 (2026-12-14) Plan text aligned with the narrowed Line A scope; conditions for the global run
+- PLAN Line A now states the scope set by D025 and D026: days to weeks first; months to years only after a separately registered revision of the detector, with capped within-lag linking. A null from the first global run is stated for the short time scales only.
+- A milestone review at the change to plan step 2 found that step 1's "done when" is only partly met. Per-region recovery curves and the negative control with withheld equipment steps (PLAN section 6) have not been run.
+- The pre-registration of the global run must therefore include:
+  - a defined census statistic, namely counts of unexplained episodes against the shifted-date chance expectation, with the selection among lists fixed;
+  - a detection-limit map from injections and the negative control, either in the run or in a registered companion run;
+  - attribution labels with a measured mislabel rate.
+- Until these exist, no census result is reported.
+

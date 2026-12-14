@@ -14,7 +14,7 @@ Search the daily GNSS station position time series of the Nevada Geodetic Labora
 
 ## 3. Three lines of work
 
-**Line A, census (main line).** A blind search for spatially coherent transients on time scales from days to years, everywhere, followed by attribution of each detection to a known cause. What stays unexplained is the candidate list. Products: a global catalogue of transients with attribution, and a global map of what the search could have detected.
+**Line A, census (main line).** A blind search for spatially coherent transients on time scales from days to years, everywhere, followed by attribution of each detection to a known cause. What stays unexplained is the candidate list. Products: a global catalogue of transients with attribution, and a global map of what the search could have detected. Scope after D025 and D026: the first global run covers transients of days to weeks (lags 3 to 14 days, 30 days only where the per-stream flags allow). Transients of months to years need a second, separately registered revision of the detector, with a cap on the linking of detections within a lag. Until that revision exists, they are not covered, and any census null is stated for the short time scales only.
 
 **Line B, before earthquakes.** Free exploration on earthquakes before 2019; one or a few fixed hypotheses then tested once on earthquakes from 2019 on; later earthquakes form a growing prospective set.
 
