@@ -1,0 +1,634 @@
+{
+ "code_commit": "0a23a62a6c07798356a702db5cdaf9536901322d",
+ "p_commit": "2a2c17d501a04a30e7b3977f44965bdd126a3ed6",
+ "p_frozen_paths": [
+  "src",
+  "scripts/lineA_station_stage.py",
+  "scripts/lineA_network_stage.py",
+  "scripts/lineA_tier2.py",
+  "scripts/lineA_T019.py",
+  "scripts/lineA_inject_rank.py"
+ ],
+ "settings": {
+  "cutoff": "2019-01-01",
+  "buffer_km": 2800.0,
+  "min_years": 3.0,
+  "sy_per_k": 100.0,
+  "k_min": 10,
+  "ladder_step": 0.01,
+  "coarse_every": 16,
+  "match_km": 100.0,
+  "span_factor": 1.5,
+  "catalogue_tol_days": 5,
+  "eligible_min_sites": 3,
+  "shift_years": [
+   -5,
+   -4,
+   -3,
+   -2,
+   -1,
+   1,
+   2,
+   3,
+   4,
+   5
+  ],
+  "earthquake_before_days": 365,
+  "season_days": 30,
+  "season_min_others": 3,
+  "top_print": 10,
+  "options": {
+   "merge_km": 100.0,
+   "min_footprint": 3,
+   "baseline_by_shift": true,
+   "threshold_scan": "fine",
+   "merge_cap": {
+    "span_lags": 2.0,
+    "span_days": 90.0,
+    "extent_km": 600.0
+   }
+  }
+ },
+ "lags": [
+  3,
+  7,
+  14,
+  30
+ ],
+ "primary_lags": [
+  3,
+  7,
+  14
+ ],
+ "seasonal": {
+  "n_bins": 12,
+  "bin_spacing_days": 30.4375,
+  "leave_out_spacings": 7.5,
+  "layer1": {
+   "min_bin_values": 30,
+   "min_bin_years": 3,
+   "factor_limits": [
+    0.5,
+    3.0
+   ],
+   "min_row_years": 4,
+   "rules": "ratio of robust spreads (1.4826 MAD) per site and component at knots every 30.4375 days of season time (bins of two months, circular), leaving out every value within 7.5 spacings of the knot; a knot needs 30 values from 3 occurrences of its bin, else factor 1; factor clipped to [0.5, 3]; log factor interpolated linearly between knots; rows with values in fewer than 4 years unchanged; z / factor clipped at +-8"
+  },
+  "layer2": {
+   "quantile": 0.9,
+   "min_bin_values": 1000,
+   "factor_limits": [
+    0.25,
+    4.0
+   ],
+   "rules": "ratio of the 0.9 quantiles of the statistic pooled over the region's neighbourhoods, per stream, at the knots of the site scale, leaving out every value within 7.5 spacings of the knot; a knot needs 1000 pooled values from 3 occurrences of its bin and positive quantiles, else factor 1; factor clipped to [0.25, 4]; log factor interpolated linearly; statistic / factor"
+  },
+  "z_clip": 8.0,
+  "max_lag": 60
+ },
+ "network_flags": [
+  "--seasonal-scale",
+  "site",
+  "--seasonal-stat",
+  "region"
+ ],
+ "regions": {
+  "guerrero_oaxaca": [
+   15.5,
+   18.5,
+   -102.0,
+   -95.0
+  ],
+  "hikurangi": [
+   -42.5,
+   -37.5,
+   173.5,
+   179.5
+  ],
+  "alaska": [
+   58.0,
+   62.5,
+   -155.0,
+   -146.0
+  ],
+  "boso": [
+   34.0,
+   36.0,
+   139.5,
+   141.5
+  ],
+  "central_us_control": [
+   41.0,
+   46.0,
+   -98.0,
+   -91.0
+  ]
+ },
+ "K": {
+  "guerrero_oaxaca": 10,
+  "hikurangi": 17,
+  "alaska": 10,
+  "boso": 10,
+  "central_us_control": 18
+ },
+ "passes": {
+  "guerrero_oaxaca": [
+   "A",
+   "B"
+  ],
+  "hikurangi": [
+   "A"
+  ],
+  "alaska": [
+   "A",
+   "B"
+  ],
+  "boso": [
+   "A",
+   "B"
+  ],
+  "central_us_control": [
+   "A",
+   "B"
+  ]
+ },
+ "pass_b_rule": {
+  "ring_km": [
+   400.0,
+   1500.0
+  ],
+  "min_stations": 50
+ },
+ "catalogues": {
+  "windows": {
+   "guerrero_oaxaca": [
+    "1997-01-01",
+    "2018-12-31"
+   ],
+   "hikurangi": [
+    "2002-01-01",
+    "2010-12-31"
+   ],
+   "boso": [
+    "1996-01-01",
+    "2018-12-31"
+   ]
+  },
+  "location_km": {
+   "guerrero_oaxaca": 100.0,
+   "hikurangi": 60.0,
+   "boso": 50.0
+  },
+  "max_entry_days": {
+   "3": 96.0,
+   "7": 104.0,
+   "14": 118.0,
+   "30": 150.0
+  },
+  "entries": {
+   "guerrero_oaxaca": {
+    "primary": [
+     "GRO_SSE2",
+     "GRO_SSE3",
+     "GRO_SSE4",
+     "GRO_SSE5",
+     "GRO_SSE6",
+     "GRO_SSE7",
+     "OAX_SSE2",
+     "OAX_SSE3",
+     "OAX_SSE4",
+     "OAX_SSE10"
+    ],
+    "descriptive": [
+     "GRO_SSE1",
+     "OAX_SSE1",
+     "OAX_SSE5",
+     "OAX_SSE6",
+     "OAX_SSE7",
+     "OAX_SSE8",
+     "OAX_SSE9",
+     "ROU_01",
+     "ROU_02",
+     "ROU_03",
+     "ROU_04",
+     "ROU_05",
+     "ROU_06",
+     "ROU_07",
+     "ROU_08",
+     "ROU_09",
+     "ROU_10",
+     "ROU_11",
+     "ROU_12",
+     "ROU_13",
+     "ROU_14",
+     "ROU_15",
+     "ROU_16",
+     "ROU_17",
+     "ROU_18",
+     "ROU_19",
+     "ROU_20",
+     "ROU_21",
+     "ROU_22",
+     "ROU_23",
+     "ROU_24",
+     "ROU_25",
+     "ROU_26",
+     "ROU_27",
+     "ROU_28"
+    ],
+    "ends_after_lock": [
+     "GRO_SSE8"
+    ],
+    "skipped_after_lock": 0
+   },
+   "hikurangi": {
+    "primary": [
+     "HIK_Gs1",
+     "HIK_Kapiti2003",
+     "HIK_Manawatu",
+     "HIK_Gs2",
+     "HIK_Hs1",
+     "HIK_Gs3",
+     "HIK_Hs2",
+     "HIK_Kapiti2007",
+     "HIK_WB_Tol0412",
+     "HIK_WB_NGis0712",
+     "HIK_WB_SHB0802",
+     "HIK_WB_Mah0803",
+     "HIK_WB_Tol0808",
+     "HIK_WB_TolMah1002",
+     "HIK_WB_Gis1003"
+    ],
+    "descriptive": [
+     "HIK_HOB1",
+     "HIK_HOB2",
+     "HIK_HOB3",
+     "HIK_HOB4"
+    ],
+    "ends_after_lock": [],
+    "skipped_after_lock": 0
+   },
+   "boso": {
+    "primary": [
+     "BOS_1996",
+     "BOS_2002",
+     "BOS_2007",
+     "BOS_2011oct",
+     "BOS_2014",
+     "BOS_2018"
+    ],
+    "descriptive": [
+     "BOS_2005",
+     "BOS_2010",
+     "BOS_2011mar"
+    ],
+    "ends_after_lock": [],
+    "skipped_after_lock": 0
+   }
+  }
+ },
+ "criteria": {
+  "stream_flags": {
+   "rule": "a stream (region, lag, pass, statistic) is flagged at K if tier 2 flags it (fewer than K episodes or u_K at the floor), if in a region with scored entries at the lag the mean of its 11 paired recalls at K (true dates and the 10 shifts, earthquake episodes removed) exceeds 0.5, or if its top-K episodes cover more than 0.5 of the most they could cover (the union of their detection spans over min(grid span, K (2 lag + 91) days)) or more than 0.10 K of them lie above the merge cap (span 2 lag + 90 days or extent 600 km)",
+   "saturation_max": 0.5,
+   "cover_norm_max": 0.5,
+   "above_cap_max_share_of_K": 0.1,
+   "primary_lags": "flagged streams of lags 3, 7, 14 are left out of the recall test only",
+   "lag_30": "lag 30 is kept only if at least half of its streams are unflagged and C1, computed on its unflagged streams, is judged and holds at lag 30; otherwise it is dropped; it never enters the outcome"
+  },
+  "C1": {
+   "lags": [
+    3,
+    7,
+    14,
+    30
+   ],
+   "window_months": 5,
+   "tolerance": 0.05,
+   "null_draws": 4000,
+   "null_quantile": 0.95,
+   "null_seed": 20200,
+   "min_episodes_per_region": 10,
+   "min_episodes_total": 120,
+   "join_km": 100.0,
+   "rule": "per region and lag, the top-K episodes of all its streams (lag 30: unflagged streams) are joined into distinct episodes where their detection spans overlap in time and two of their footprint sites lie within 100 km; E_r = the largest excess, over the 12 windows of 5 consecutive calendar months, of the share of distinct-episode peaks in the window over the share of the region's grid times in it. Per lag, S = the mean of E_r over the regions with at least 10 distinct episodes, weighted by their numbers n_r. C1 holds if S <= q + 0.05, q = the 95 % quantile of S when every included region's n_r peaks are drawn uniformly from its grid times (4000 joint draws, fixed seeds). C1 is not testable at a lag if the included regions hold fewer than 120 distinct episodes",
+   "consequence": "a primary lag that fails C1 is excluded; 'P not confirmed' if 2 or more primary lags fail; a primary lag where C1 is not testable gives at most 'P partly confirmed'"
+  },
+  "coverage": {
+   "lags": [
+    3,
+    7,
+    14
+   ],
+   "flagged_max_share": 0.25,
+   "rule": "per primary lag, at most a quarter of the streams (all regions and passes) may carry the coverage flag; otherwise the outcome is at most 'P partly confirmed'"
+  },
+  "recall": {
+   "lags": [
+    3,
+    7,
+    14
+   ],
+   "regions": [
+    "boso",
+    "guerrero_oaxaca",
+    "hikurangi"
+   ],
+   "min_paired": 5,
+   "min_shifts": 6,
+   "overlap_tol_days": 5,
+   "scored_entries": "firm, inside the region's window, and lasting at most 2 lag + 90 days",
+   "copies": "a shifted copy (whole calendar years, -5 to +5) is used only if it lies inside the region's window and its date range widened by 5 days overlaps no listed row of the region (any confidence) whose match zone (100 km + patch_km) meets its own",
+   "episodes": "top-K episodes with an NGL code-2 step at a footprint station inside their matching span are removed (judged version); the raw version is printed",
+   "rule": "per lag and shift y, over the unflagged streams of the regions with scored entries: the entries eligible at both the true and the shifted date with a usable copy form the paired set; H_y = matched at the true date, C_y = copies matched, within the paired set; a shift is usable if the summed per-region maximum (over streams) of the paired set is >= 5; the lag is judged if >= 6 shifts are usable, and passes if H_y > C_y at every usable shift and at least 3 distinct scored entries are matched at their true dates. Lag 30 is described only"
+  },
+  "outcome": {
+   "rule": "'P not confirmed' if C1 fails at 2 or more primary lags; 'P confirmed' if C1 is testable and holds at every primary lag, coverage holds at every primary lag and recall passes at >= 2 primary lags; otherwise 'P partly confirmed' with the failing parts named (a recall that is not shown, or not testable, and a C1 that is not testable give at most 'partly')",
+   "partly_permits": "a full-network run with P at the primary lags that did not fail C1, reported as a described census of top episodes only: no stream, episode or list is called a detection or a candidate, and any later claim needs its own registered check",
+   "recall_pass_lags": 2,
+   "c1_fail_lags_not_confirmed": 2
+  },
+  "described_only": [
+   "descriptive entries (weak, outside the window, longer than 2 lag + 90 days)",
+   "tier-2's own unpaired recall and baseline",
+   "per-region recall",
+   "recall with earthquake episodes kept",
+   "pooled winter share (hemisphere winters)",
+   "lag-30 recall",
+   "episode classes per region (artefact, earthquake, unexplained, matched)",
+   "New Year factor quotient of layer 1 relative to the unscaled field (A0)"
+  ]
+ },
+ "commands": {
+  "guerrero_oaxaca": [
+   [
+    "python.exe",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\scripts\\lineA_station_stage.py",
+    "--out",
+    "D:\\Faultline\\runs\\T020_fresh\\guerrero_oaxaca\\station",
+    "--kernel",
+    "d2",
+    "--stations",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T020_fresh\\stations_guerrero_oaxaca.txt",
+    "--end",
+    "2019-01-01",
+    "--processes",
+    "4"
+   ],
+   [
+    "python.exe",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\scripts\\lineA_network_stage.py",
+    "--run",
+    "D:\\Faultline\\runs\\T020_fresh\\guerrero_oaxaca\\station\\d2",
+    "--out",
+    "D:\\Faultline\\runs\\T020_fresh\\guerrero_oaxaca\\network",
+    "--lags",
+    "3,7,14,30",
+    "--passes",
+    "A,B",
+    "--threads",
+    "4",
+    "--processes",
+    "4",
+    "--ring-config",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T004_cm_scale\\ring_config.json",
+    "--region=15.5,18.5,-102,-95",
+    "--seasonal-max-lag",
+    "60",
+    "--seasonal-scale",
+    "site",
+    "--seasonal-stat",
+    "region"
+   ]
+  ],
+  "hikurangi": [
+   [
+    "python.exe",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\scripts\\lineA_station_stage.py",
+    "--out",
+    "D:\\Faultline\\runs\\T020_fresh\\hikurangi\\station",
+    "--kernel",
+    "d2",
+    "--stations",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T020_fresh\\stations_hikurangi.txt",
+    "--end",
+    "2019-01-01",
+    "--processes",
+    "4"
+   ],
+   [
+    "python.exe",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\scripts\\lineA_network_stage.py",
+    "--run",
+    "D:\\Faultline\\runs\\T020_fresh\\hikurangi\\station\\d2",
+    "--out",
+    "D:\\Faultline\\runs\\T020_fresh\\hikurangi\\network",
+    "--lags",
+    "3,7,14,30",
+    "--passes",
+    "A",
+    "--threads",
+    "4",
+    "--processes",
+    "4",
+    "--ring-config",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T004_cm_scale\\ring_config.json",
+    "--region=-42.5,-37.5,173.5,179.5",
+    "--seasonal-max-lag",
+    "60",
+    "--seasonal-scale",
+    "site",
+    "--seasonal-stat",
+    "region"
+   ]
+  ],
+  "alaska": [
+   [
+    "python.exe",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\scripts\\lineA_station_stage.py",
+    "--out",
+    "D:\\Faultline\\runs\\T020_fresh\\alaska\\station",
+    "--kernel",
+    "d2",
+    "--stations",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T020_fresh\\stations_alaska.txt",
+    "--end",
+    "2019-01-01",
+    "--processes",
+    "4"
+   ],
+   [
+    "python.exe",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\scripts\\lineA_network_stage.py",
+    "--run",
+    "D:\\Faultline\\runs\\T020_fresh\\alaska\\station\\d2",
+    "--out",
+    "D:\\Faultline\\runs\\T020_fresh\\alaska\\network",
+    "--lags",
+    "3,7,14,30",
+    "--passes",
+    "A,B",
+    "--threads",
+    "4",
+    "--processes",
+    "4",
+    "--ring-config",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T004_cm_scale\\ring_config.json",
+    "--region=58,62.5,-155,-146",
+    "--seasonal-max-lag",
+    "60",
+    "--seasonal-scale",
+    "site",
+    "--seasonal-stat",
+    "region"
+   ]
+  ],
+  "boso": [
+   [
+    "python.exe",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\scripts\\lineA_station_stage.py",
+    "--out",
+    "D:\\Faultline\\runs\\T020_fresh\\boso\\station",
+    "--kernel",
+    "d2",
+    "--stations",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T020_fresh\\stations_boso.txt",
+    "--end",
+    "2019-01-01",
+    "--processes",
+    "4"
+   ],
+   [
+    "python.exe",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\scripts\\lineA_network_stage.py",
+    "--run",
+    "D:\\Faultline\\runs\\T020_fresh\\boso\\station\\d2",
+    "--out",
+    "D:\\Faultline\\runs\\T020_fresh\\boso\\network",
+    "--lags",
+    "3,7,14,30",
+    "--passes",
+    "A,B",
+    "--threads",
+    "4",
+    "--processes",
+    "4",
+    "--ring-config",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T004_cm_scale\\ring_config.json",
+    "--region=34,36,139.5,141.5",
+    "--seasonal-max-lag",
+    "60",
+    "--seasonal-scale",
+    "site",
+    "--seasonal-stat",
+    "region"
+   ]
+  ],
+  "central_us_control": [
+   [
+    "python.exe",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\scripts\\lineA_station_stage.py",
+    "--out",
+    "D:\\Faultline\\runs\\T020_fresh\\central_us_control\\station",
+    "--kernel",
+    "d2",
+    "--stations",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T020_fresh\\stations_central_us_control.txt",
+    "--end",
+    "2019-01-01",
+    "--processes",
+    "4"
+   ],
+   [
+    "python.exe",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\scripts\\lineA_network_stage.py",
+    "--run",
+    "D:\\Faultline\\runs\\T020_fresh\\central_us_control\\station\\d2",
+    "--out",
+    "D:\\Faultline\\runs\\T020_fresh\\central_us_control\\network",
+    "--lags",
+    "3,7,14,30",
+    "--passes",
+    "A,B",
+    "--threads",
+    "4",
+    "--processes",
+    "4",
+    "--ring-config",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T004_cm_scale\\ring_config.json",
+    "--region=41,46,-98,-91",
+    "--seasonal-max-lag",
+    "60",
+    "--seasonal-scale",
+    "site",
+    "--seasonal-stat",
+    "region"
+   ]
+  ]
+ },
+ "out": "D:\\Faultline\\runs\\T020_fresh",
+ "run_log": "D:\\Faultline\\runs\\T020_fresh.runlog.jsonl",
+ "disk_min_gb": 25.0,
+ "files": {
+  "catalogue_README.md": {
+   "path": "D:\\Faultline\\raw\\catalogues\\T020\\README.md",
+   "sha256": "191af20846aa1242d31589c49b91e3e68eeaff2c4180017e3681ad2c78a4c07d"
+  },
+  "catalogue_T020_all_full.csv": {
+   "path": "D:\\Faultline\\raw\\catalogues\\T020\\T020_all_full.csv",
+   "sha256": "276dcc6ca6993598702b292841b68b962ceaa4642714ecff2cc2c95a60d8f4ee"
+  },
+  "catalogue_boso": {
+   "path": "D:\\Faultline\\raw\\catalogues\\T020\\boso.csv",
+   "sha256": "1096a65ef5b32feb3568eec901bfb8b7009dc43d18b63689abe149aee17fca03"
+  },
+  "catalogue_boxes.csv": {
+   "path": "D:\\Faultline\\raw\\catalogues\\T020\\boxes.csv",
+   "sha256": "078ced05bb38222c999713dd492fcba4a0f96da29e3a0f07fee6ae8261e18bcb"
+  },
+  "catalogue_guerrero_oaxaca": {
+   "path": "D:\\Faultline\\raw\\catalogues\\T020\\guerrero_oaxaca.csv",
+   "sha256": "a1e9718b7f3ebd24eca3b0871f5bd4003d0acde03c4491dd6680af1bbea8be60"
+  },
+  "catalogue_hikurangi": {
+   "path": "D:\\Faultline\\raw\\catalogues\\T020\\hikurangi.csv",
+   "sha256": "c503fc057c133548f80f18b716ffe0e8aee8cafb1540e23d0e1626cff6946f49"
+  },
+  "k_values": {
+   "path": "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T020_fresh\\k_values.json",
+   "sha256": "19945e5d252d9ac27dc7c129b552ccc593cfd94be91fc346730d6c79442b8aeb"
+  },
+  "quality": {
+   "path": "D:\\Faultline\\derived\\station_quality.csv",
+   "sha256": "2a36119267bc370e4ef1817a805c6eafd8020a240e38c24b42e1759d025e4c89"
+  },
+  "ring_config": {
+   "path": "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T004_cm_scale\\ring_config.json",
+   "sha256": "b14481157e65c7427bc20715122c35ddfb2f2f1f8e7de58a6bd22f200a692caa"
+  },
+  "stations_alaska": {
+   "path": "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T020_fresh\\stations_alaska.txt",
+   "sha256": "3f2e2e27c96f3089c6b2f8351e62f7dfa36bf94301039d5059d8ad11e9e17086"
+  },
+  "stations_boso": {
+   "path": "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T020_fresh\\stations_boso.txt",
+   "sha256": "18ca3d3aa3413acad2378028b0e6c4bee14781c899c014524784848e074d9e3f"
+  },
+  "stations_central_us_control": {
+   "path": "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T020_fresh\\stations_central_us_control.txt",
+   "sha256": "7462c9bdae081d570f106a2113ec0e78d0e2cc99522ed90da7e70c82bcbafd0c"
+  },
+  "stations_guerrero_oaxaca": {
+   "path": "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T020_fresh\\stations_guerrero_oaxaca.txt",
+   "sha256": "ccd304a28a19ee62884fa5f7b647e431f2816a70bf8df922e9637cb0b1228443"
+  },
+  "stations_hikurangi": {
+   "path": "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T020_fresh\\stations_hikurangi.txt",
+   "sha256": "5511d5b62e324f1614e0ffee058d716af190f2df9fb35184506dd566b2a34f28"
+  },
+  "steps": {
+   "path": "D:\\Faultline\\raw\\ngl\\meta\\steps.txt",
+   "sha256": "562afb1481ab290224b4b157c182d3e51835cd305493e8ad0c4b135580ecefb5"
+  }
+ }
+}
