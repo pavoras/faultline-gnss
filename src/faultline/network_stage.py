@@ -813,7 +813,8 @@ def dense_statistics(field, neighbourhoods, statistics=STATISTICS, chunk=None):
     return rows, dense, valid
 
 
-def detect_field(field, neighbourhoods, thresholds=None, chunk=None, max_detections=2_000_000, season_grid=None):
+def detect_field(field, neighbourhoods, thresholds=None, chunk=None, max_detections=2_000_000, season_grid=None,
+                 season_info=None):
     """Detections of a whole field, chunked over time.
 
     field : object with `n_sites`, `n_times` and `get(t0, t1)` (ArrayField or
@@ -827,11 +828,15 @@ def detect_field(field, neighbourhoods, thresholds=None, chunk=None, max_detecti
 
     season_grid : grid times (MJD) of the field, or None. Given, every
         statistic is first computed densely (`dense_statistics`), each
-        neighbourhood's values are divided by their leave-one-year-out
-        seasonal factor of the upper tail (`faultline.seasonal`, second
-        layer; `value` and `full` both divided), and the detections are the
-        scaled values above the floor; the floor is the lowest ladder value
-        that keeps at most `max_detections`, as without it.
+        stream's values are divided by its seasonal factor G(t) pooled over
+        all neighbourhoods given (`faultline.seasonal.pooled_factor`, second
+        layer; `value` and `full` both divided; meant for region runs, where
+        the neighbourhoods are those of the region's centre sites), and the
+        detections are the scaled values above the floor; the floor is the
+        lowest ladder value that keeps at most `max_detections`, as without it.
+    season_info : dict or None; with `season_grid`, filled with the factor
+        summary of each stream (knots set, knots with too few values, clip
+        hits, quantiles of G).
 
     Returns (tables, valid): tables is a dict stream -> dict with `site`,
     `t` (grid index), `value`, `full`, `n`, `floor`, `stat`, `neighbourhood`;
@@ -839,7 +844,8 @@ def detect_field(field, neighbourhoods, thresholds=None, chunk=None, max_detecti
     """
     thresholds = DEFAULT_THRESHOLDS if thresholds is None else thresholds
     if season_grid is not None:
-        return _detect_field_seasonal(field, neighbourhoods, thresholds, chunk, max_detections, season_grid)
+        return _detect_field_seasonal(field, neighbourhoods, thresholds, chunk, max_detections, season_grid,
+                                      season_info)
     chunk = default_chunk(field.n_sites) if chunk is None else int(chunk)
     keys = ("site", "t", "value", "full", "n")
     parts, level, count = {}, {}, {}
@@ -878,7 +884,7 @@ def detect_field(field, neighbourhoods, thresholds=None, chunk=None, max_detecti
     return tables, valid
 
 
-def _detect_field_seasonal(field, neighbourhoods, thresholds, chunk, max_detections, grid):
+def _detect_field_seasonal(field, neighbourhoods, thresholds, chunk, max_detections, grid, season_info):
     from . import seasonal
     grid = np.asarray(grid, dtype=np.int64)
     if len(grid) != field.n_times:
@@ -886,9 +892,12 @@ def _detect_field_seasonal(field, neighbourhoods, thresholds, chunk, max_detecti
     rows, dense, valid = dense_statistics(field, neighbourhoods, tuple(thresholds), chunk)
     tables = {}
     for (name, stat), (v, f, n) in dense.items():
-        G, _ = seasonal.scale_statistic(v, grid)
-        v = (v / G).astype(np.float32)
-        f = (f / G).astype(np.float32)
+        G, summary = seasonal.pooled_factor(v, grid)
+        if season_info is not None:
+            season_info["%s_%s" % (name, stat)] = summary
+        g = G.astype(np.float32)[None, :]
+        v = v / g
+        f = f / g
         ladder = thresholds[stat]
         level = 0
         while level < len(ladder) - 1 and int((v > ladder[level]).sum()) > max_detections:

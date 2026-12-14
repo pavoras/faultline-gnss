@@ -96,15 +96,20 @@ for the lags up to `--seasonal-max-lag` (default 60 days; longer lags keep
 z). The detections and the copies use it; the copies are not scaled again.
 With `--score`, the normal scores are taken of the scaled field. One output
 directory holds one choice.
-Seasonal scale of the statistic (`--seasonal-stat neighbourhood`, default
-none; second layer, faultline.seasonal): for the lags up to
-`--seasonal-max-lag`, every statistic is computed densely for the
-neighbourhoods, divided per neighbourhood by the leave-one-year-out ratio of
-its 0.99 quantile in a two-month window around the day of the year to its
-0.99 quantile over the record, and detected above the floor
-(`network_stage.detect_field(season_grid=...)`); every copy is scaled by
-its own factors. Needs memory for the dense statistics (regional runs).
-One output directory holds one choice.
+Seasonal scale of the statistic (`--seasonal-stat region`, default none;
+second layer, faultline.seasonal): for the lags up to `--seasonal-max-lag`,
+every statistic is computed densely for the neighbourhoods, and each
+stream's values are divided by one factor per time of year pooled over all
+neighbourhoods of the run (the ratio of the 0.9 quantile of the pooled
+values in a two-month bin to that of all pooled values, leaving out every
+value within about seven months of the time scaled), then detected above
+the floor (`network_stage.detect_field(season_grid=...)`); every copy is
+scaled by its own factors. Meant for region runs (the pooled
+neighbourhoods are the region's centre sites); needs memory for the dense
+statistics. The factor summaries (knots set, knots with too few values,
+clip hits, quantiles) are written into the summary of each lag and pass
+(`season_factors`) and of the fields (`seasonal`). One output directory
+holds one choice.
 Regional runs (`--region LAT_MIN,LAT_MAX,LON_MIN,LON_MAX`): detections
 (of the real field and of every copy) are made only for the neighbourhoods
 centred on sites inside the box (edges included, longitudes in [-180, 180),
@@ -346,7 +351,17 @@ def _fields_key(ctx, lag, passes, rings_cfg):
     return key
 
 
-def build_fields(ctx, sites, lag, passes, ring_config, ring_cache, force=False, chunk=None, threads=1):
+def _seasonal_block(task):
+    """Layer-1 seasonal scale of rows r0..r1 of one field file (also in worker processes)."""
+    path, r0, r1, grid, mask = task
+    src = np.load(path, mmap_mode="r")
+    acc = se.new_summary()
+    part, _ = se.apply(np.array(src[r0:r1], dtype=np.float64), grid, row_mask=mask, acc=acc)
+    return r0, r1, part, acc
+
+
+def build_fields(ctx, sites, lag, passes, ring_config, ring_cache, force=False, chunk=None, threads=1,
+                 processes=1):
     """Write the site-level fields of one lag; returns the content of fields.json."""
     din, dout = ctx.lag_in(lag), ctx.lag_out(lag)
     os.makedirs(dout, exist_ok=True)
@@ -427,19 +442,30 @@ def build_fields(ctx, sites, lag, passes, ring_config, ring_cache, force=False, 
         info["sites_counting_in_pass_B"] = {c: int((~desc_b[:, i]).sum()) for i, c in enumerate(COMPONENTS)}
     if ctx.seasonal_at(lag):
         info["seasonal"] = {}
+        pool = multiprocessing.Pool(processes) if processes > 1 else None
         for pas in passes:
             for c in COMPONENTS:
                 src = np.load(os.path.join(dout, "z%s_%s.npy" % (pas, c)), mmap_mode="r")
                 dst = new("q%s_%s.npy" % (pas, c))
-                for r0 in range(0, shape[0], 256):
-                    r1 = min(r0 + 256, shape[0])
-                    part, summ = se.apply(np.array(src[r0:r1], dtype=np.float64), grid)
+                acc = se.new_summary()
+                path = os.path.join(dout, "z%s_%s.npy" % (pas, c))
+                tasks = [(path, r0, min(r0 + 64, shape[0]), grid,
+                          None if ctx.zone is None else ctx.zone[r0:min(r0 + 64, shape[0])])
+                         for r0 in range(0, shape[0], 64)]
+                if pool is not None:
+                    results = pool.imap(_seasonal_block, tasks)
+                else:
+                    results = map(_seasonal_block, tasks)
+                for r0, r1, part, a in results:
                     dst[r0:r1] = part
-                    acc = info["seasonal"].setdefault("%s_%s" % (pas, c), {"rows_scaled": 0, "rows_too_few_years": 0})
-                    acc["rows_scaled"] += summ["rows_scaled"]
-                    acc["rows_too_few_years"] += summ["rows_too_few_years"]
+                    for k, v in a.items():
+                        acc[k] = acc[k] + v
+                info["seasonal"]["%s_%s" % (pas, c)] = se.finish_summary(acc)
                 dst.flush()
                 del src, dst
+        if pool is not None:
+            pool.close()
+            pool.join()
     if ctx.score != "none":
         base = "q" if ctx.seasonal_at(lag) else "z"
         for pas in passes:
@@ -680,13 +706,17 @@ def run_lag_pass(ctx, lag, pas, fields_info, pool, force=False, keep_tables=Fals
     grid = ctx.grid(lag)
     seconds = {}
     t0 = time.perf_counter()
+    season_info = {}
     tables, valid = ns.detect_field(ctx.field(lag, pas), ctx.neighbourhoods, ctx.thresholds,
-                                    s["chunk"], s["max_detections"], season_grid=ctx.season_grid(lag))
+                                    s["chunk"], s["max_detections"], season_grid=ctx.season_grid(lag),
+                                    season_info=season_info)
     save_tables(det_path, tables)
     real = ctx.stream_counts(tables, grid, lag)
     seconds["real"] = round(time.perf_counter() - t0, 2)
     arrays = {"valid_H": valid["H"], "valid_U": valid["U"]}
     summary = {"streams": {}, "seconds": seconds}
+    if season_info:
+        summary["season_factors"] = season_info
     results = {}
     for kind in KINDS:
         t0 = time.perf_counter()
@@ -818,7 +848,8 @@ def main(argv=None):
     ap.add_argument("--chunk", type=int, default=None, help="grid times per chunk")
     ap.add_argument("--max-detections", type=int, default=2_000_000,
                     help="per stream; above it the floor is raised to the next threshold")
-    ap.add_argument("--processes", type=int, default=1, help="processes for the reference copies")
+    ap.add_argument("--processes", type=int, default=1,
+                    help="processes for the reference copies and the seasonal site scale")
     ap.add_argument("--threads", type=int, default=max(1, (os.cpu_count() or 2) // 2),
                     help="threads for the ring median (the result does not depend on it)")
     ap.add_argument("--keep-reference-tables", action="store_true")
@@ -835,8 +866,8 @@ def main(argv=None):
                     help="divide each site's field by its leave-one-year-out seasonal spread factor (site); "
                          "none = unchanged (decision D024)")
     ap.add_argument("--seasonal-stat", default="none", choices=list(se.STAT_VARIANTS),
-                    help="divide each neighbourhood's statistic by its leave-one-year-out seasonal factor of the "
-                         "upper tail (neighbourhood); none = unchanged (decision D024)")
+                    help="divide each stream's statistic by its seasonal factor pooled over the region's "
+                         "neighbourhoods (region); none = unchanged (decision D024)")
     ap.add_argument("--seasonal-max-lag", type=int, default=se.MAX_LAG_DEFAULT,
                     help="largest lag (days) with the seasonal scales (default %(default)s)")
     ap.add_argument("--region", default=None,
@@ -936,7 +967,7 @@ def main(argv=None):
     fields = {}
     for lag in lags:
         fields[lag] = build_fields(ctx, sites, lag, passes, ring_config, ring_cache, args.force, args.chunk,
-                                   args.threads)
+                                   args.threads, args.processes)
         print("lag %d: fields ready (%.1f s)" % (lag, fields[lag]["seconds"]), flush=True)
     del ring_cache
 

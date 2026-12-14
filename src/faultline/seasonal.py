@@ -1,107 +1,122 @@
-"""Seasonal noise scale of the site fields (Line A revision 1; decision D024, point 1).
+"""Seasonal scales of Line A (revision 1; decision D024, point 1).
 
+Two layers, each switched on separately by the network stage.
+
+Layer 1, the site field (`seasonal_factors`, `apply`)
+-----------------------------------------------------
 The scale of the per-station stage (design 1.6) is constant within a
 calendar year. Where the noise of a site is larger in one season than in
 another (snow and ice on antennas in winter, the wet troposphere in summer),
 z has a larger spread in that season, and the network statistics exceed a
-given level more often there. This module estimates, per site and
-component, a factor f(t) by which the spread of the site's values at the
-time of year of t differs from their spread over the whole year, and
-divides the values by it:
+given level more often there. Layer 1 estimates, per site and component, a
+factor f(t) by which the spread of the site's values at the time of year of
+t differs from their spread over the whole record, and divides by it:
 
     z'(t) = clip(z(t) / f(t), -8, 8).
 
-Estimate (`seasonal_factors`)
------------------------------
-* The year is divided into N_BINS = 12 bins with centres at
-  (j + 0.5) * 365.25 / 12 days of the year (the phase of a day is its day of
-  the year, scaled to a year of 365.25 days). A value belongs to bin j if
-  its phase lies within HALF_WIDTH_DAYS (one bin spacing, 30.4 days) of the
-  centre, circularly, so every bin is two months wide and every value lies
-  in two bins.
-* For the values of calendar year y the factor of bin j is
-      F_y(j) = rsd(values in bin j, years other than y)
-               / rsd(all values, years other than y),
-  rsd = 1.4826 x median absolute deviation about the median (leave one
-  year out). The values of year y never enter the factor that scales them,
-  so a transient, however large, cannot lower its own z through this factor;
-  it can lower the z of other years in the same season, by its share of the
-  bin's values.
-* A bin with fewer than MIN_BIN_VALUES values or with values from fewer than
-  MIN_BIN_YEARS distinct years (both counted without year y) gets F = 1 (no
-  correction there); F is clipped to FACTOR_LIMITS.
-* Between bin centres log F is interpolated linearly in phase (circularly).
-* A row with values in fewer than MIN_BIN_YEARS + 1 calendar years is left
-  unchanged (F = 1 everywhere).
+Layer 2, the network statistic pooled over the region (`pooled_factor`)
+------------------------------------------------------------------------
+Noise that neighbouring sites share more in one season than in another
+raises the coherence statistics in that season even after layer 1. Layer 2
+estimates one factor G(t) per stream (neighbourhood kind x statistic) and
+lag from the values of the statistic pooled over all neighbourhoods of the
+region (all centre sites), and divides every neighbourhood's value by it.
+Because it is pooled, a transient in one neighbourhood moves it only by its
+share of the pooled values, and every neighbourhood of the region is scaled
+alike.
+
+Time of year, bins and knots (both layers)
+------------------------------------------
+* The phase of a day is its day of the year scaled to a year of 365.25 days;
+  the season time is s = 365.25 (year - 1970) + phase, a continuous time
+  that runs at the calendar rate.
+* The year has N_BINS = 12 bins, centres at (j + 0.5) * 365.25 / 12 days of
+  the year, each two months wide (half width one spacing of 30.44 days,
+  circular), so every value lies in two bins.
+* The factor is estimated at knots, the occurrences of the bin centres in
+  season time, s_m = (m + 0.5) * 30.44 days, bin j = m mod 12, and its log
+  is interpolated linearly in season time between adjacent knots. There is
+  no jump at the turn of a calendar year.
+* Leave-out by time distance: the estimate at knot m uses no value whose
+  season time lies within LEAVE_OUT_SPACINGS (7.5) spacings (228 days) of
+  s_m, neither in the bin (numerator) nor in the whole (denominator). A
+  value at t is scaled from the two knots around t, each within one spacing
+  of t, so no value within 228 - 30.44 = 198 days (more than half a year)
+  of t enters the factor at t: a transient shorter than that cannot scale
+  itself, at the turn of the year as anywhere else. The window removes
+  exactly the occurrence of bin j around s_m and no other occurrence of it.
+
+Estimates
+---------
+* Layer 1, per row (site and component): F(m) = rsd(bin j values outside
+  the window) / rsd(all values outside the window), rsd = 1.4826 x median
+  absolute deviation. A knot needs MIN_BIN_VALUES values in the bin from
+  MIN_BIN_YEARS occurrences of the bin and MIN_BIN_VALUES values in all,
+  else F = 1; F is clipped to FACTOR_LIMITS. A row with values in fewer
+  than MIN_BIN_YEARS + 1 calendar years is left unchanged.
+* Layer 2, per stream: G(m) = q90(pooled values of bin j outside the
+  window) / q90(all pooled values outside the window), q90 = the 0.9
+  quantile (inverted empirical distribution), a bulk-robust level: it is
+  set by many values, not by the few largest ones. A knot needs
+  STAT_MIN_BIN_VALUES pooled values in the bin from MIN_BIN_YEARS
+  occurrences and positive quantiles, else G = 1 (counted in the summary);
+  G is clipped to STAT_FACTOR_LIMITS (clip hits counted). Detection and
+  ranking use statistic / G.
+* The summaries record the knots set from data, the knots without enough
+  values, the clip hits and quantiles of the factors applied.
 
 What it does not do
 -------------------
-* It models the spread of each site on its own. Noise that neighbouring
-  sites share more in one season than in another (a shared part whose
-  correlation changes with the season) is not corrected; it shows as a
-  seasonal change of the spread of a neighbourhood mean after the
-  correction (diagnostic `scripts/lineA_seasonal_diag.py`).
 * Anything that recurs in the same season in most years is treated as
-  noise and scaled down with it, signal included. A transient that occurs
-  once in a season is in other years' factors only by its share of the
-  bin's values (about one year in the number of years of the record).
-* Its resolution in the year is about two months: a sharp change of the
-  spread (e.g. a step at the start of December) is smoothed over about a
-  month on either side, and is only partly corrected near the step.
-* It is meaningful only at lags whose kernel support (3 lag) is short
-  against a year; the network stage applies it up to a largest lag
-  (default 60 days) and leaves longer lags unchanged.
-* The mean seasonal motion is removed from the positions in the station
-  stage (design 1.1a); this module concerns the spread only.
-
-Second layer: the network statistic (`statistic_factors`, `scale_statistic`)
--------------------------------------------------------------------------
-The site scale fixes the spread of each site's bulk, not its tails, and
-not noise that neighbouring sites share more in one season. The second
-layer scales the coherence statistic of each neighbourhood (each stream's
-value of C1 or C2 at each centre and grid time) by the same kind of
-leave-one-year-out factor, with the spread replaced by an upper quantile:
-    G_y(j) = q(values in bin j, years other than y) / q(all values, years other than y),
-q = the STAT_QUANTILE (0.99) quantile of the statistic (its upper tail:
-for C1, which is never negative, that is the quantile of |C1|; C2 is
-centred, and only its upper tail enters a ranking). A bin needs
-STAT_MIN_BIN_VALUES values from MIN_BIN_YEARS other years; a quantile that
-is not positive gives G = 1; G is clipped to STAT_FACTOR_LIMITS (wider than
-the site limits, because C1 and C2 grow with the square of z). Detection,
-thresholds and ranking then use statistic / G. Values of one neighbourhood
-are serially dependent over the kernel support (3 lag), so a bin holds
-fewer independent values than its count; the quantile of a bin at long
-lags rests on few independent excursions.
+  noise and scaled down with it, signal included (one occurrence enters the
+  factors of the other years by about one over the number of years).
+* Layer 1 corrects the bulk of each site's values, not a heavier tail in
+  one season; layer 2 corrects what the whole region shares, not a single
+  neighbourhood's own seasonal tail.
+* Resolution about two months: a sharp change of the spread is smoothed
+  over about a month on either side.
+* Meaningful only at lags whose kernel support (3 lag) is short against a
+  year; the network stage applies both layers up to a largest lag (default
+  60 days).
+* The factors come from the whole record given, so a run with a later end
+  date changes the scaled values of earlier years.
+* The mean seasonal motion is removed in the station stage (design 1.1a);
+  this module concerns the spread only.
 
 The module holds only functions on arrays.
 """
+import math
+
 import numpy as np
 
 N_BINS = 12
 YEAR_DAYS = 365.25
 BIN_SPACING_DAYS = YEAR_DAYS / N_BINS
 HALF_WIDTH_DAYS = BIN_SPACING_DAYS
+LEAVE_OUT_SPACINGS = 7.5
 MIN_BIN_VALUES = 30
 MIN_BIN_YEARS = 3
 FACTOR_LIMITS = (0.5, 3.0)
 MAX_LAG_DEFAULT = 60
-STAT_QUANTILE = 0.99
-STAT_MIN_BIN_VALUES = 100
-STAT_FACTOR_LIMITS = (0.2, 5.0)
-STAT_VARIANTS = ("none", "neighbourhood")
+STAT_QUANTILE = 0.9
+STAT_MIN_BIN_VALUES = 1000
+STAT_FACTOR_LIMITS = (0.25, 4.0)
+STAT_VARIANTS = ("none", "region")
 Z_CLIP = 8.0
 SEASONAL_VARIANTS = ("none", "site")
-RULES = ("leave-one-year-out ratio of robust spreads (1.4826 MAD) per site and component; %d bins of two months "
-         "(centres every %.4f days of a 365.25-day year, half width %.4f days, circular); a bin needs %d values from "
-         "%d years without the year scaled, else factor 1; factor clipped to [%g, %g]; log factor interpolated "
-         "linearly between bin centres; rows with values in fewer than %d years unchanged; z / factor clipped at "
-         "+-%g" % (N_BINS, BIN_SPACING_DAYS, HALF_WIDTH_DAYS, MIN_BIN_VALUES, MIN_BIN_YEARS, FACTOR_LIMITS[0],
-                   FACTOR_LIMITS[1], MIN_BIN_YEARS + 1, Z_CLIP))
-STAT_RULES = ("leave-one-year-out ratio of the %g quantile of the statistic per neighbourhood centre and "
-              "stream; the bins of the site scale; a bin needs %d values from %d years without the year scaled, "
-              "and a positive quantile, else factor 1; factor clipped to [%g, %g]; log factor interpolated "
-              "linearly; statistic / factor" % (STAT_QUANTILE, STAT_MIN_BIN_VALUES, MIN_BIN_YEARS,
-                                                 STAT_FACTOR_LIMITS[0], STAT_FACTOR_LIMITS[1]))
+_EPS = 1e-9
+RULES = ("ratio of robust spreads (1.4826 MAD) per site and component at knots every %.4f days of season time "
+         "(bins of two months, circular), leaving out every value within %g spacings of the knot; a knot needs %d "
+         "values from %d occurrences of its bin, else factor 1; factor clipped to [%g, %g]; log factor interpolated "
+         "linearly between knots; rows with values in fewer than %d years unchanged; z / factor clipped at +-%g"
+         % (BIN_SPACING_DAYS, LEAVE_OUT_SPACINGS, MIN_BIN_VALUES, MIN_BIN_YEARS, FACTOR_LIMITS[0],
+            FACTOR_LIMITS[1], MIN_BIN_YEARS + 1, Z_CLIP))
+STAT_RULES = ("ratio of the %g quantiles of the statistic pooled over the region's neighbourhoods, per stream, "
+              "at the knots of the site scale, leaving out every value within %g spacings of the knot; a knot "
+              "needs %d pooled values from %d occurrences of its bin and positive quantiles, else factor 1; "
+              "factor clipped to [%g, %g]; log factor interpolated linearly; statistic / factor"
+              % (STAT_QUANTILE, LEAVE_OUT_SPACINGS, STAT_MIN_BIN_VALUES, MIN_BIN_YEARS,
+                 STAT_FACTOR_LIMITS[0], STAT_FACTOR_LIMITS[1]))
 
 _MJD_EPOCH = np.datetime64("1858-11-17", "D")
 
@@ -109,6 +124,12 @@ _MJD_EPOCH = np.datetime64("1858-11-17", "D")
 def check_variant(variant):
     if variant not in SEASONAL_VARIANTS:
         raise ValueError("unknown seasonal variant %r (one of %s)" % (variant, ", ".join(SEASONAL_VARIANTS)))
+    return variant
+
+
+def check_stat_variant(variant):
+    if variant not in STAT_VARIANTS:
+        raise ValueError("unknown statistic seasonal variant %r (one of %s)" % (variant, ", ".join(STAT_VARIANTS)))
     return variant
 
 
@@ -127,6 +148,12 @@ def year_and_phase(mjd):
     return y.astype(np.int64) + 1970, (doy + 0.5) * YEAR_DAYS / length
 
 
+def knot_coordinate(mjd):
+    """Season time in units of the bin spacing, shifted so that knot m sits at m."""
+    y, ph = year_and_phase(mjd)
+    return ((y - 1970) * YEAR_DAYS + ph) / BIN_SPACING_DAYS - 0.5
+
+
 def bin_centres():
     return (np.arange(N_BINS) + 0.5) * BIN_SPACING_DAYS
 
@@ -143,98 +170,108 @@ def _rsd(a):
     return 1.4826 * float(np.median(np.abs(a - m)))
 
 
-def _upper(a):
-    return float(np.quantile(a, STAT_QUANTILE))
+def _knots(pos):
+    return np.arange(int(math.floor(pos.min())), int(math.ceil(pos.max())) + 1)
 
 
-SITE_RULE = {"spread": _rsd, "min_values": MIN_BIN_VALUES, "limits": FACTOR_LIMITS}
-STAT_RULE = {"spread": _upper, "min_values": STAT_MIN_BIN_VALUES, "limits": STAT_FACTOR_LIMITS}
+def _interpolate(knots, logf, pos):
+    """exp of log factors at knots interpolated linearly at knot coordinates pos."""
+    return np.exp(np.interp(pos, knots.astype(np.float64), logf))
 
 
-def bin_factors(values, years, members, leave_out=None, rule=SITE_RULE):
-    """Factors of the N_BINS bins from one row's valid values.
-
-    values : float (n,), finite; years : int (n,); members : bool (N_BINS, n)
-    leave_out : a year whose values are not used, or None (all values)
-    Returns float64 (N_BINS,): rsd(bin) / rsd(all), 1 where the bin has too
-    few values or years or the spread is zero; clipped to FACTOR_LIMITS.
-    """
-    spread, min_values = rule["spread"], rule["min_values"]
-    keep = np.ones(len(values), dtype=bool) if leave_out is None else (years != leave_out)
-    out = np.ones(N_BINS)
-    if keep.sum() < min_values:
-        return out
-    whole = spread(values[keep])
-    if not whole > 0:
-        return out
-    for j in range(N_BINS):
-        sel = members[j] & keep
-        if sel.sum() < min_values or len(np.unique(years[sel])) < MIN_BIN_YEARS:
-            continue
-        s = spread(values[sel])
-        if s > 0:
-            out[j] = s / whole
-    return np.clip(out, *rule["limits"])
+def _new_tally():
+    return {"knots": 0, "knots_set": 0, "knots_too_few": 0, "clip_low": 0, "clip_high": 0}
 
 
-def interpolate(factors, phase):
-    """Factor at each phase: log F interpolated linearly between bin centres (circular)."""
-    u = np.asarray(phase, dtype=np.float64) / BIN_SPACING_DAYS - 0.5
-    j0 = np.floor(u).astype(np.int64)
-    w = u - j0
-    lf = np.log(np.asarray(factors, dtype=np.float64))
-    return np.exp((1.0 - w) * lf[j0 % N_BINS] + w * lf[(j0 + 1) % N_BINS])
-
-
-def seasonal_factors(row, grid, rule=SITE_RULE):
-    """Leave-one-year-out factor f(t) of one row (one site and component).
+def seasonal_factors(row, grid):
+    """Layer-1 factor f(t) of one row (one site and component).
 
     row : float (n_times,), NaN where invalid; grid : int MJD (n_times,)
     Returns (f float64 (n_times,), NaN where the row is NaN; info dict with
     `years` (calendar years with values), `applied` (False: too few years,
-    f = 1), `bins_set` (mean number of bins per year with a factor from data)).
+    f = 1) and the knot tally: `knots`, `knots_set` (from data, factor not
+    1), `knots_too_few` (too few values or occurrences), `clip_low`,
+    `clip_high` (knots at a limit)).
     """
     row = np.asarray(row, dtype=np.float64)
-    years_all, phase_all = year_and_phase(grid)
+    grid = np.asarray(grid, dtype=np.int64)
     v = np.isfinite(row)
     f = np.full(len(row), np.nan)
-    years = np.unique(years_all[v])
-    info = {"years": int(len(years)), "applied": False, "bins_set": 0.0}
+    info = {"years": 0, "applied": False, **_new_tally()}
     if not v.any():
         return f, info
+    years = np.unique(year_and_phase(grid[v])[0])
+    info["years"] = int(len(years))
     if len(years) < MIN_BIN_YEARS + 1:
         f[v] = 1.0
         return f, info
-    vals, yrs, ph = row[v], years_all[v], phase_all[v]
-    members = bin_membership(ph)
-    out = np.empty(len(vals))
-    set_counts = []
-    for y in years:
-        F = bin_factors(vals, yrs, members, leave_out=y, rule=rule)
-        set_counts.append(int((F != 1.0).sum()))
-        sel = yrs == y
-        out[sel] = interpolate(F, ph[sel])
-    f[v] = out
-    info.update(applied=True, bins_set=float(np.mean(set_counts)))
+    vals, pos = row[v], knot_coordinate(grid[v])            # pos ascending with the grid
+    knots = _knots(pos)
+    logf = np.zeros(len(knots))
+    rel = np.mod(pos - knots[0], N_BINS)
+    circ = {}
+    for j in range(N_BINS):                                 # bin of the knots m with (m - knots[0]) % 12 == j
+        d = np.abs(rel - j)
+        idx = np.flatnonzero(np.minimum(d, N_BINS - d) <= 1.0 + _EPS)
+        circ[j] = (idx, pos[idx], np.round((pos[idx] - knots[0] - j) / N_BINS))
+    for i, m in enumerate(knots):
+        info["knots"] += 1
+        a, b = np.searchsorted(pos, [m - LEAVE_OUT_SPACINGS, m + LEAVE_OUT_SPACINGS], side="left")
+        idx, p_bin, occ_bin = circ[i % N_BINS]
+        ba, bb = np.searchsorted(p_bin, [m - LEAVE_OUT_SPACINGS, m + LEAVE_OUT_SPACINGS], side="left")
+        n_out = len(pos) - (b - a)
+        n_bin = len(idx) - (bb - ba)
+        n_occ = len(np.unique(np.concatenate([occ_bin[:ba], occ_bin[bb:]]))) if n_bin else 0
+        if n_bin < MIN_BIN_VALUES or n_occ < MIN_BIN_YEARS or n_out < MIN_BIN_VALUES:
+            info["knots_too_few"] += 1
+            continue
+        whole = _rsd(np.concatenate([vals[:a], vals[b:]]))
+        sb = _rsd(vals[np.concatenate([idx[:ba], idx[bb:]])])
+        if not (whole > 0 and sb > 0):
+            info["knots_too_few"] += 1
+            continue
+        F = sb / whole
+        if F < FACTOR_LIMITS[0]:
+            info["clip_low"] += 1
+        elif F > FACTOR_LIMITS[1]:
+            info["clip_high"] += 1
+        F = min(max(F, FACTOR_LIMITS[0]), FACTOR_LIMITS[1])
+        logf[i] = math.log(F)
+        info["knots_set"] += 1
+    f[v] = _interpolate(knots, logf, pos)
+    info["applied"] = True
     return f, info
 
 
-def apply(rows, grid, out=None, row_mask=None):
+def new_summary():
+    """Accumulator for `apply` over blocks of rows; `finish_summary` makes it a JSON dict."""
+    return {"rows_scaled": 0, "rows_too_few_years": 0, **_new_tally(), "_sample": []}
+
+
+def finish_summary(acc):
+    out = {k: v for k, v in acc.items() if not k.startswith("_")}
+    s = np.concatenate(acc["_sample"]) if acc["_sample"] else np.zeros(0)
+    out["factor_p01_p05_p50_p95_p99"] = ([round(float(x), 4) for x in np.percentile(s, [1, 5, 50, 95, 99])]
+                                         if len(s) else None)
+    out["factor_min_max"] = [round(float(s.min()), 4), round(float(s.max()), 4)] if len(s) else None
+    return out
+
+
+def apply(rows, grid, out=None, row_mask=None, acc=None):
     """Seasonally scaled copy of a field component: rows / f, clipped at +-Z_CLIP.
 
     rows : float array (n_rows, n_times) (memory maps allowed), NaN = invalid
     out : array of the same shape to write into (default: a new float32 array)
     row_mask : bool (n_rows,) rows to scale; the others are copied unchanged
         (None: all rows)
-    Returns (out, summary dict: rows scaled, rows left unchanged for too few
-    years, median and 5th/95th percentiles of the factors applied).
+    acc : a `new_summary()` accumulator to add to (default: a new one)
+    Returns (out, summary dict from `finish_summary`).
     """
     n_rows = rows.shape[0]
     if out is None:
         out = np.empty(rows.shape, dtype=np.float32)
+    acc = new_summary() if acc is None else acc
     grid = np.asarray(grid, dtype=np.int64)
-    scaled = short = 0
-    sample = []
     for i in range(n_rows):
         r = np.asarray(rows[i], dtype=np.float64)
         if (row_mask is not None and not row_mask[i]) or not np.isfinite(r).any():
@@ -242,46 +279,106 @@ def apply(rows, grid, out=None, row_mask=None):
             continue
         f, info = seasonal_factors(r, grid)
         if info["applied"]:
-            scaled += 1
+            acc["rows_scaled"] += 1
+            for k in _new_tally():
+                acc[k] += info[k]
             fv = f[np.isfinite(f)]
-            sample.append(fv[:: max(1, len(fv) // 50)])
+            acc["_sample"].append(fv[:: max(1, len(fv) // 50)])
         else:
-            short += 1
+            acc["rows_too_few_years"] += 1
         with np.errstate(invalid="ignore"):
             out[i] = np.clip(r / f, -Z_CLIP, Z_CLIP)
-    s = np.concatenate(sample) if sample else np.zeros(0)
-    summary = {"rows_scaled": scaled, "rows_too_few_years": short,
-               "factor_p05_p50_p95": [float(x) for x in np.percentile(s, [5, 50, 95])] if len(s) else None}
-    return out, summary
+    return out, finish_summary(acc)
 
 
-def check_stat_variant(variant):
-    if variant not in STAT_VARIANTS:
-        raise ValueError("unknown statistic seasonal variant %r (one of %s)" % (variant, ", ".join(STAT_VARIANTS)))
-    return variant
-
-
-def statistic_factors(row, grid):
-    """Leave-one-year-out factor of one neighbourhood's statistic (second
-    layer): `seasonal_factors` with the upper-quantile rule."""
-    return seasonal_factors(row, grid, rule=STAT_RULE)
-
-
-def scale_statistic(values, grid):
-    """Factors G (n_rows, n_times) of a dense statistic (NaN = no value);
-    1 where a row has too few years. Returns (G float64, summary dict)."""
-    values = np.asarray(values)
-    G = np.ones(values.shape)
-    scaled = short = 0
-    for i in range(values.shape[0]):
-        r = np.asarray(values[i], dtype=np.float64)
-        if not np.isfinite(r).any():
-            continue
-        f, info = statistic_factors(r, grid)
-        if info["applied"]:
-            scaled += 1
-            ok = np.isfinite(f)
-            G[i, ok] = f[ok]
+def _quantile_excluding(full, excluded, q):
+    """The q quantile (inverted empirical distribution: the smallest value x
+    with at least ceil(q n) values <= x) of the multiset full minus the
+    union of `excluded`; full and every excluded array sorted, each excluded
+    array a sub-multiset of full, disjoint from the others. None if empty."""
+    n = len(full) - sum(len(e) for e in excluded)
+    if n <= 0:
+        return None
+    k = max(1, int(math.ceil(q * n - 1e-9)))
+    lo, hi = 0, len(full) - 1
+    while lo < hi:
+        mid = (lo + hi) // 2
+        x = full[mid]
+        c = int(np.searchsorted(full, x, side="right")) - sum(int(np.searchsorted(e, x, side="right"))
+                                                              for e in excluded)
+        if c >= k:
+            hi = mid
         else:
-            short += 1
-    return G, {"rows_scaled": scaled, "rows_too_few_years": short}
+            lo = mid + 1
+    return float(full[lo])
+
+
+def pooled_factor(values, grid):
+    """Layer-2 factor G(t) of one stream from its values pooled over all rows.
+
+    values : float (n_rows, n_times), NaN = no value; grid : int MJD (n_times,)
+    Returns (G float64 (n_times,), 1 where no knot was set; summary dict:
+    knot tally, pooled values, and quantiles of G over the grid times with
+    values).
+    """
+    values = np.asarray(values)
+    grid = np.asarray(grid, dtype=np.int64)
+    summary = {"pooled_values": 0, **_new_tally()}
+    G = np.ones(len(grid))
+    has = np.isfinite(values).any(axis=0) if values.size else np.zeros(len(grid), dtype=bool)
+    if not has.any():
+        summary["G_p01_p05_p50_p95_p99"] = None
+        return G, summary
+    pos_all = knot_coordinate(grid)
+    cols = np.flatnonzero(has)
+    pos = pos_all[cols]
+    col_vals = [values[:, c][np.isfinite(values[:, c])].astype(np.float64) for c in cols]
+    knots = _knots(pos)
+    k0 = knots[0]
+    # chunk c: columns with knot coordinate in [k0 + c - 0.5, k0 + c + 0.5)
+    chunk_of = np.floor(pos - k0 + 0.5).astype(np.int64)
+    chunks = [np.sort(np.concatenate([col_vals[i] for i in np.flatnonzero(chunk_of == c)] or [np.zeros(0)]))
+              for c in range(len(knots) + 1)]
+    full = np.sort(np.concatenate(col_vals))
+    summary["pooled_values"] = int(len(full))
+    # occurrence m of its bin: columns within one spacing of knot m
+    occ = {}
+    for m in knots:
+        sel = np.flatnonzero(np.abs(pos - m) <= 1.0 + _EPS)
+        occ[int(m)] = np.sort(np.concatenate([col_vals[i] for i in sel] or [np.zeros(0)]))
+    bin_full = {}
+    for j in range(N_BINS):
+        ms = [m for m in occ if (m - j) % N_BINS == 0]
+        bin_full[j] = (np.sort(np.concatenate([occ[m] for m in ms])) if ms else np.zeros(0),
+                       sum(1 for m in ms if len(occ[m])))
+    w = int(math.floor(LEAVE_OUT_SPACINGS - 0.5))         # chunks c - w .. c + w lie inside the window
+    logg = np.zeros(len(knots))
+    for i, m in enumerate(knots):
+        summary["knots"] += 1
+        j = int(m % N_BINS)
+        bf, n_occ = bin_full[j]
+        mine = occ[int(m)]
+        n_bin = len(bf) - len(mine)
+        n_occ_out = n_occ - (1 if len(mine) else 0)
+        if n_bin < STAT_MIN_BIN_VALUES or n_occ_out < MIN_BIN_YEARS:
+            summary["knots_too_few"] += 1
+            continue
+        window = [chunks[c] for c in range(max(0, i - w), min(len(chunks), i + w + 1)) if len(chunks[c])]
+        q_bin = _quantile_excluding(bf, [mine] if len(mine) else [], STAT_QUANTILE)
+        q_all = _quantile_excluding(full, window, STAT_QUANTILE)
+        if q_bin is None or q_all is None or not (q_bin > 0 and q_all > 0):
+            summary["knots_too_few"] += 1
+            continue
+        g = q_bin / q_all
+        if g < STAT_FACTOR_LIMITS[0]:
+            summary["clip_low"] += 1
+        elif g > STAT_FACTOR_LIMITS[1]:
+            summary["clip_high"] += 1
+        g = min(max(g, STAT_FACTOR_LIMITS[0]), STAT_FACTOR_LIMITS[1])
+        logg[i] = math.log(g)
+        summary["knots_set"] += 1
+    G = _interpolate(knots, logg, pos_all)
+    gv = G[has]
+    summary["G_p01_p05_p50_p95_p99"] = [round(float(x), 4) for x in np.percentile(gv, [1, 5, 50, 95, 99])]
+    summary["G_min_max"] = [round(float(gv.min()), 4), round(float(gv.max()), 4)]
+    return G, summary

@@ -55,7 +55,7 @@ number. This module holds the fixed rules of the tuning diagnostic:
   `unexplained` = not matched and none of equipment, earthquake,
   common_mode, edge_gap.
 
-Revision options (decision D024 points 2, 3 and 7; all off by default, so
+Revision options (decision D024 points 2, 3 and 7, review conditions; all off by default, so
 the T018 diagnostic is unchanged; `OPTION_DEFAULTS`):
 - `merge_km` (point 3, fragment linking before ranking): after the
   within-lag linking at u, two events are joined into one episode if their
@@ -68,14 +68,22 @@ the T018 diagnostic is unchanged; `OPTION_DEFAULTS`):
 - `min_footprint` (point 2): only episodes (or events, without merging)
   whose footprint holds at least this many distinct centre sites are
   counted, ranked and kept; applied after merging.
-- `baseline_by_shift` (point 7; on by default since the T018 run, which
-  had it off): the recall blocks also list, per calendar shift, the
-  recall, matched and eligible counts of the shifted catalogue, and the
-  descriptive pooled recall lists its shifts too. False gives the T018
-  output.
+- `baseline_by_shift` (point 7): the recall blocks also list, per calendar
+  shift, the recall, matched and eligible counts of the shifted catalogue,
+  and the descriptive pooled recall lists its shifts too.
+- `threshold_scan` ("coarse" or "fine"): "coarse" is the two-stage search
+  above (T018). "fine" scans every value of the fine ladder from the top
+  down and takes the highest at which the count reaches k. With merging
+  and a minimum footprint the count is not monotone in u (a lower u can
+  join fragments or lift a fragment to the minimum footprint), so the two
+  rules can differ; "fine" is the rule "u_k = the highest fine-ladder value
+  with at least k episodes". Its cost is one linking per ladder value
+  above u_k, at the high values where few detections are linked.
 
-Every listed event (episode) carries its size: `n_sites` (distinct centre
-sites of its footprint) and `span_days` (last minus first detection day).
+With any option away from its default, every listed event (episode) also
+carries its size, `n_sites` (distinct centre sites of its footprint) and
+`span_days` (last minus first detection day), and `n_fragments`. With all
+options at their defaults the output is that of T018.
 
 Nothing here selects or scores a time window by earthquakes; code-2 steps
 only label events that were selected without them. Every date used is
@@ -122,7 +130,8 @@ ARTEFACT_LABELS = ("equipment", "earthquake", "common_mode", "edge_gap")
 TREMOR_VALUES = ("yes", "no", "unknown")
 
 
-OPTION_DEFAULTS = {"merge_km": None, "min_footprint": 1, "baseline_by_shift": True}
+OPTION_DEFAULTS = {"merge_km": None, "min_footprint": 1, "baseline_by_shift": False, "threshold_scan": "coarse"}
+THRESHOLD_SCANS = ("coarse", "fine")
 
 
 def check_options(options):
@@ -140,6 +149,8 @@ def check_options(options):
     if opts["min_footprint"] < 1:
         raise ValueError("min_footprint must be >= 1")
     opts["baseline_by_shift"] = bool(opts["baseline_by_shift"])
+    if opts["threshold_scan"] not in THRESHOLD_SCANS:
+        raise ValueError("threshold_scan must be one of %s" % ", ".join(THRESHOLD_SCANS))
     return opts
 
 
@@ -419,10 +430,15 @@ class StreamEvents:
         return self._count[u]
 
     def threshold_for(self, k):
-        """(u_k, flagged): the two-stage search of the module docstring."""
+        """(u_k, flagged): the search of the module docstring (`threshold_scan`)."""
         if len(self.value) == 0:
             return self.floor, True
         ladder = fine_ladder(self.floor, float(self.value.max()))
+        if self.options["threshold_scan"] == "fine":
+            for j in range(len(ladder) - 1, -1, -1):
+                if self.count(ladder[j]) >= k:
+                    return float(ladder[j]), False
+            return self.floor, True
         j0 = None
         for j in range(((len(ladder) - 1) // COARSE_EVERY) * COARSE_EVERY, -1, -COARSE_EVERY):
             if self.count(ladder[j]) >= k:                     # highest coarse value with k events
@@ -453,7 +469,7 @@ class StreamEvents:
             out.append({"peak_value": float(v[p]), "peak_mjd": int(m[p]), "peak_site": int(s[p]),
                         "first_mjd": int(m[idx].min()), "last_mjd": int(m[idx].max()),
                         "n_detections": int(len(idx)), "footprint": np.unique(s[idx])})
-            if self.options["merge_km"] is not None or self.options["min_footprint"] > 1:
+            if self.options != OPTION_DEFAULTS:
                 out[-1]["n_fragments"] = int(frags[lab[a]])
         out.sort(key=lambda e: (-e["peak_value"], e["peak_mjd"], e["peak_site"]))
         for e in out:
@@ -764,9 +780,9 @@ def analyse_region(token, region, lags, passes, load, catalogue, steps1, steps2,
                                         "first_date": mjd_to_date(e["first_mjd"]).isoformat(),
                                         "last_date": mjd_to_date(e["last_mjd"]).isoformat(),
                                         "n_detections": e["n_detections"],
-                                        "n_sites": int(len(e["footprint"])),
-                                        "span_days": e["last_mjd"] - e["first_mjd"],
-                                        **({"n_fragments": e["n_fragments"]} if "n_fragments" in e else {}),
+                                        **({"n_sites": int(len(e["footprint"])),
+                                            "span_days": e["last_mjd"] - e["first_mjd"],
+                                            "n_fragments": e["n_fragments"]} if "n_fragments" in e else {}),
                                         "footprint": [int(s) for s in e["footprint"]], "class": e["class"],
                                         "labels": e["labels"], "matched_ids": e["matched_ids"]} for e in ev]
                     for e in ev:

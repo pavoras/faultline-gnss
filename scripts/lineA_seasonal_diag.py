@@ -17,8 +17,9 @@ neighbourhoods are centred in the region box (the centre sites):
     over its valid sites (n >= 3), before and after the site-level scale.
 With `--statistics`: the coherence statistics (C1, C2; local and regional
 neighbourhoods of the centre sites) computed densely from z, from the
-site-scaled field (layer 1) and divided by their own seasonal factor
-(layers 1 and 2, `faultline.seasonal`), and for each stream the share of
+site-scaled field (layer 1) and divided by the stream's seasonal factor
+pooled over the region's neighbourhoods (layers 1 and 2,
+`faultline.seasonal`), and for each stream the share of
 the largest values (the top 1 %, 0.1 % and 0.01 % of all its values) that
 fall in November to March, against the share of all its values there.
 Nothing is detected, ranked or compared with any event list. Output: a JSON
@@ -225,8 +226,8 @@ def run_region_statistics(t018, region, lags, log):
                     key = "%s_%s" % (name, stat)
                     res.setdefault(key, {})[label] = winter_shares(v, win)
                     if label == "layer1":
-                        G, _ = se.scale_statistic(v, grid)
-                        res[key]["layer1+2"] = winter_shares(v / G, win)
+                        G, _ = se.pooled_factor(v, grid)
+                        res[key]["layer1+2"] = winter_shares(v / G[None, :], win)
                 del dense
             out["%s/lag%d/%s" % (region, lag, pas)] = res
             log("%s lag %d pass %s statistics: %.0f s" % (region, lag, pas, time.time() - t0))

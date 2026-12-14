@@ -245,6 +245,25 @@ class TestRevisionOptions(unittest.TestCase):
         with self.assertRaises(ValueError):
             t2.StreamEvents(self.table(rows), self.members, self.grid, 7, options={"merge_km": 100})
 
+    def test_threshold_scan(self):
+        # a count that is not monotone in u: the coarse search stops at the first coarse value with k
+        # events from the top and searches only the 15 values above it; the fine scan finds the highest
+        ladder = t2.fine_ladder(12.0, 12.0 * 1.01 ** 40)
+        rows = [(0, 100, float(ladder[-1]))]
+        for scan, want in (("coarse", 10), ("fine", 37)):
+            st = self.stream(rows, threshold_scan=scan)
+            def count(u):
+                j = int(round(math.log(u / 12.0) / math.log(1.01)))
+                return 2 if j == 37 or j <= 10 else 0
+            with mock.patch.object(st, "count", count):
+                u, flagged = st.threshold_for(2)
+            self.assertEqual(flagged, False)
+            self.assertAlmostEqual(u, float(ladder[want]), places=9, msg=scan)
+        st = self.stream(rows, threshold_scan="fine")
+        self.assertEqual(st.threshold_for(5), (12.0, True))                # never k events: the floor, flagged
+        with self.assertRaises(ValueError):
+            t2.check_options({"threshold_scan": "all"})
+
     def test_fragments_are_merged_in_space_and_time(self):
         # sites 0 and 1 (40 km) 10 days apart: separate events (no shared site), spans overlap (+-10.5 d)
         rows = [(0, 100, 30.0), (1, 110, 25.0), (2, 118, 22.0),   # a chain 0-1-2 within 40 km each
@@ -522,7 +541,7 @@ class TestEndToEnd(unittest.TestCase):
         self.assertEqual((p["recall"], p["matched"], p["eligible"]), (0.5, 1, 2))
 
     def test_revision_options(self):
-        opts = {"merge_km": t2.MATCH_KM, "min_footprint": 3, "baseline_by_shift": True}
+        opts = {"merge_km": t2.MATCH_KM, "min_footprint": 3, "baseline_by_shift": True, "threshold_scan": "fine"}
         res = t2.analyse_region(token(), "synthetic", (7,), ("A", "B"), self.load, self.catalogue, {}, {}, 1, opts)
         self.assertEqual(res["options"], opts)
         self.assertNotIn("options", self.res)
@@ -544,15 +563,13 @@ class TestEndToEnd(unittest.TestCase):
         self.assertEqual(ev["span_days"], (dt.date.fromisoformat(ev["last_date"])
                                            - dt.date.fromisoformat(ev["first_date"])).days)
         plain = {(r["lag"], r["pass"], r["stream"]): r for r in self.res["rows"]}
-        self.assertIn("baseline_by_shift", plain[(7, "A", "local_C1H")]["by_k"]["1"])       # on by default
-        self.assertNotIn("n_fragments", plain[(7, "A", "local_C1H")]["by_k"]["1"]["events"][0])
-        self.assertIn("n_sites", plain[(7, "A", "local_C1H")]["by_k"]["1"]["events"][0])
-        # off: the T018 output
-        off = t2.analyse_region(token(), "synthetic", (7,), ("A", "B"), self.load, self.catalogue, {}, {}, 1,
-                                {"baseline_by_shift": False})
-        r_off = {(r["lag"], r["pass"], r["stream"]): r for r in off["rows"]}
-        self.assertNotIn("baseline_by_shift", r_off[(7, "A", "local_C1H")]["by_k"]["1"])
-        self.assertNotIn("baseline_by_shift", off["pooled_recall_descriptive"][7])
+        self.assertNotIn("baseline_by_shift", plain[(7, "A", "local_C1H")]["by_k"]["1"])     # T018 output
+        self.assertNotIn("baseline_by_shift", self.res["pooled_recall_descriptive"][7])
+        for key in ("n_fragments", "n_sites", "span_days"):
+            self.assertNotIn(key, plain[(7, "A", "local_C1H")]["by_k"]["1"]["events"][0])
+        same = t2.analyse_region(token(), "synthetic", (7, 14), ("A", "B"), self.load, self.catalogue, {}, {}, 1,
+                                 dict(t2.OPTION_DEFAULTS))
+        self.assertEqual(json.dumps(same, sort_keys=True, default=str), json.dumps(self.res, sort_keys=True, default=str))
 
     def test_footprints_are_centres_in_the_box(self):
         lat, lon, _, centre = self.load.sites()

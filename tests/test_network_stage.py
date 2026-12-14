@@ -485,7 +485,7 @@ class TestCoherence(unittest.TestCase):
             np.testing.assert_allclose(f[:, :50], ref_[stat + "_full"][rows["local"]], rtol=2e-5, atol=1e-5)
         thr = {k: np.asarray(v) for k, v in ns.DEFAULT_THRESHOLDS.items()}
         plain, pv = ns.detect_field(field, nbs, thr, chunk=500, max_detections=3000)
-        with mock.patch.object(se, "scale_statistic", lambda v, g: (np.ones(v.shape), {})):
+        with mock.patch.object(se, "pooled_factor", lambda v, g: (np.ones(v.shape[1]), {})):
             same, sv = ns.detect_field(field, nbs, thr, chunk=500, max_detections=3000, season_grid=grid)
         self.assertEqual(list(plain), list(same))
         for stream in plain:
@@ -494,7 +494,11 @@ class TestCoherence(unittest.TestCase):
                 np.testing.assert_allclose(plain[stream][k], same[stream][k], rtol=2e-5, err_msg=stream + k)
         self.assertGreater(plain["local_C1H"]["floor"], thr["C1H"][0])           # the floor was raised
         np.testing.assert_array_equal(pv["H"], sv["H"])
-        scaled, _ = ns.detect_field(field, nbs, thr, chunk=500, max_detections=10 ** 9, season_grid=grid)
+        info = {}
+        scaled, _ = ns.detect_field(field, nbs, thr, chunk=500, max_detections=10 ** 9, season_grid=grid,
+                                    season_info=info)
+        self.assertEqual(sorted(info), sorted(plain))
+        self.assertEqual(info["local_C1H"]["knots_set"], info["local_C1H"]["knots"])
         raw, _ = ns.detect_field(field, nbs, thr, chunk=500, max_detections=10 ** 9)
         for stream in ("local_C1H", "local_C2U"):
             share = [winter[t[stream]["t"]].mean() for t in (raw, scaled)]
@@ -1481,9 +1485,8 @@ class TestScript(unittest.TestCase):
             self.script.main(args + season)                       # another choice in the same folder: refused
         # the identity in place of the scale gives the run without it
         with mock.patch.object(self.script.se, "apply",
-                               lambda rows, grid, out=None, row_mask=None: (np.array(rows, dtype=np.float32),
-                                                                            {"rows_scaled": 0,
-                                                                             "rows_too_few_years": 0})):
+                               lambda rows, grid, out=None, row_mask=None, acc=None: (
+                                   np.array(rows, dtype=np.float32), {})):
             got = self.script.main(args + season + ["--force"])
         self.assertEqual((got["seasonal_scale"], got["seasonal_max_lag"]), ("site", 7))
         for lag in (7, 14):
@@ -1503,6 +1506,11 @@ class TestScript(unittest.TestCase):
         grid = np.load(os.path.join(self.run_dir, "lag7", "grid.npy"))
         for a, b in zip(z, q):
             np.testing.assert_array_equal(se.apply(a, grid)[0], b)
+        with open(os.path.join(out, "lag7", "fields.json"), encoding="utf-8") as f:
+            summ = json.load(f)["seasonal"]["A_U"]
+        self.assertEqual(summ["rows_scaled"] + summ["rows_too_few_years"], int(np.isfinite(z[2]).any(axis=1).sum()))
+        for k in ("knots", "knots_set", "knots_too_few", "clip_low", "clip_high", "factor_p01_p05_p50_p95_p99"):
+            self.assertIn(k, summ)
         self.assertFalse(np.array_equal(np.nan_to_num(z[0]), np.nan_to_num(q[0])))
         members = {name: np.load(os.path.join(out, "members_%s.npy" % name)) for name in ns.NEIGHBOURHOODS}
         nbs = {name: ns.Neighbourhood(name, m) for name, m in members.items()}
@@ -1535,14 +1543,17 @@ class TestScript(unittest.TestCase):
         args = self.args + ["--out", out, "--lags", "7,14", "--passes", "A"]
         self.script.main(args)
         plain = {lag: stored(out, lag) for lag in (7, 14)}
-        opt = ["--seasonal-stat", "neighbourhood", "--seasonal-max-lag", "7"]
+        opt = ["--seasonal-stat", "region", "--seasonal-max-lag", "7"]
         with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
             self.script.main(args + opt)
         got = self.script.main(args + opt + ["--force"])
         self.assertEqual((got["seasonal_stat"], got["seasonal_max_lag"], got["seasonal_scale"]),
-                         ("neighbourhood", 7, "none"))
+                         ("region", 7, "none"))
         key, counts = stored(out, 7)
-        self.assertEqual(key["seasonal_stat"], "neighbourhood")
+        self.assertEqual(key["seasonal_stat"], "region")
+        self.assertEqual(sorted(got["lags"]["7"]["passes"]["A"]["season_factors"]),
+                         sorted("%s_%s" % (n, st) for n in ns.NEIGHBOURHOODS for st in ns.STATISTICS))
+        self.assertNotIn("season_factors", got["lags"]["14"]["passes"]["A"])
         self.assertNotIn("seasonal_scale", key["fields"])
         z = [np.load(os.path.join(out, "lag7", "zA_%s.npy" % c)) for c in "ENU"]
         grid = np.load(os.path.join(self.run_dir, "lag7", "grid.npy")).astype(np.int64)
@@ -1558,7 +1569,7 @@ class TestScript(unittest.TestCase):
         self.assertTrue(all(np.array_equal(counts14[k], plain[14][1][k]) for k in plain[14][1]))
         # both layers together
         got = self.script.main(args + opt + ["--seasonal-scale", "site", "--force"])
-        self.assertEqual((got["seasonal_stat"], got["seasonal_scale"]), ("neighbourhood", "site"))
+        self.assertEqual((got["seasonal_stat"], got["seasonal_scale"]), ("region", "site"))
         key, counts = stored(out, 7)
         q = [np.load(os.path.join(out, "lag7", "qA_%s.npy" % c)) for c in "ENU"]
         tables, _ = ns.detect_field(ns.ArrayField(*q), nbs, season_grid=grid)
