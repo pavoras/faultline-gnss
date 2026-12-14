@@ -267,3 +267,16 @@ Decision: Line A is not frozen and no global census run is made yet. The followi
 6. the census restricted to the streams for which a diagnostic shows recall, the others reported as description;
 7. the per-shift eligible counts written to the results file.
 The four tuning regions before 2018 are tuning data from here on. The Line B alarm test (D023 point 2) waits for the frozen detector.
+
+## D025 (2026-12-14) Line A revision 1 adopted for lags 3 to 14; fresh-region check next
+- T019 adopted variant P by its registered rules (ledger T019). P is frozen as registered (code `2a2c17d`).
+- Working range: lags 3 to 14. At lag 30 the top-K list saturates in dense networks: within-lag linking has no cap and makes episodes of hundreds to thousands of days, and the shifted-date baseline reaches 0.6 to 0.9. Lags 60 and 120 are not detection lists. Lag 30 is used only with a per-stream saturation and flag rule fixed before the run; lags 60 and 120 are not interpreted. A cap on within-lag linking would change P and is left for a later, separately registered revision aimed at long transients.
+- The fresh-region check is the first confirmatory use of P. The regions are those of D024: Guerrero/Oaxaca, Hikurangi, Alaska, Boso/Kanto and a quiet control. The check uses station data before 2019-01-01, the locked hold-out not touched. It fixes before the run:
+  - C1 with the upper limit 0.50 and a lower limit against over-correction;
+  - recall against the shifted-date baseline per lag, on catalogues of published episodes compiled before the run;
+  - the time covered by the top-K spans per stream.
+- Limits that apply to every null from P and are stated with it:
+  - short-term events of about 1 to 2 mm, typical of SW Japan, are below the detection threshold (about 4 mm on 15 sites, 8 mm or more on 4 sites, at lag 7);
+  - signals that recur in the same season are partly absorbed by the seasonal layers;
+  - continuity across the year boundary is untested until the New Year test is redesigned relative to the unscaled variant.
+
