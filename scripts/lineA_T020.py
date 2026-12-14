@@ -3,9 +3,11 @@
 
 Variant P (seasonal scaling in both layers and the tier-2 rules R, decision
 D025) is applied unchanged to five regions that were not used to build it:
-Guerrero/Oaxaca, Hikurangi, Alaska (Cook Inlet), Boso/Kanto and a quiet
-control in the central United States. Every module that P consists of must be
-identical to the frozen code commit P_COMMIT; the run refuses otherwise.
+Guerrero/Oaxaca, Hikurangi, Alaska (Cook Inlet), Boso/Kanto and a fifth,
+quiet region in the central United States. Every module that P consists of
+must be identical to the frozen code commit P_COMMIT; the run refuses
+otherwise. Only the evaluation (season check, span coverage, paired recall)
+is new; it reads P's top-K episodes and does not change them.
 
 Subcommands
   stations  write the station lists, K and the pass choice per region from
@@ -14,9 +16,9 @@ Subcommands
   inputs    write the inputs file (default `prereg/T020_inputs.json`): the
             code commit (HEAD, with src/ and scripts/ clean), the frozen P
             commit, the settings of P, the regions, K, passes, the
-            known-event lists split into the scored (primary) and the
-            descriptive entries, the criteria, the commands, the output
-            folder, the run log and the sha256 of every input file.
+            known-event lists split into the scored and the descriptive
+            entries, the criteria, the commands, the output folder, the run
+            log and the sha256 of every input file.
   run       the check, once. Every invocation is appended to an append-only
             run log (RUN_LOG). Refuses unless both pre-registration files are
             committed in ancestors of HEAD, the working tree is clean, src/ and
@@ -30,18 +32,21 @@ Subcommands
             log's result line (with the sha256 of the result files) is written
             before the result files; the capped summary is printed only when
             everything is computed.
-  smoke     plumbing test on ONE TUNING region (data before 2018-01-01, the
-            T018 lists): the same stage commands, ranking and evaluation into
-            a new folder under D:\\Faultline\\tmp. Refuses the fresh regions.
+  smoke     the ranking and evaluation on ONE TUNING region (data before
+            2018-01-01, the T018 lists and K), optionally reusing an existing
+            station-stage and network-stage output of P, into a new folder
+            under SMOKE_ROOT, where its summary and evaluation are kept.
+            Refuses the fresh regions.
 
 Locked hold-out: no station data dated 2019-01-01 or later are read (the
 station stage reads through `faultline.lock` with `--end 2019-01-01`; the
 network stage and the ranking refuse grids that reach that day). Within this
 script the tier-2 module's date limit is raised from 2018-01-01 to exactly
 2019-01-01 (`lock_cutoff`), never further. Known-event rows starting on or
-after 2019-01-01 are skipped before any other field is parsed; rows ending on
-or after that day are not scored. No earthquake catalogue is read; the
-earthquake label uses the NGL step list's code-2 entries before 2019-01-01.
+after 2019-01-01 are skipped before any field other than the start date is
+interpreted; rows ending on or after that day are not scored. No earthquake
+catalogue is read; earthquake episodes are recognised by the NGL step list's
+code-2 entries before 2019-01-01.
 """
 import argparse
 import collections
@@ -84,7 +89,7 @@ K_FILE = os.path.join(EXPERIMENT, "k_values.json")
 CATALOGUE_DIR = r"D:\Faultline\raw\catalogues\T020"
 OUT = r"D:\Faultline\runs\T020_fresh"
 RUN_LOG = r"D:\Faultline\runs\T020_fresh.runlog.jsonl"
-SMOKE_ROOT = r"D:\Faultline\tmp"
+SMOKE_ROOT = r"D:\Faultline\runs\T020_smoke"
 END_DATE = "2019-01-01"                                 # the lock date itself: data strictly before it
 DISK_MIN_GB = 25.0
 
@@ -120,53 +125,76 @@ CAP = t19.CAP
 PROCESSES = 4
 THREADS = 4
 
-C1_MAX = 0.50
-C1_LOWER_OFFSET = round(C1_MAX - t19.GRID_WINTER_SHARE, 3)          # 0.086
+SEASON_WINDOW_MONTHS = 5
+SEASON_TOLERANCE = round(0.50 - t19.GRID_WINTER_SHARE, 3)          # 0.086, the T019 tolerance above 0.414
+SEASON_NULL_DRAWS = 4000
+SEASON_NULL_QUANTILE = 0.95
+SEASON_NULL_SEED = 20200
+SEASON_MIN_EPISODES = 10
+C1_FAIL_LAGS_NOT_CONFIRMED = 2
 SATURATION_MAX = 0.5
-COVER_MAX = 0.40
+COVER_NORM_MAX = 0.5
 ABOVE_CAP_MAX = 0.10
 COVER_FLAGGED_MAX_SHARE = 0.25
-RECALL_MIN_ENTRIES = 5
-RECALL_MIN_SHIFTS = 8
+LAG30_MIN_UNFLAGGED_SHARE = 0.5
+RECALL_MIN_PAIRED = 5
+RECALL_MIN_SHIFTS = 6
 RECALL_PASS_LAGS = 2
+OVERLAP_TOL_DAYS = t2.CATALOGUE_TOL_DAYS
 NY_DAYS = ("12-15", "12-30", "01-15")
 NY_MIN_ABS_Z = 0.1
 
 CRITERIA = {
     "stream_flags": {
         "rule": "a stream (region, lag, pass, statistic) is flagged at K if tier 2 flags it (fewer than K episodes "
-                "or u_K at the floor), if its mean shift baseline at K exceeds 0.5 (regions with scored entries), "
-                "or if its top-K episodes cover more than 0.40 of the grid span or more than 0.10 K of them lie "
-                "above the merge cap (span 2 lag + 90 days or extent 600 km)",
-        "saturation_max": SATURATION_MAX, "cover_max": COVER_MAX, "above_cap_max_share_of_K": ABOVE_CAP_MAX,
-        "lag_30": "flagged streams of lag 30 are left out of every criterion and described only; lag 30 is dropped "
-                  "if all its streams are flagged",
-        "primary_lags": "flagged streams of lags 3, 7, 14 are left out of the recall test only"},
-    "C1": {"lags": list(LAGS), "winter_north": list(WINTER_NORTH), "winter_south": list(WINTER_SOUTH),
-           "south": list(SOUTH), "upper": C1_MAX, "lower": "p0 - %.3f" % C1_LOWER_OFFSET,
-           "p0": "episode-weighted mean over the streams of the share of grid times in the region's winter months",
-           "rule": "per lag, the winter share of the peaks of the top-K episodes pooled over the five regions, both "
-                   "passes and all statistics (lag 30: unflagged streams only) must lie in [p0 - %.3f, %.2f]; a "
-                   "failure of the upper limit at lag 3, 7 or 14 means 'P not confirmed', at lag 30 that lag 30 is "
-                   "dropped; a failure of the lower limit at lag 3, 7 or 14 limits the outcome to 'P partly "
-                   "confirmed'" % (C1_LOWER_OFFSET, C1_MAX)},
+                "or u_K at the floor), if in a region with scored entries at the lag the mean of its 11 paired "
+                "recalls at K (true dates and the 10 shifts, earthquake episodes removed) exceeds 0.5, or if its "
+                "top-K episodes cover more than 0.5 of the most they could cover (the union of their detection "
+                "spans over min(grid span, K (2 lag + 91) days)) or more than 0.10 K of them lie above the merge "
+                "cap (span 2 lag + 90 days or extent 600 km)",
+        "saturation_max": SATURATION_MAX, "cover_norm_max": COVER_NORM_MAX, "above_cap_max_share_of_K": ABOVE_CAP_MAX,
+        "primary_lags": "flagged streams of lags 3, 7, 14 are left out of the recall test only",
+        "lag_30": "lag 30 is kept only if at least half of its streams are unflagged and C1 holds at lag 30 in "
+                  "every judged region using its unflagged streams; otherwise it is dropped; it never enters the "
+                  "outcome"},
+    "C1": {"lags": list(LAGS), "window_months": SEASON_WINDOW_MONTHS, "tolerance": SEASON_TOLERANCE,
+           "null_draws": SEASON_NULL_DRAWS, "null_quantile": SEASON_NULL_QUANTILE, "null_seed": SEASON_NULL_SEED,
+           "min_episodes": SEASON_MIN_EPISODES,
+           "rule": "per region and lag: the top-K episodes of all its streams (lag 30: unflagged streams) are "
+                   "joined into distinct episodes where their detection spans overlap in time; E = the largest "
+                   "excess, over the 12 windows of 5 consecutive calendar months, of the share of distinct-episode "
+                   "peaks in the window over the share of grid times in it; C1 holds if E <= 0.086 + the 95 % "
+                   "quantile of E for the same number of peaks drawn uniformly from the region's grid times "
+                   "(4000 draws, fixed seed); a region with fewer than 10 distinct episodes is described only. "
+                   "A lag fails C1 if a judged region fails at it",
+           "consequence": "a primary lag that fails C1 is excluded; 'P not confirmed' if 2 or more primary lags "
+                          "fail"},
     "coverage": {"lags": list(PRIMARY_LAGS), "flagged_max_share": COVER_FLAGGED_MAX_SHARE,
                  "rule": "per primary lag, at most a quarter of the streams (all regions and passes) may carry the "
                          "coverage flag; otherwise the outcome is at most 'P partly confirmed'"},
-    "recall": {"lags": list(PRIMARY_LAGS), "regions": sorted(WINDOWS), "min_entries": RECALL_MIN_ENTRIES,
-               "min_shifts": RECALL_MIN_SHIFTS,
-               "rule": "per lag, over the unflagged streams of the scored regions: R = sum of matched / sum of "
-                       "eligible primary entries at K, R_y the same for each calendar shift y with eligible "
-                       "entries; the lag is judged if the summed per-region maximum of eligible entries over the "
-                       "streams is >= 5 and >= 8 shifts have eligible entries; it passes if R exceeds every R_y "
-                       "(ties fail). Lag 30 is described only"},
-    "outcome": {"rule": "'P not confirmed' if the C1 upper limit fails at a primary lag, or if at least one primary "
-                        "lag is judged for recall and none passes; 'P confirmed' if C1 holds at every primary lag, "
-                        "coverage holds at every primary lag and recall passes at >= 2 primary lags; otherwise "
-                        "'P partly confirmed' (also when no primary lag is judged for recall)",
-                "recall_pass_lags": RECALL_PASS_LAGS},
-    "described_only": ["weak and out-of-window entries (matched in time only, anywhere in the box)",
-                       "per-region recall", "per-statistic C1 shares", "lag-30 recall",
+    "recall": {"lags": list(PRIMARY_LAGS), "regions": sorted(WINDOWS), "min_paired": RECALL_MIN_PAIRED,
+               "min_shifts": RECALL_MIN_SHIFTS, "overlap_tol_days": OVERLAP_TOL_DAYS,
+               "scored_entries": "firm, inside the region's window, and lasting at most 2 lag + 90 days",
+               "copies": "a shifted copy (whole calendar years, -5 to +5) is used only if it lies inside the "
+                         "region's window and its date range widened by 5 days overlaps no listed row of the "
+                         "region (any confidence) whose match zone (100 km + patch_km) meets its own",
+               "episodes": "top-K episodes with an NGL code-2 step at a footprint station inside their matching "
+                           "span are removed (judged version); the raw version is printed",
+               "rule": "per lag and shift y, over the unflagged streams of the regions with scored entries: the "
+                       "entries eligible at both the true and the shifted date with a usable copy form the paired "
+                       "set; H_y = matched at the true date, C_y = copies matched, within the paired set; a shift "
+                       "is usable if the summed per-region maximum (over streams) of the paired set is >= 5; the "
+                       "lag is judged if >= 6 shifts are usable, and passes if H_y > C_y at every usable shift. "
+                       "Lag 30 is described only"},
+    "outcome": {"rule": "'P not confirmed' if C1 fails at 2 or more primary lags; 'P confirmed' if C1 holds at "
+                        "every primary lag, coverage holds at every primary lag and recall passes at >= 2 primary "
+                        "lags; otherwise 'P partly confirmed' with the failing parts named (a recall that is not "
+                        "shown, or not testable, gives at most 'partly')",
+                "recall_pass_lags": RECALL_PASS_LAGS, "c1_fail_lags_not_confirmed": C1_FAIL_LAGS_NOT_CONFIRMED},
+    "described_only": ["descriptive entries (weak, outside the window, longer than 2 lag + 90 days)",
+                       "tier-2's own unpaired recall and baseline", "per-region recall", "recall with earthquake "
+                       "episodes kept", "pooled winter share (hemisphere winters)", "lag-30 recall",
+                       "episode classes per region (artefact, earthquake, unexplained, matched)",
                        "New Year factor quotient of layer 1 relative to the unscaled field (A0)"],
 }
 
@@ -275,15 +303,18 @@ def confidence(source):
 def read_catalogue(path, region):
     """Known-event list of a fresh region (tier-2 columns; confidence as the `source` prefix).
 
-    Rows starting on or after 2019-01-01 are skipped before any other field is
-    parsed; rows ending on or after it are listed and not used. An entry is
-    primary (scored) if it is firm and lies inside the region's
-    catalogue-complete window; every other entry is descriptive (tier-2 'weak':
-    matched in time only, anywhere in the box). patch_km is widened by the
-    region's location uncertainty. Returns (entries, info)."""
+    Rows starting on or after 2019-01-01 are skipped before any field other
+    than the start date is interpreted; rows ending on or after it are listed
+    and not used as entries (they still count as listed rows for the copy
+    rule). An entry is in-window firm (a candidate for scoring) if it is firm
+    and lies inside the region's catalogue-complete window; every other entry
+    is descriptive (tier-2 'weak': matched in time only, anywhere in the box).
+    patch_km is widened by the region's location uncertainty.
+    Returns (entries, info); info["rows"] holds every row read (for the copy
+    rule), the other keys the id lists."""
     w0, w1 = (date_to_mjd(dt.date.fromisoformat(x)) for x in WINDOWS[region])
     entries = []
-    info = {"primary": [], "descriptive": [], "ends_after_lock": [], "skipped_after_lock": 0}
+    info = {"primary": [], "descriptive": [], "ends_after_lock": [], "skipped_after_lock": 0, "rows": []}
     with open(path, newline="", encoding="utf-8") as f:
         reader = csv.DictReader(f)
         if tuple(reader.fieldnames or ()) != t2.CATALOGUE_COLUMNS:
@@ -306,20 +337,68 @@ def read_catalogue(path, region):
             if patch < 0:
                 raise ValueError("%s: entry %s: negative patch_km" % (path, r["id"]))
             conf = confidence(r["source"])
+            lat, lon = float(r["lat"]), (float(r["lon"]) + 180.0) % 360.0 - 180.0
+            info["rows"].append({"id": r["id"], "start_mjd": start, "end_mjd": end, "lat": lat, "lon": lon,
+                                 "patch_km": patch + LOCATION_KM[region]})
             if end >= lock.LOCK_MJD:
                 info["ends_after_lock"].append(r["id"])
                 continue
             primary = conf == "firm" and w0 <= start and end <= w1
-            entries.append({"id": r["id"], "start_mjd": start, "end_mjd": end, "lat": float(r["lat"]),
-                            "lon": (float(r["lon"]) + 180.0) % 360.0 - 180.0,
+            entries.append({"id": r["id"], "start_mjd": start, "end_mjd": end, "lat": lat, "lon": lon,
                             "patch_km": patch + LOCATION_KM[region], "kind": r["kind"], "tremor": r["tremor"],
                             "source": r["source"], "confidence": conf, "weak": not primary})
             info["primary" if primary else "descriptive"].append(r["id"])
     return entries, info
 
 
+def window_mjd(region):
+    if region not in WINDOWS:
+        return None
+    return tuple(date_to_mjd(dt.date.fromisoformat(x)) for x in WINDOWS[region])
+
+
+def max_entry_days(lag, cap=CAP):
+    return cap["span_lags"] * lag + cap["span_days"]
+
+
+def scored_entries(entries, lag):
+    """In-window firm entries lasting at most the merge cap's span (2 lag + 90 days)."""
+    return [c for c in entries if not c.get("weak") and c["end_mjd"] - c["start_mjd"] <= max_entry_days(lag)]
+
+
+def copy_usable(entries, years, rows, window, tol=OVERLAP_TOL_DAYS):
+    """bool per entry: its copy shifted by `years` lies inside the window (if any) and overlaps, in time
+    widened by `tol` days on both sides and in match zone (100 km + patch_km each), no listed row."""
+    out = np.ones(len(entries), dtype=bool)
+    if not entries:
+        return out
+    copies = t2.shift_catalogue(entries, years)
+    rlat = np.array([r["lat"] for r in rows])
+    rlon = np.array([r["lon"] for r in rows])
+    rpatch = np.array([r["patch_km"] for r in rows])
+    r0 = np.array([r["start_mjd"] for r in rows])
+    r1 = np.array([r["end_mjd"] for r in rows])
+    for j, c in enumerate(copies):
+        if window is not None and (c["start_mjd"] < window[0] or c["end_mjd"] > window[1]):
+            out[j] = False
+            continue
+        if not rows:
+            continue
+        timed = (c["start_mjd"] - tol <= r1 + tol) & (r0 - tol <= c["end_mjd"] + tol)
+        if timed.any():
+            d = ns.great_circle_km(rlat, rlon, c["lat"], c["lon"])
+            out[j] = not bool((timed & (d <= 2 * t2.MATCH_KM + c["patch_km"] + rpatch)).any())
+    return out
+
+
 def catalogue_info():
-    return {region: read_catalogue(catalogue_path(region), region)[1] for region in REGIONS if catalogue_path(region)}
+    out = {}
+    for region in REGIONS:
+        if catalogue_path(region):
+            info = dict(read_catalogue(catalogue_path(region), region)[1])
+            info.pop("rows")
+            out[region] = info
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -368,6 +447,7 @@ def expected_inputs(head):
             "passes": {r: list(p) for r, p in PASSES.items()},
             "pass_b_rule": {"ring_km": list(RING_KM), "min_stations": PASS_B_MIN_RING_STATIONS},
             "catalogues": {"windows": {r: list(w) for r, w in WINDOWS.items()}, "location_km": LOCATION_KM,
+                           "max_entry_days": {str(lag): max_entry_days(lag) for lag in LAGS},
                            "entries": catalogue_info()},
             "criteria": CRITERIA,
             "commands": {r: [runner.portable(c) for c in stage_commands(r)] for r in REGIONS},
@@ -460,6 +540,11 @@ def coverage(events, grid):
     return int(total), (total / span if span > 0 else None)
 
 
+def cover_capacity(k, lag, grid_days, cap=CAP):
+    """The most days K capped episodes can cover: min(grid span, K (2 lag + 91))."""
+    return min(grid_days, k * (cap["span_lags"] * lag + cap["span_days"] + 1))
+
+
 def above_cap_any(events, lag, lat, lon, cap=CAP):
     """Episodes above the merge cap in span (detection days) or in footprint extent."""
     max_span = cap["span_lags"] * lag + cap["span_days"]
@@ -474,16 +559,103 @@ def above_cap_any(events, lag, lat, lon, cap=CAP):
     return n
 
 
-def row_extras(events, lag, lat, lon, grid, region):
+def row_extras(events, lag, lat, lon, grid, region, k):
     x = t19.episode_extras(events, lag, lat, lon)
     x["winter"] = int(sum(x["months"][m - 1] for m in winter_months(region)))
     x["winter_months"] = list(winter_months(region))
     x["cover_days"], x["cover_share"] = coverage(events, grid)
+    x["grid_days"] = int(grid[-1]) - int(grid[0]) + 1 if len(grid) else 0
+    cap_days = cover_capacity(k, lag, x["grid_days"])
+    x["cover_norm"] = x["cover_days"] / cap_days if cap_days > 0 else None
     x["above_cap_any"] = above_cap_any(events, lag, lat, lon)
     x["grid_winter_share"] = grid_winter_share(grid, region)
-    x["grid_days"] = int(grid[-1]) - int(grid[0]) + 1 if len(grid) else 0
+    x["spans"] = [[t19.ir.mjd(e["first_date"]), t19.ir.mjd(e["last_date"]), t19.ir.mjd(e["peak_date"])]
+                  for e in events]
     return x
 
+
+# ---------------------------------------------------------------------------
+# paired recall per stream (needs the network-run reader)
+# ---------------------------------------------------------------------------
+
+def earthquake_episode(e, lag, site_stations, steps2):
+    """True if a code-2 step of a footprint station lies inside the episode's matching span."""
+    lo = t19.ir.mjd(e["first_date"]) - t2.SPAN_FACTOR * lag
+    hi = t19.ir.mjd(e["last_date"]) + t2.SPAN_FACTOR * lag
+    stations = [st for s in e["footprint"] for st in site_stations[int(s)]]
+    return t2._steps_in(stations, steps2, lo, hi)
+
+
+def as_match_events(events, lag):
+    return [{"span": (t19.ir.mjd(e["first_date"]) - t2.SPAN_FACTOR * lag,
+                      t19.ir.mjd(e["last_date"]) + t2.SPAN_FACTOR * lag),
+             "footprint": np.asarray(e["footprint"], dtype=np.int64)} for e in events]
+
+
+def paired_counts(events, scored, copies, elig, elig_copy, usable, site_lat, site_lon, lag):
+    """Per shift: the paired set size, the true-date matches and the copy matches within it; and the
+    unpaired true-date recall."""
+    ev = as_match_events(events, lag)
+    if scored:
+        m = t2.match_matrix(ev, scored, site_lat, site_lon)
+        hit = m.any(axis=0) if m.size else np.zeros(len(scored), dtype=bool)
+    else:
+        hit = np.zeros(0, dtype=bool)
+    out = {"eligible": int(elig.sum()), "matched": int((hit & elig).sum()), "by_shift": []}
+    for y in t2.SHIFT_YEARS:
+        paired = elig & elig_copy[y] & usable[y]
+        if copies[y]:
+            ms = t2.match_matrix(ev, copies[y], site_lat, site_lon)
+            hc = ms.any(axis=0) if ms.size else np.zeros(len(scored), dtype=bool)
+        else:
+            hc = np.zeros(0, dtype=bool)
+        out["by_shift"].append({"years": y, "paired": int(paired.sum()),
+                                "true": int((hit & paired).sum()) if len(hit) else 0,
+                                "copy": int((hc & paired).sum()) if len(hc) else 0})
+    return out
+
+
+def stream_recall(res, k, load, catalogue, rows_listed, window, steps2):
+    """Add to every row of `res` the paired recall at K (judged version without earthquake episodes, and the
+    raw version) and return the per-lag entry bookkeeping."""
+    site_lat, site_lon, site_stations, centre_mask = load.sites()
+    centres = np.flatnonzero(centre_mask)
+    book = {}
+    for lag in sorted({r["lag"] for r in res["rows"]}):
+        grid = load.grid(lag)
+        scored = scored_entries(catalogue or [], lag)
+        copies = {y: t2.shift_catalogue(scored, y) for y in t2.SHIFT_YEARS}
+        usable = {y: copy_usable(scored, y, rows_listed, window) for y in t2.SHIFT_YEARS}
+        cache = {}
+        book[str(lag)] = {"scored": [c["id"] for c in scored],
+                          "usable_copies": {str(y): int(u.sum()) for y, u in usable.items()}}
+        for row in res["rows"]:
+            if row["lag"] != lag:
+                continue
+            entry = row["by_k"][str(k)]
+            events = entry.get("events", [])
+            eq = [earthquake_episode(e, lag, site_stations, steps2) for e in events]
+            row["extras"]["earthquake_episodes"] = int(sum(eq))
+            if not scored:
+                continue
+            key = (row["pass"], row["stream"][-1])
+            if key not in cache:
+                vrows = load.valid(lag, row["pass"], key[1], centres)
+                cache[key] = (t2.eligible(scored, lag, grid, vrows, centres, site_lat, site_lon),
+                              {y: t2.eligible(c, lag, grid, vrows, centres, site_lat, site_lon)
+                               for y, c in copies.items()})
+            elig, elig_copy = cache[key]
+            kept = [e for e, q in zip(events, eq) if not q]
+            row["t20"] = {"judged": paired_counts(kept, scored, copies, elig, elig_copy, usable, site_lat,
+                                                  site_lon, lag),
+                          "raw": paired_counts(events, scored, copies, elig, elig_copy, usable, site_lat,
+                                               site_lon, lag)}
+    return book
+
+
+# ---------------------------------------------------------------------------
+# flags, criteria and outcome (pure)
+# ---------------------------------------------------------------------------
 
 def at_k(row, k):
     return row["by_k"][str(k)]
@@ -493,62 +665,116 @@ def stream_rows(res, lags=None):
     return {(r["lag"], r["pass"], r["stream"]): r for r in res["rows"] if lags is None or r["lag"] in lags}
 
 
-def scored(res):
-    return res.get("catalogue_entries", 0) - res.get("weak_entries", 0) > 0
+def paired_mean(t):
+    """Mean of the true-date recall and the 10 paired copy recalls (None if none is defined)."""
+    vals = []
+    if t["eligible"]:
+        vals.append(t["matched"] / t["eligible"])
+    vals += [b["copy"] / b["paired"] for b in t["by_shift"] if b["paired"]]
+    return float(np.mean(vals)) if vals else None
 
 
-def stream_flags(row, k, is_scored):
+def stream_flags(row, k):
     e, x = at_k(row, k), row["extras"]
     flags = []
     if e.get("flagged"):
         flags.append("short_or_floor")
-    if is_scored and e.get("baseline_mean") is not None and e["baseline_mean"] > SATURATION_MAX:
-        flags.append("saturated")
-    if (x["cover_share"] is not None and x["cover_share"] > COVER_MAX) or x["above_cap_any"] > ABOVE_CAP_MAX * k:
+    t = row.get("t20")
+    if t is not None:
+        mean = paired_mean(t["judged"])
+        if mean is not None and mean > SATURATION_MAX:
+            flags.append("saturated")
+    if (x["cover_norm"] is not None and x["cover_norm"] > COVER_NORM_MAX) or x["above_cap_any"] > ABOVE_CAP_MAX * k:
         flags.append("coverage")
     return flags
 
 
 def all_flags(results, K):
-    return {(region, lag, pas, stream): stream_flags(row, K[region], scored(res))
+    return {(region, lag, pas, stream): stream_flags(row, K[region])
             for region, res in results.items() for (lag, pas, stream), row in stream_rows(res).items()}
 
 
-# ---------------------------------------------------------------------------
-# criteria and outcome (pure)
-# ---------------------------------------------------------------------------
+def distinct_peaks(spans):
+    """Peaks of the distinct episodes: spans [first, last, peak] joined where they overlap in time; the
+    peak of a joined episode is the median of its members' peaks."""
+    if not spans:
+        return []
+    s = sorted(spans)
+    out, cur, peaks = [], [s[0][0], s[0][1]], [s[0][2]]
+    for a, b, p in s[1:]:
+        if a <= cur[1]:
+            cur[1] = max(cur[1], b)
+            peaks.append(p)
+        else:
+            out.append(int(np.median(peaks)))
+            cur, peaks = [a, b], [p]
+    out.append(int(np.median(peaks)))
+    return out
 
-def c1(results, K, flags, lags=LAGS):
-    """Per lag: winter share of the top-K peaks pooled over regions, passes and statistics, its grid
-    expectation p0 and the limits; lag 30 with unflagged streams only."""
+
+def _window_masks(width=SEASON_WINDOW_MONTHS):
+    return np.array([[((m - s) % 12) < width for m in range(12)] for s in range(12)])   # (start, month)
+
+
+def season_excess(months, grid_months, width=SEASON_WINDOW_MONTHS):
+    """(max, min) over the 12 windows of `width` consecutive months of the peak share minus the grid share."""
+    w = _window_masks(width).astype(float)
+    pk = np.bincount(np.asarray(months) - 1, minlength=12) / max(len(months), 1)
+    gr = np.bincount(np.asarray(grid_months) - 1, minlength=12) / max(len(grid_months), 1)
+    d = w @ pk - w @ gr
+    return float(d.max()), float(d.min()), int(np.argmax(d)) + 1
+
+
+def season_null_quantile(grid_months, n, draws=SEASON_NULL_DRAWS, q=SEASON_NULL_QUANTILE, seed=SEASON_NULL_SEED,
+                         width=SEASON_WINDOW_MONTHS):
+    """Quantile of the largest window excess for n peaks drawn uniformly from the grid times."""
+    rng = np.random.default_rng(seed + n)
+    gm = np.asarray(grid_months) - 1
+    gr = np.bincount(gm, minlength=12) / len(gm)
+    w = _window_masks(width).astype(float)
+    idx = rng.integers(0, len(gm), size=(draws, n))
+    counts = np.zeros((draws, 12))
+    np.add.at(counts, (np.repeat(np.arange(draws), n), gm[idx].ravel()), 1)
+    d = (counts / n) @ w.T - (w @ gr)[None, :]
+    return float(np.quantile(d.max(axis=1), q))
+
+
+def c1_region(results, K, flags, region, lag, grid_months):
+    res = results[region]
+    spans = []
+    for (lg, pas, stream), row in sorted(stream_rows(res, (lag,)).items()):
+        if lag not in PRIMARY_LAGS and flags[(region, lg, pas, stream)]:
+            continue
+        spans += row["extras"]["spans"]
+    peaks = distinct_peaks(spans)
+    n = len(peaks)
+    out = {"distinct": n, "judged": n >= SEASON_MIN_EPISODES and len(grid_months) > 0}
+    if n == 0 or len(grid_months) == 0:
+        out.update(excess=None, deficit=None, window_start=None, limit=None, holds=True)
+        return out
+    e, dmin, start = season_excess(months_of_mjd(peaks), grid_months)
+    limit = SEASON_TOLERANCE + season_null_quantile(grid_months, n)
+    out.update(excess=e, deficit=dmin, window_start=start, limit=limit,
+               holds=(not out["judged"]) or e <= limit)
+    return out
+
+
+def c1(results, K, flags, grid_months, lags=LAGS):
+    """Per lag: C1 per region (the registered rule) and the pooled hemisphere-winter share (description)."""
     out = {}
     for lag in lags:
+        regions = {r: c1_region(results, K, flags, r, lag, grid_months[r][lag]) for r in results}
         w = n = 0
-        p0sum = 0.0
-        cells, by_region = {}, {}
         for region, res in results.items():
-            for (lg, pas, stream), row in sorted(stream_rows(res, (lag,)).items()):
+            for (lg, pas, stream), row in stream_rows(res, (lag,)).items():
                 if lag not in PRIMARY_LAGS and flags[(region, lg, pas, stream)]:
                     continue
-                x = row["extras"]
-                ne = x["episodes"]
-                if not ne:
-                    continue
-                w += x["winter"]
-                n += ne
-                p0sum += ne * x["grid_winter_share"]
-                for key, d in ((stream, cells), (region, by_region)):
-                    c = d.setdefault(key, [0, 0])
-                    c[0] += x["winter"]
-                    c[1] += ne
-        share = w / n if n else None
-        p0 = p0sum / n if n else None
-        lower = None if p0 is None else p0 - C1_LOWER_OFFSET
-        out[lag] = {"lag": lag, "winter": w, "n": n, "share": share, "p0": p0, "lower": lower, "upper": C1_MAX,
-                    "judged": bool(n), "upper_ok": share is None or share <= C1_MAX,
-                    "lower_ok": share is None or share >= lower,
-                    "by_stream": {s: (a / b if b else None) for s, (a, b) in sorted(cells.items())},
-                    "by_region": {r: (a / b if b else None) for r, (a, b) in sorted(by_region.items())}}
+                w += row["extras"]["winter"]
+                n += row["extras"]["episodes"]
+        failed = [r for r, v in regions.items() if v["judged"] and not v["holds"]]
+        out[lag] = {"lag": lag, "regions": regions, "failed_regions": failed, "holds": not failed,
+                    "judged": any(v["judged"] for v in regions.values()),
+                    "pooled_winter_share": (w / n if n else None), "pooled_n": n}
     return out
 
 
@@ -557,123 +783,143 @@ def coverage_check(results, flags, lags=PRIMARY_LAGS):
     for lag in lags:
         keys = [key for key in flags if key[1] == lag]
         bad = [key for key in keys if "coverage" in flags[key]]
-        shares = [stream_rows(results[key[0]], (lag,))[key[1:]]["extras"]["cover_share"] for key in keys]
-        shares = [s for s in shares if s is not None]
+        vals = [stream_rows(results[key[0]], (lag,))[key[1:]]["extras"]["cover_norm"] for key in keys]
+        vals = [v for v in vals if v is not None]
         out[lag] = {"streams": len(keys), "flagged": len(bad), "limit": COVER_FLAGGED_MAX_SHARE * len(keys),
                     "holds": len(bad) <= COVER_FLAGGED_MAX_SHARE * len(keys),
-                    "cover_share_median": float(np.median(shares)) if shares else None,
-                    "cover_share_max": float(max(shares)) if shares else None,
+                    "cover_norm_median": float(np.median(vals)) if vals else None,
+                    "cover_norm_max": float(max(vals)) if vals else None,
                     "flagged_streams": ["%s/%d/%s/%s" % key for key in sorted(bad)]}
     return out
 
 
-def recall_lag(results, K, flags, lag, regions=None):
-    """Recall at K of the primary entries over the unflagged streams of the scored regions, and per calendar
-    shift; judged and pass as in CRITERIA['recall']."""
-    hit = elig = n_entries = 0
-    hy, ey = collections.Counter(), collections.Counter()
-    used = 0
+def recall_lag(results, K, flags, lag, version="judged", regions=None):
+    """Paired recall per shift over the unflagged streams of the regions with scored entries (CRITERIA)."""
+    true, copy, paired = collections.Counter(), collections.Counter(), collections.Counter()
+    best = collections.defaultdict(lambda: collections.Counter())
+    hit = elig = used = 0
     for region, res in results.items():
-        if (regions is not None and region not in regions) or not scored(res):
+        if regions is not None and region not in regions:
             continue
-        best = 0
         for (lg, pas, stream), row in sorted(stream_rows(res, (lag,)).items()):
-            if flags[(region, lg, pas, stream)]:
+            t = row.get("t20")
+            if t is None or flags[(region, lg, pas, stream)]:
                 continue
-            e = at_k(row, K[region])
-            if not e.get("eligible"):
-                continue
+            t = t[version]
             used += 1
-            hit += e["matched"]
-            elig += e["eligible"]
-            best = max(best, e["eligible"])
-            for b in e.get("baseline_by_shift", []):
-                if b["eligible"]:
-                    hy[b["years"]] += b["matched"]
-                    ey[b["years"]] += b["eligible"]
-        n_entries += best
-    r = hit / elig if elig else None
-    ry = {y: hy[y] / ey[y] for y in sorted(ey) if ey[y]}
-    judged = r is not None and n_entries >= RECALL_MIN_ENTRIES and len(ry) >= RECALL_MIN_SHIFTS
-    return {"lag": lag, "streams": used, "entries": n_entries, "matched": hit, "eligible": elig, "recall": r,
-            "shift_recall": {str(y): v for y, v in ry.items()},
-            "shift_mean": float(np.mean(list(ry.values()))) if ry else None,
-            "shift_max": float(max(ry.values())) if ry else None,
-            "excess": (r - float(np.mean(list(ry.values())))) if (r is not None and ry) else None,
-            "judged": bool(judged), "pass": bool(judged and all(r > v for v in ry.values()))}
+            hit += t["matched"]
+            elig += t["eligible"]
+            for b in t["by_shift"]:
+                y = b["years"]
+                true[y] += b["true"]
+                copy[y] += b["copy"]
+                paired[y] += b["paired"]
+                best[region][y] = max(best[region][y], b["paired"])
+    entries = {y: sum(best[r][y] for r in best) for y in t2.SHIFT_YEARS}
+    usable = [y for y in t2.SHIFT_YEARS if entries[y] >= RECALL_MIN_PAIRED]
+    judged = len(usable) >= RECALL_MIN_SHIFTS
+    return {"lag": lag, "version": version, "streams": used, "matched": hit, "eligible": elig,
+            "recall": hit / elig if elig else None,
+            "by_shift": {str(y): {"entries": entries[y], "paired": paired[y], "true": true[y], "copy": copy[y]}
+                         for y in t2.SHIFT_YEARS},
+            "usable_shifts": usable, "judged": bool(judged),
+            "pass": bool(judged and all(true[y] > copy[y] for y in usable)),
+            "shifts_won": sum(1 for y in usable if true[y] > copy[y])}
 
 
 def recall_all(results, K, flags):
-    out = {"by_lag": {lag: recall_lag(results, K, flags, lag) for lag in LAGS}, "by_region": {}}
+    out = {"by_lag": {lag: recall_lag(results, K, flags, lag) for lag in LAGS},
+           "raw_by_lag": {lag: recall_lag(results, K, flags, lag, "raw") for lag in LAGS}, "by_region": {}}
     for region, res in results.items():
-        if scored(res):
-            out["by_region"][region] = {lag: recall_lag(results, K, flags, lag, (region,)) for lag in LAGS}
+        if any("t20" in r for r in res["rows"]):
+            out["by_region"][region] = {lag: recall_lag(results, K, flags, lag, regions=(region,)) for lag in LAGS}
     return out
 
 
-def weak_described(results, K):
-    """Per scored region and lag: median over streams of the descriptive entries' recall and baseline."""
+def tier2_described(results, K):
+    """Per region and lag: medians over streams of tier 2's own (unpaired) recall and baseline, of the
+    in-window firm and the descriptive entries."""
     out = {}
     for region, res in results.items():
-        if not res.get("weak_entries"):
+        if not res.get("catalogue_entries"):
             continue
         for lag in LAGS:
-            rs, bs = [], []
+            cells = {"primary": ([], []), "weak": ([], [])}
             for row in stream_rows(res, (lag,)).values():
-                w = at_k(row, K[region]).get("weak") or {}
-                if w.get("recall") is not None:
-                    rs.append(w["recall"])
-                if w.get("baseline_mean") is not None:
-                    bs.append(w["baseline_mean"])
-            out["%s/%d" % (region, lag)] = {"recall_median": float(np.median(rs)) if rs else None,
-                                            "baseline_median": float(np.median(bs)) if bs else None,
-                                            "streams": len(rs)}
+                e = at_k(row, K[region])
+                for name, blk in (("primary", e), ("weak", e.get("weak") or {})):
+                    if blk.get("recall") is not None:
+                        cells[name][0].append(blk["recall"])
+                    if blk.get("baseline_mean") is not None:
+                        cells[name][1].append(blk["baseline_mean"])
+            out["%s/%d" % (region, lag)] = {name: {"recall_median": float(np.median(r)) if r else None,
+                                                   "baseline_median": float(np.median(b)) if b else None}
+                                            for name, (r, b) in cells.items()}
     return out
 
 
-def decide(c1res, cover, rec):
+def classes_described(results, K):
+    out = {}
+    for region, res in results.items():
+        for lag in LAGS:
+            c = collections.Counter()
+            eq = 0
+            for row in stream_rows(res, (lag,)).values():
+                c.update(at_k(row, K[region]).get("classes", {}))
+                eq += row["extras"].get("earthquake_episodes", 0)
+            out["%s/%d" % (region, lag)] = dict(c, earthquake_step_in_span=eq)
+    return out
+
+
+def lag30_kept(flags, c1res):
+    keys = [key for key in flags if key[1] == 30]
+    if not keys:
+        return False
+    unflagged = sum(1 for key in keys if not flags[key])
+    c = c1res.get(30)
+    return bool(unflagged >= LAG30_MIN_UNFLAGGED_SHARE * len(keys) and c is not None and c["judged"] and c["holds"])
+
+
+def decide(c1res, cover, rec, keep30=False):
     """The outcome of the pre-registration (section 5)."""
-    upper_fail = [lag for lag in PRIMARY_LAGS if c1res[lag]["judged"] and not c1res[lag]["upper_ok"]]
-    lower_fail = [lag for lag in PRIMARY_LAGS if c1res[lag]["judged"] and not c1res[lag]["lower_ok"]]
-    cover_fail = [lag for lag in PRIMARY_LAGS if not cover[lag]["holds"]]
-    judged = [lag for lag in PRIMARY_LAGS if rec[lag]["judged"]]
+    c1_fail = [lag for lag in PRIMARY_LAGS if not c1res[lag]["holds"]]
+    kept = [lag for lag in PRIMARY_LAGS if lag not in c1_fail]
+    cover_fail = [lag for lag in kept if not cover[lag]["holds"]]
+    judged = [lag for lag in kept if rec[lag]["judged"]]
     passed = [lag for lag in judged if rec[lag]["pass"]]
     reasons = []
-    if upper_fail:
-        reasons.append("C1 upper limit fails at lag %s" % upper_fail)
-    if judged and not passed:
-        reasons.append("recall passes at no judged primary lag %s" % judged)
-    if reasons:
+    if len(c1_fail) >= C1_FAIL_LAGS_NOT_CONFIRMED:
         outcome = "P not confirmed"
-    elif not lower_fail and not cover_fail and len(passed) >= RECALL_PASS_LAGS:
+        reasons.append("C1 fails at lags %s" % c1_fail)
+    elif not c1_fail and not cover_fail and len(passed) >= RECALL_PASS_LAGS:
         outcome = "P confirmed"
     else:
         outcome = "P partly confirmed"
-        if lower_fail:
-            reasons.append("C1 lower limit fails at lag %s" % lower_fail)
+        if c1_fail:
+            reasons.append("C1 fails at lag %s (excluded)" % c1_fail)
         if cover_fail:
             reasons.append("coverage fails at lag %s" % cover_fail)
         if not judged:
             reasons.append("recall not testable at any primary lag")
         elif len(passed) < RECALL_PASS_LAGS:
-            reasons.append("recall passes at %s of the judged lags %s" % (passed, judged))
-    lag30 = c1res.get(30)
-    drop30 = bool(lag30 is None or not lag30["judged"] or not lag30["upper_ok"])
-    return {"outcome": outcome, "reasons": reasons, "c1_upper_fail": upper_fail, "c1_lower_fail": lower_fail,
-            "coverage_fail": cover_fail, "recall_judged": judged, "recall_passed": passed, "lag30_dropped": drop30}
+            reasons.append("recall not shown on these lists: passes at %s of the judged lags %s" % (passed, judged))
+    return {"outcome": outcome, "reasons": reasons, "c1_fail": c1_fail, "excluded_lags": c1_fail,
+            "coverage_fail": cover_fail, "recall_judged": judged, "recall_passed": passed,
+            "lag30_dropped": not keep30}
 
 
-def evaluate(results, K):
+def evaluate(results, K, grid_months):
     flags = all_flags(results, K)
-    c1res = c1(results, K, flags)
+    c1res = c1(results, K, flags, grid_months)
     cover = coverage_check(results, flags)
     rec = recall_all(results, K, flags)
+    keep30 = lag30_kept(flags, c1res)
     return {"flags": {"%s/%d/%s/%s" % key: v for key, v in sorted(flags.items()) if v},
             "flag_counts": {str(lag): {"streams": sum(1 for key in flags if key[1] == lag),
                                        "flagged": sum(1 for key, v in flags.items() if key[1] == lag and v)}
                             for lag in LAGS},
-            "C1": c1res, "coverage": cover, "recall": rec, "weak_described": weak_described(results, K),
-            "decision": decide(c1res, cover, rec["by_lag"])}
+            "C1": c1res, "coverage": cover, "recall": rec, "tier2_described": tier2_described(results, K),
+            "classes": classes_described(results, K), "decision": decide(c1res, cover, rec["by_lag"], keep30)}
 
 
 # ---------------------------------------------------------------------------
@@ -730,26 +976,44 @@ def ny_factor(network, grids, lags=LAGS):
 # ranking
 # ---------------------------------------------------------------------------
 
-def rank_region(token, region, k, station_d2, network, box, passes, catalogue):
-    """Tier-2 ranking of P with the per-stream description; the caller sets the date limit."""
+def rank_region(token, region, k, station_d2, network, box, passes, catalogue, rows_listed, window):
+    """Tier-2 ranking of P with the per-stream description and the paired recall; the caller sets the
+    date limit."""
     load = runner.NetworkRun(station_d2, network, box)
     steps1, steps2 = t2.read_steps(runner.STEPS)
     res = t2.analyse_region(token, region, LAGS, passes, load, catalogue, steps1, steps2, k, OPTIONS_P)
     lat, lon, _, _ = load.sites()
     grids = {lag: load.grid(lag) for lag in LAGS}
     for row in res["rows"]:
-        row["extras"] = row_extras(at_k(row, k).get("events", []), row["lag"], lat, lon, grids[row["lag"]], region)
+        row["extras"] = row_extras(at_k(row, k).get("events", []), row["lag"], lat, lon, grids[row["lag"]],
+                                   region, k)
+    res["t20_entries"] = stream_recall(res, k, load, catalogue, rows_listed, window, steps2)
+    res["grid_months"] = {str(lag): np.bincount(months_of_mjd(g) - 1, minlength=12).tolist() if len(g) else []
+                          for lag, g in grids.items()}
     res["ny_factor"] = ny_factor(network, grids)
     return res
+
+
+def grid_months_of(results):
+    """Per region and lag, the month of every grid time, rebuilt from the stored month counts."""
+    return {r: {lag: np.repeat(np.arange(1, 13), res["grid_months"][str(lag)]) if res["grid_months"][str(lag)]
+                else np.zeros(0, dtype=np.int64) for lag in LAGS} for r, res in results.items()}
+
+
+def fresh_catalogue(region):
+    if not catalogue_path(region):
+        return None, [], None
+    entries, info = read_catalogue(catalogue_path(region), region)
+    return entries, info["rows"], window_mjd(region)
 
 
 def _rank_task(args):
     region, k, token = args
     with lock_cutoff():
         t0 = time.time()
-        cat = read_catalogue(catalogue_path(region), region)[0] if catalogue_path(region) else None
+        cat, rows, window = fresh_catalogue(region)
         res = rank_region(token, region, k, os.path.join(OUT, region, "station", "d2"),
-                          os.path.join(OUT, region, "network"), REGIONS[region], PASSES[region], cat)
+                          os.path.join(OUT, region, "network"), REGIONS[region], PASSES[region], cat, rows, window)
     return region, res, round(time.time() - t0, 1)
 
 
@@ -768,44 +1032,53 @@ def summary_text(title, seconds, ev, results, K):
                                        "dropped" if d["lag30_dropped"] else "kept (unflagged streams)")]
     L.append("streams flagged per lag: %s" % ", ".join("%s %d/%d" % (lag, c["flagged"], c["streams"])
                                                        for lag, c in ev["flag_counts"].items()))
-    L.append("C1 winter share of the top-K peaks per lag (limits [p0 - %.3f, %.2f]):" % (C1_LOWER_OFFSET, C1_MAX))
+    L.append("C1 per region: largest excess of distinct-episode peaks in 5 calendar months over the grid share "
+             "(limit %.3f + null q95):" % SEASON_TOLERANCE)
     for lag, c in ev["C1"].items():
-        L.append("  lag %3s share %s n %4d p0 %s lower %s -> %s; by region %s" % (
-            lag, _f(c["share"], 3), c["n"], _f(c["p0"], 3), _f(c["lower"], 3),
-            "-" if not c["judged"] else ("holds" if c["upper_ok"] and c["lower_ok"] else
-                                         "FAILS (%s)" % ("upper" if not c["upper_ok"] else "lower")),
-            " ".join("%s %s" % (r, _f(s)) for r, s in c["by_region"].items())))
-        L.append("           by statistic %s" % " ".join("%s %s" % (s, _f(v)) for s, v in c["by_stream"].items()))
-    L.append("coverage of the top-K spans (flag above %.2f of the grid span or %.0f%% of K above the cap):"
-             % (COVER_MAX, 100 * ABOVE_CAP_MAX))
+        cells = " ".join("%s %s/%s n%d%s" % (r, _f(v["excess"], 3), _f(v["limit"], 3), v["distinct"],
+                                              "" if not v["judged"] else ("" if v["holds"] else " FAIL"))
+                         for r, v in c["regions"].items())
+        L.append("  lag %3s %s; pooled hemisphere-winter share %s (n %d)  %s" % (
+            lag, "holds" if c["holds"] else "FAILS %s" % c["failed_regions"], _f(c["pooled_winter_share"], 3),
+            c["pooled_n"], cells))
+    L.append("coverage (flag: cover over capacity above %.2f or above-cap episodes above %.0f%% of K):"
+             % (COVER_NORM_MAX, 100 * ABOVE_CAP_MAX))
     for lag, c in ev["coverage"].items():
-        L.append("  lag %3s flagged %d/%d (limit %.1f) -> %s; share median %s max %s" % (
+        L.append("  lag %3s flagged %d/%d (limit %.1f) -> %s; cover/capacity median %s max %s" % (
             lag, c["flagged"], c["streams"], c["limit"], "holds" if c["holds"] else "FAILS",
-            _f(c["cover_share_median"]), _f(c["cover_share_max"])))
-    L.append("recall at K of the primary entries, unflagged streams, vs calendar shifts:")
-    for lag, r in ev["recall"]["by_lag"].items():
-        L.append("  lag %3s entries %2d streams %3d recall %s shifts mean %s max %s excess %s -> %s" % (
-            lag, r["entries"], r["streams"], _f(r["recall"]), _f(r["shift_mean"]), _f(r["shift_max"]),
-            _f(r["excess"]), ("pass" if r["pass"] else "no") if r["judged"] else "not judged"))
+            _f(c["cover_norm_median"]), _f(c["cover_norm_max"])))
+    for name, key in (("judged (earthquake episodes removed)", "by_lag"), ("raw", "raw_by_lag")):
+        L.append("paired recall, %s: per shift entries true/copy:" % name)
+        for lag, r in ev["recall"][key].items():
+            L.append("  lag %3s streams %3d unpaired %s; shifts %s -> %s (won %d of %d usable)" % (
+                lag, r["streams"], _f(r["recall"]), " ".join(
+                    "%s:%d %d/%d" % (y, b["entries"], b["true"], b["copy"]) for y, b in r["by_shift"].items()),
+                ("pass" if r["pass"] else "no") if r["judged"] else "not judged", r["shifts_won"],
+                len(r["usable_shifts"])))
     for region, by in ev["recall"]["by_region"].items():
-        L.append("  %-16s %s" % (region, "  ".join("%s:%s/%s(%d)" % (lag, _f(r["recall"]), _f(r["shift_mean"]),
-                                                                       r["entries"]) for lag, r in by.items())))
-    if ev["weak_described"]:
-        L.append("descriptive entries (time only), median recall/baseline over streams: %s" % " ".join(
-            "%s %s/%s" % (k_, _f(v["recall_median"]), _f(v["baseline_median"]))
-            for k_, v in ev["weak_described"].items()))
+        L.append("  %-16s %s" % (region, "  ".join("%s:%d/%d won %d/%d" % (
+            lag, sum(b["true"] for b in r["by_shift"].values()), sum(b["copy"] for b in r["by_shift"].values()),
+            r["shifts_won"], len(r["usable_shifts"])) for lag, r in by.items())))
+    for key, v in ev["tier2_described"].items():
+        L.append("  tier-2 unpaired %s: in-window firm %s/%s, descriptive %s/%s" % (
+            key, _f(v["primary"]["recall_median"]), _f(v["primary"]["baseline_median"]),
+            _f(v["weak"]["recall_median"]), _f(v["weak"]["baseline_median"])))
+    L.append("classes at K summed over streams: %s" % "; ".join(
+        "%s %s" % (key, ",".join("%s %d" % kv for kv in sorted(v.items()))) for key, v in ev["classes"].items()))
     for region, res in results.items():
         cells = []
         for lag in LAGS:
             xs = [row["extras"] for row in res["rows"] if row["lag"] == lag]
             if xs:
-                cells.append("%d:%s/%d/%d" % (lag, _f(float(np.median([x["cover_share"] or 0 for x in xs]))),
+                cells.append("%d:%s/%d/%d" % (lag, _f(float(np.median([x["cover_norm"] or 0 for x in xs]))),
                                               max(x["span_days_max"] for x in xs),
                                               sum(x["above_cap_any"] for x in xs)))
-        L.append("episodes %-16s K %d: lag:cover median/max span days/above cap  %s; NY factor quotient %s" % (
-            region, K[region], " ".join(cells), " ".join("%s:%s[%s,%s]" % (lag, _f(v["median"], 3), _f(v["p05"]),
-                                                                            _f(v["p95"]))
-                                                          for lag, v in res.get("ny_factor", {}).items())))
+        L.append("episodes %-16s K %d: lag:cover-over-capacity median/max span days/above cap  %s; "
+                 "scored entries %s; NY factor quotient %s" % (
+                     region, K[region], " ".join(cells),
+                     " ".join("%s:%d" % (lag, len(b["scored"])) for lag, b in res.get("t20_entries", {}).items()),
+                     " ".join("%s:%s[%s,%s]" % (lag, _f(v["median"], 3), _f(v["p05"]), _f(v["p95"]))
+                              for lag, v in res.get("ny_factor", {}).items())))
         for lag in PRIMARY_LAGS:
             top = res["top"].get(lag) or res["top"].get(str(lag)) or []
             for e in top[:3]:
@@ -881,7 +1154,7 @@ def _run(run_log):
             log("ranked %s: %.0f s" % (region, sec))
     results = {r: results[r] for r in REGIONS}
     seconds["ranking"] = round(time.time() - t0, 1)
-    ev = evaluate(results, K)
+    ev = evaluate(results, K, grid_months_of(results))
     summary = summary_text("T020 Line A variant P on fresh regions; gate HEAD %s, code %s, P %s" % (
         token.head, reg["code_commit"], P_COMMIT[:7]), seconds, ev, results, K)
     text = json.dumps({"gate": token.as_dict(), "code_commit": reg["code_commit"], "p_commit": P_COMMIT,
@@ -899,18 +1172,29 @@ def _run(run_log):
 
 
 # ---------------------------------------------------------------------------
-# smoke test on a tuning region (plumbing and run time only)
+# smoke test on a tuning region (plumbing, run time, calibration on tuning data)
 # ---------------------------------------------------------------------------
 
+def tuning_catalogue(region):
+    """T018 list of a tuning region: non-weak entries are the in-window firm ones; no window."""
+    if runner.catalogue_path(region) is None:
+        return None, [], None
+    cat = t2.read_catalogue(runner.catalogue_path(region))
+    rows = [{k: c[k] for k in ("id", "start_mjd", "end_mjd", "lat", "lon", "patch_km")} for c in cat]
+    return cat, rows, None
+
+
 def cmd_smoke(a):
-    """The stage commands, ranking and evaluation on one tuning region with the T018 date limit (2018-01-01)
-    and lists. Never on a fresh region; the tier-2 date limit is left at 2018-01-01."""
+    """The ranking and evaluation on one tuning region with the T018 date limit (2018-01-01), lists and K.
+    Never on a fresh region; the tier-2 date limit is left at 2018-01-01. Keeps the summary and the
+    evaluation in the output folder; network fields made by the smoke run are deleted afterwards."""
     region = a.region
     if region in REGIONS or region not in t2.REGIONS:
         raise lk.GateError("smoke runs only on a tuning region (%s)" % ", ".join(t2.REGIONS))
     if t2.CUTOFF_MJD != date_to_mjd(dt.date(2018, 1, 1)):
         raise lk.GateError("the tier-2 date limit is not 2018-01-01")
-    out = a.out or os.path.join(SMOKE_ROOT, "T020_smoke_%s_%s" % (region, time.strftime("%Y%m%d_%H%M%S")))
+    name = "%s%s_%s" % (region, "_nolist" if a.no_list else "", time.strftime("%Y%m%d_%H%M%S"))
+    out = a.out or os.path.join(SMOKE_ROOT, name)
     if os.path.exists(out):
         raise lk.GateError("%s exists" % out)
     os.makedirs(out)
@@ -929,22 +1213,33 @@ def cmd_smoke(a):
         g = np.load(os.path.join(station_d2, "lag%d" % lag, "grid.npy"))
         if len(g) and int(g[-1]) >= t2.CUTOFF_MJD:
             raise lk.GateError("smoke: grid reaches 2018-01-01")
-    t1 = time.time()
-    _subprocess(nw, os.path.join(out, "network.log"))
-    seconds["network"] = round(time.time() - t1, 1)
+    if a.network:                                       # reuse an existing network-stage output of P
+        network = a.network
+    else:
+        network = os.path.join(out, region, "network")
+        t1 = time.time()
+        _subprocess(nw, os.path.join(out, "network.log"))
+        seconds["network"] = round(time.time() - t1, 1)
     with open(runner.K_FILE, encoding="utf-8") as f:
         k = int(json.load(f)["regions"][region]["K"])
-    cat = t2.read_catalogue(runner.catalogue_path(region)) if runner.catalogue_path(region) else None
+    cat, rows, window = (None, [], None) if a.no_list else tuning_catalogue(region)
     token = lk.GateToken("smoke-tuning-region", {}, {})  # tuning data only; not a registered run
     t1 = time.time()
-    res = rank_region(token, region, k, station_d2, os.path.join(out, region, "network"), t2.REGIONS[region],
-                      runner.PASSES[region], cat)
+    res = rank_region(token, region, k, station_d2, network, t2.REGIONS[region], runner.PASSES[region], cat,
+                      rows, window)
     seconds["ranking"] = round(time.time() - t1, 1)
     results, K = {region: res}, {region: k}
-    ev = evaluate(results, K)
-    summary = summary_text("T020 SMOKE (plumbing only) on tuning region %s, data before 2018-01-01" % region,
-                           seconds, ev, results, K)
+    ev = evaluate(results, K, grid_months_of(results))
+    summary = summary_text("T020 SMOKE on tuning region %s%s, data before 2018-01-01, station %s, network %s" % (
+        region, " without its list" if a.no_list else "", station_d2, network), seconds, ev, results, K)
     lk.write_new(os.path.join(out, "smoke_summary.txt"), summary)
+    lk.write_new(os.path.join(out, "smoke_evaluation.json"),
+                 json.dumps({"region": region, "K": k, "seconds": seconds, "evaluation": ev,
+                             "t20_entries": res.get("t20_entries"),
+                             "rows": [{kk: r.get(kk) for kk in ("lag", "pass", "stream", "extras", "t20")}
+                                      for r in res["rows"]]}, indent=1, default=runner._json_default))
+    if not a.network and not a.keep_fields:
+        shutil.rmtree(os.path.join(out, region, "network"))
     print(summary, end="", flush=True)
 
 
@@ -960,6 +1255,9 @@ def main(argv=None):
     p.add_argument("--region", required=True, help="a tuning region")
     p.add_argument("--out", help="new folder (default under %s)" % SMOKE_ROOT)
     p.add_argument("--station-d2", help="reuse this station-stage output of the region (data before 2018)")
+    p.add_argument("--network", help="reuse this network-stage output of P of the region (lags 3 to 30 at least)")
+    p.add_argument("--no-list", action="store_true", help="rank and evaluate without the region's list")
+    p.add_argument("--keep-fields", action="store_true", help="keep network fields made by the smoke run")
     a = ap.parse_args(argv)
     {"stations": cmd_stations, "inputs": cmd_inputs, "run": cmd_run, "smoke": cmd_smoke}[a.cmd](a)
 
