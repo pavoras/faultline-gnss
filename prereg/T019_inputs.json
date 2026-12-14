@@ -1,0 +1,807 @@
+{
+ "code_commit": "2a2c17d501a04a30e7b3977f44965bdd126a3ed6",
+ "settings": {
+  "cutoff": "2018-01-01",
+  "regions": {
+   "cascadia": [
+    40.0,
+    50.5,
+    -128.0,
+    -120.0
+   ],
+   "swjapan": [
+    31.0,
+    36.0,
+    130.0,
+    139.0
+   ],
+   "hawaii": [
+    18.5,
+    20.5,
+    -156.5,
+    -154.5
+   ],
+   "ceurope": [
+    46.0,
+    54.0,
+    4.0,
+    16.0
+   ]
+  },
+  "lags": [
+   3,
+   7,
+   14,
+   30,
+   60,
+   120,
+   240,
+   480
+  ],
+  "primary_lags": [
+   3,
+   7,
+   14,
+   30,
+   60,
+   120
+  ],
+  "buffer_km": 2800.0,
+  "min_years": 3.0,
+  "sy_per_k": 100.0,
+  "k_min": 10,
+  "ladder_step": 0.01,
+  "coarse_every": 16,
+  "match_km": 100.0,
+  "span_factor": 1.5,
+  "catalogue_tol_days": 5,
+  "eligible_min_sites": 3,
+  "shift_years": [
+   -5,
+   -4,
+   -3,
+   -2,
+   -1,
+   1,
+   2,
+   3,
+   4,
+   5
+  ],
+  "earthquake_before_days": 365,
+  "season_days": 30,
+  "season_min_others": 3,
+  "top_print": 10
+ },
+ "lags": [
+  3,
+  7,
+  14,
+  30,
+  60,
+  120
+ ],
+ "seasonal": {
+  "n_bins": 12,
+  "bin_spacing_days": 30.4375,
+  "leave_out_spacings": 7.5,
+  "layer1": {
+   "min_bin_values": 30,
+   "min_bin_years": 3,
+   "factor_limits": [
+    0.5,
+    3.0
+   ],
+   "min_row_years": 4,
+   "rules": "ratio of robust spreads (1.4826 MAD) per site and component at knots every 30.4375 days of season time (bins of two months, circular), leaving out every value within 7.5 spacings of the knot; a knot needs 30 values from 3 occurrences of its bin, else factor 1; factor clipped to [0.5, 3]; log factor interpolated linearly between knots; rows with values in fewer than 4 years unchanged; z / factor clipped at +-8"
+  },
+  "layer2": {
+   "quantile": 0.9,
+   "min_bin_values": 1000,
+   "factor_limits": [
+    0.25,
+    4.0
+   ],
+   "rules": "ratio of the 0.9 quantiles of the statistic pooled over the region's neighbourhoods, per stream, at the knots of the site scale, leaving out every value within 7.5 spacings of the knot; a knot needs 1000 pooled values from 3 occurrences of its bin and positive quantiles, else factor 1; factor clipped to [0.25, 4]; log factor interpolated linearly; statistic / factor"
+  },
+  "z_clip": 8.0,
+  "max_lag": 60
+ },
+ "variants": {
+  "P": {
+   "network": "site+region",
+   "network_run": "P",
+   "options": {
+    "merge_km": 100.0,
+    "min_footprint": 3,
+    "baseline_by_shift": true,
+    "threshold_scan": "fine",
+    "merge_cap": {
+     "span_lags": 2.0,
+     "span_days": 90.0,
+     "extent_km": 600.0
+    }
+   }
+  },
+  "A1": {
+   "network": "site",
+   "network_run": "A1",
+   "options": {
+    "merge_km": 100.0,
+    "min_footprint": 3,
+    "baseline_by_shift": true,
+    "threshold_scan": "fine",
+    "merge_cap": {
+     "span_lags": 2.0,
+     "span_days": 90.0,
+     "extent_km": 600.0
+    }
+   }
+  },
+  "A0": {
+   "network": "T018",
+   "network_run": "T018",
+   "options": {
+    "merge_km": 100.0,
+    "min_footprint": 3,
+    "baseline_by_shift": true,
+    "threshold_scan": "fine",
+    "merge_cap": {
+     "span_lags": 2.0,
+     "span_days": 90.0,
+     "extent_km": 600.0
+    }
+   }
+  },
+  "A2": {
+   "network": "site+region",
+   "network_run": "P",
+   "options": {
+    "merge_km": null,
+    "min_footprint": 1,
+    "baseline_by_shift": true,
+    "threshold_scan": "coarse",
+    "merge_cap": null
+   }
+  }
+ },
+ "K": {
+  "cascadia": 44,
+  "swjapan": 118,
+  "hawaii": 10,
+  "ceurope": 63
+ },
+ "passes": {
+  "cascadia": [
+   "A",
+   "B"
+  ],
+  "swjapan": [
+   "A",
+   "B"
+  ],
+  "hawaii": [
+   "A"
+  ],
+  "ceurope": [
+   "A",
+   "B"
+  ]
+ },
+ "criteria": {
+  "C2_judged_set": {
+   "from": "T018 alone",
+   "baseline_mean_max": 0.5,
+   "lag_min_judged_share": 0.5,
+   "rule": "a stream (lag, pass, statistic) of a C2 lag is judged if its T018 mean shift baseline at K is known and <= 0.5 and its T018 excess is known; a lag is judged if at least half of its streams are; the list is fixed in the inputs file (c2_judged) before the run"
+  },
+  "C1": {
+   "lags": [
+    7,
+    14,
+    30
+   ],
+   "winter_months": [
+    11,
+    12,
+    1,
+    2,
+    3
+   ],
+   "grid_share": 0.414,
+   "max_share": 0.5,
+   "over_correction_below": 0.33
+  },
+  "C2": {
+   "regions": {
+    "cascadia": [
+     3,
+     7,
+     14,
+     30
+    ],
+    "hawaii": [
+     3,
+     7,
+     14,
+     30,
+     60,
+     120
+    ]
+   },
+   "step": 0.11,
+   "median_min": -0.06,
+   "net_losses_min": 3,
+   "net_losses_share": 0.25,
+   "saturated_in_variant": "baseline mean at K above 0.5 or unknown in the variant; such a judged stream keeps its d where the excess is known",
+   "saturated_max_share": 0.25,
+   "no_judged_streams": "C2 does not hold"
+  },
+  "decision": "'P adopted' only if, in P, the C1 shares hold, C2 holds in cascadia and hawaii, NY passes in every NY-testable region (NY not testable overall does not block) and LG passes; otherwise 'rework'. A1, A0 and A2 are described only."
+ },
+ "injection": {
+  "direction": [
+   0.6,
+   -0.8,
+   0.0
+  ],
+  "kernel": "d2",
+  "z_clip": 8.0,
+  "valid_share_min": 0.8,
+  "variants": [
+   "P",
+   "A0"
+  ],
+  "centres": {
+   "swjapan": [
+    33.6,
+    133.3
+   ],
+   "ceurope": [
+    50.0,
+    10.0
+   ]
+  },
+  "free_window_tol_days": 5,
+  "free_window_variants": [
+   "P",
+   "A0"
+  ],
+  "free_window_at_every_case_lag": true,
+  "sites_valid_over": "all candidate onsets of the case",
+  "s_bins": [
+   "02-15",
+   "04-15",
+   "06-15",
+   "08-15",
+   "10-15"
+  ],
+  "s_years": "bin i (0..4): 2006+i, 2011+i, 2016; each year used once; first free",
+  "ny_days": [
+   "12-15",
+   "12-30",
+   "01-15"
+  ],
+  "ny_winters": [
+   2006,
+   2016,
+   3
+  ],
+  "ny_range": [
+   0.8,
+   1.25
+  ],
+  "lg_first_choice": "2012-08-01",
+  "lg_years": [
+   2008,
+   2009,
+   2010,
+   2011,
+   2012,
+   2013,
+   2014,
+   2015,
+   2016
+  ],
+  "lg_top": 3,
+  "lg_min_ratio": 0.8,
+  "an_flag_share": 0.5,
+  "an_streams": [
+   "C1H",
+   "C2H"
+  ],
+  "ratio_when_nothing_near": 0.0,
+  "cases": {
+   "S4": {
+    "region": "swjapan",
+    "lags": [
+     3,
+     7
+    ],
+    "n_sites": 4,
+    "amplitudes": [
+     1.0,
+     2.0,
+     4.0,
+     8.0
+    ],
+    "duration": 5,
+    "onsets": "bins",
+    "rule": "describe; threshold = smallest amplitude with >= half of the used onsets in the top K"
+   },
+   "S15": {
+    "region": "swjapan",
+    "lags": [
+     7
+    ],
+    "n_sites": 15,
+    "amplitudes": [
+     1.0,
+     2.0,
+     4.0,
+     8.0
+    ],
+    "duration": 5,
+    "onsets": "bins",
+    "rule": "as S4"
+   },
+   "AN": {
+    "region": "swjapan",
+    "lags": [
+     7
+    ],
+    "n_sites": 15,
+    "amplitudes": [
+     4.0
+    ],
+    "duration": 5,
+    "onsets": [
+     "2006-01-20",
+     "2007-01-20",
+     "2008-01-20",
+     "2009-01-20",
+     "2010-01-20",
+     "2011-01-20",
+     "2012-01-20",
+     "2013-01-20",
+     "2014-01-20",
+     "2015-01-20",
+     "2016-01-20"
+    ],
+    "free_window_rule": false,
+    "rule": "describe; flag if P's median ratio increase from 0 to 4 mm < 0.5 x A0's in a C1H or C2H stream"
+   },
+   "NY": {
+    "regions": {
+     "swjapan": 15,
+     "ceurope": 10
+    },
+    "lags": [
+     7
+    ],
+    "amplitudes": [
+     8.0
+    ],
+    "duration": 5,
+    "onsets": "winters",
+    "rule": "a region is testable only with 3 free winters; per testable region pass if the median over the winters of r(30 Dec) / mean(r(15 Dec), r(15 Jan)) in P lies in [0.8, 1.25] (r: highest ratio over the streams; the quotient per stream is reported); NY passes if every testable region passes, and is not testable if no region is"
+   },
+   "LG": {
+    "region": "ceurope",
+    "lags": [
+     14
+    ],
+    "n_sites": 10,
+    "amplitudes": [
+     8.0
+    ],
+    "duration": 14,
+    "onsets": "first free of 2012-08-01, then 1 August 2008 to 2016",
+    "rule": "pass if in P the best stream (highest ratio) ranks it in the top 3 and its ratio is >= 0.8 x A0's best ratio (the ratio per stream is reported); no free onset: fails"
+   }
+  },
+  "ny_min_winters": 3,
+  "ny_not_testable": "fewer than 3 free winters: the region is reported as not testable and neither passes nor fails NY",
+  "consistency_check": "the amplitude-0 top-K episodes (peak date, footprint) of the injection path per stream equal the pass-A top K of the main run of the same variant at the case lags (P and A0); reported, not a criterion",
+  "known_cost": "Shikoku January: top-K matches of the AN dates at amplitude 0, P and A0"
+ },
+ "c2_judged": {
+  "cascadia": {
+   "judged": [
+    "3/A/local_C1H",
+    "3/A/local_C1U",
+    "3/A/local_C2H",
+    "3/A/local_C2U",
+    "3/A/regional_C1H",
+    "3/A/regional_C1U",
+    "3/A/regional_C2H",
+    "3/A/regional_C2U",
+    "3/B/local_C1H",
+    "3/B/local_C1U",
+    "3/B/local_C2H",
+    "3/B/local_C2U",
+    "3/B/regional_C1H",
+    "3/B/regional_C1U",
+    "3/B/regional_C2H",
+    "3/B/regional_C2U",
+    "7/A/local_C1H",
+    "7/A/local_C1U",
+    "7/A/local_C2H",
+    "7/A/local_C2U",
+    "7/A/regional_C1H",
+    "7/A/regional_C1U",
+    "7/A/regional_C2H",
+    "7/A/regional_C2U",
+    "7/B/local_C1H",
+    "7/B/local_C1U",
+    "7/B/local_C2H",
+    "7/B/local_C2U",
+    "7/B/regional_C1H",
+    "7/B/regional_C1U",
+    "7/B/regional_C2H",
+    "7/B/regional_C2U",
+    "14/A/local_C1H",
+    "14/A/local_C1U",
+    "14/A/local_C2H",
+    "14/A/local_C2U",
+    "14/A/regional_C1H",
+    "14/A/regional_C1U",
+    "14/A/regional_C2H",
+    "14/A/regional_C2U",
+    "14/B/local_C1H",
+    "14/B/local_C1U",
+    "14/B/local_C2H",
+    "14/B/local_C2U",
+    "14/B/regional_C1H",
+    "14/B/regional_C1U",
+    "14/B/regional_C2H",
+    "14/B/regional_C2U",
+    "30/A/local_C1H",
+    "30/A/local_C1U",
+    "30/A/local_C2H",
+    "30/A/local_C2U",
+    "30/A/regional_C1H",
+    "30/A/regional_C1U",
+    "30/A/regional_C2H",
+    "30/A/regional_C2U",
+    "30/B/local_C1H",
+    "30/B/local_C1U",
+    "30/B/local_C2U",
+    "30/B/regional_C1U",
+    "30/B/regional_C2U"
+   ],
+   "not_judged": [
+    "30/B/local_C2H",
+    "30/B/regional_C1H",
+    "30/B/regional_C2H"
+   ],
+   "lags": {
+    "3": true,
+    "7": true,
+    "14": true,
+    "30": true
+   }
+  },
+  "hawaii": {
+   "judged": [
+    "3/A/local_C1H",
+    "3/A/local_C1U",
+    "3/A/local_C2H",
+    "3/A/local_C2U",
+    "3/A/regional_C1H",
+    "3/A/regional_C1U",
+    "3/A/regional_C2H",
+    "3/A/regional_C2U",
+    "7/A/local_C1H",
+    "7/A/local_C1U",
+    "7/A/local_C2H",
+    "7/A/local_C2U",
+    "7/A/regional_C1H",
+    "7/A/regional_C1U",
+    "7/A/regional_C2H",
+    "7/A/regional_C2U",
+    "14/A/local_C1H",
+    "14/A/local_C1U",
+    "14/A/local_C2H",
+    "14/A/local_C2U",
+    "14/A/regional_C1H",
+    "14/A/regional_C1U",
+    "14/A/regional_C2H",
+    "14/A/regional_C2U",
+    "30/A/local_C1H",
+    "30/A/local_C1U",
+    "30/A/local_C2H",
+    "30/A/local_C2U",
+    "30/A/regional_C1H",
+    "30/A/regional_C1U",
+    "30/A/regional_C2H",
+    "30/A/regional_C2U",
+    "60/A/local_C1H",
+    "60/A/local_C1U",
+    "60/A/local_C2H",
+    "60/A/local_C2U",
+    "60/A/regional_C1H",
+    "60/A/regional_C1U",
+    "60/A/regional_C2H",
+    "60/A/regional_C2U",
+    "120/A/local_C1U",
+    "120/A/local_C2H",
+    "120/A/local_C2U",
+    "120/A/regional_C1H",
+    "120/A/regional_C1U",
+    "120/A/regional_C2U"
+   ],
+   "not_judged": [
+    "120/A/local_C1H",
+    "120/A/regional_C2H"
+   ],
+   "lags": {
+    "3": true,
+    "7": true,
+    "14": true,
+    "30": true,
+    "60": true,
+    "120": true
+   }
+  }
+ },
+ "commands": {
+  "P": {
+   "cascadia": [
+    "python.exe",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\scripts\\lineA_network_stage.py",
+    "--run",
+    "D:\\Faultline\\runs\\T018_tier2\\cascadia\\station\\d2",
+    "--out",
+    "D:\\Faultline\\runs\\T019_rev1\\P\\cascadia\\network",
+    "--lags",
+    "3,7,14,30,60,120",
+    "--passes",
+    "A,B",
+    "--threads",
+    "4",
+    "--processes",
+    "4",
+    "--ring-config",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T004_cm_scale\\ring_config.json",
+    "--region=40,50.5,-128,-120",
+    "--seasonal-max-lag",
+    "60",
+    "--seasonal-scale",
+    "site",
+    "--seasonal-stat",
+    "region"
+   ],
+   "swjapan": [
+    "python.exe",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\scripts\\lineA_network_stage.py",
+    "--run",
+    "D:\\Faultline\\runs\\T018_tier2\\swjapan\\station\\d2",
+    "--out",
+    "D:\\Faultline\\runs\\T019_rev1\\P\\swjapan\\network",
+    "--lags",
+    "3,7,14,30,60,120",
+    "--passes",
+    "A,B",
+    "--threads",
+    "4",
+    "--processes",
+    "4",
+    "--ring-config",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T004_cm_scale\\ring_config.json",
+    "--region=31,36,130,139",
+    "--seasonal-max-lag",
+    "60",
+    "--seasonal-scale",
+    "site",
+    "--seasonal-stat",
+    "region"
+   ],
+   "hawaii": [
+    "python.exe",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\scripts\\lineA_network_stage.py",
+    "--run",
+    "D:\\Faultline\\runs\\T018_tier2\\hawaii\\station\\d2",
+    "--out",
+    "D:\\Faultline\\runs\\T019_rev1\\P\\hawaii\\network",
+    "--lags",
+    "3,7,14,30,60,120",
+    "--passes",
+    "A",
+    "--threads",
+    "4",
+    "--processes",
+    "4",
+    "--ring-config",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T004_cm_scale\\ring_config.json",
+    "--region=18.5,20.5,-156.5,-154.5",
+    "--seasonal-max-lag",
+    "60",
+    "--seasonal-scale",
+    "site",
+    "--seasonal-stat",
+    "region"
+   ],
+   "ceurope": [
+    "python.exe",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\scripts\\lineA_network_stage.py",
+    "--run",
+    "D:\\Faultline\\runs\\T018_tier2\\ceurope\\station\\d2",
+    "--out",
+    "D:\\Faultline\\runs\\T019_rev1\\P\\ceurope\\network",
+    "--lags",
+    "3,7,14,30,60,120",
+    "--passes",
+    "A,B",
+    "--threads",
+    "4",
+    "--processes",
+    "4",
+    "--ring-config",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T004_cm_scale\\ring_config.json",
+    "--region=46,54,4,16",
+    "--seasonal-max-lag",
+    "60",
+    "--seasonal-scale",
+    "site",
+    "--seasonal-stat",
+    "region"
+   ]
+  },
+  "A1": {
+   "cascadia": [
+    "python.exe",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\scripts\\lineA_network_stage.py",
+    "--run",
+    "D:\\Faultline\\runs\\T018_tier2\\cascadia\\station\\d2",
+    "--out",
+    "D:\\Faultline\\runs\\T019_rev1\\A1\\cascadia\\network",
+    "--lags",
+    "3,7,14,30,60,120",
+    "--passes",
+    "A,B",
+    "--threads",
+    "4",
+    "--processes",
+    "4",
+    "--ring-config",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T004_cm_scale\\ring_config.json",
+    "--region=40,50.5,-128,-120",
+    "--seasonal-max-lag",
+    "60",
+    "--seasonal-scale",
+    "site"
+   ],
+   "swjapan": [
+    "python.exe",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\scripts\\lineA_network_stage.py",
+    "--run",
+    "D:\\Faultline\\runs\\T018_tier2\\swjapan\\station\\d2",
+    "--out",
+    "D:\\Faultline\\runs\\T019_rev1\\A1\\swjapan\\network",
+    "--lags",
+    "3,7,14,30,60,120",
+    "--passes",
+    "A,B",
+    "--threads",
+    "4",
+    "--processes",
+    "4",
+    "--ring-config",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T004_cm_scale\\ring_config.json",
+    "--region=31,36,130,139",
+    "--seasonal-max-lag",
+    "60",
+    "--seasonal-scale",
+    "site"
+   ],
+   "hawaii": [
+    "python.exe",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\scripts\\lineA_network_stage.py",
+    "--run",
+    "D:\\Faultline\\runs\\T018_tier2\\hawaii\\station\\d2",
+    "--out",
+    "D:\\Faultline\\runs\\T019_rev1\\A1\\hawaii\\network",
+    "--lags",
+    "3,7,14,30,60,120",
+    "--passes",
+    "A",
+    "--threads",
+    "4",
+    "--processes",
+    "4",
+    "--ring-config",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T004_cm_scale\\ring_config.json",
+    "--region=18.5,20.5,-156.5,-154.5",
+    "--seasonal-max-lag",
+    "60",
+    "--seasonal-scale",
+    "site"
+   ],
+   "ceurope": [
+    "python.exe",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\scripts\\lineA_network_stage.py",
+    "--run",
+    "D:\\Faultline\\runs\\T018_tier2\\ceurope\\station\\d2",
+    "--out",
+    "D:\\Faultline\\runs\\T019_rev1\\A1\\ceurope\\network",
+    "--lags",
+    "3,7,14,30,60,120",
+    "--passes",
+    "A,B",
+    "--threads",
+    "4",
+    "--processes",
+    "4",
+    "--ring-config",
+    "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T004_cm_scale\\ring_config.json",
+    "--region=46,54,4,16",
+    "--seasonal-max-lag",
+    "60",
+    "--seasonal-scale",
+    "site"
+   ]
+  }
+ },
+ "t018_out": "D:\\Faultline\\runs\\T018_tier2",
+ "out": "D:\\Faultline\\runs\\T019_rev1",
+ "run_log": "D:\\Faultline\\runs\\T019_rev1.runlog.jsonl",
+ "files": {
+  "catalogue_cascadia": {
+   "path": "D:\\Faultline\\raw\\catalogues\\T018\\cascadia.csv",
+   "sha256": "960d98f0a679e82e9626a0ebc7bcd6938079e7d1c25f386c547a0443abbe544e"
+  },
+  "catalogue_hawaii": {
+   "path": "D:\\Faultline\\raw\\catalogues\\T018\\hawaii.csv",
+   "sha256": "087c2f0f553ab10abbad4cb41172c2573414f10babd70eb72bb236c07371f2fd"
+  },
+  "catalogue_swjapan": {
+   "path": "D:\\Faultline\\raw\\catalogues\\T018\\swjapan.csv",
+   "sha256": "19be2b98ece9d6d0373cea27e1ca43aca1b4c2007bc88d82d45a9cca3c6090e7"
+  },
+  "k_values": {
+   "path": "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T018_tier2\\k_values.json",
+   "sha256": "e08fd09a50a247e2020ad72b5075dc3d8fbe31452d555d2772e08ff61581308f"
+  },
+  "quality": {
+   "path": "D:\\Faultline\\derived\\station_quality.csv",
+   "sha256": "2a36119267bc370e4ef1817a805c6eafd8020a240e38c24b42e1759d025e4c89"
+  },
+  "ring_config": {
+   "path": "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T004_cm_scale\\ring_config.json",
+   "sha256": "b14481157e65c7427bc20715122c35ddfb2f2f1f8e7de58a6bd22f200a692caa"
+  },
+  "stations_cascadia": {
+   "path": "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T018_tier2\\stations_cascadia.txt",
+   "sha256": "d663e14f652893ae00bdfe910fe0c5daaa6b9dbb9562d76452aaeee6278621c3"
+  },
+  "stations_ceurope": {
+   "path": "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T018_tier2\\stations_ceurope.txt",
+   "sha256": "32c5d88ae65115488a882c009f5f4751db52e1e844fb3018fd87652f59302e69"
+  },
+  "stations_hawaii": {
+   "path": "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T018_tier2\\stations_hawaii.txt",
+   "sha256": "4bc0a4f4502b2409e7b9e60299bc3f1147fb9c120e18af40c8a4d22e49271e16"
+  },
+  "stations_swjapan": {
+   "path": "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T018_tier2\\stations_swjapan.txt",
+   "sha256": "d1ae111840839b03c0451732e3b7f55a36460ff55e3c5f833790ed7c8c2094f1"
+  },
+  "steps": {
+   "path": "D:\\Faultline\\raw\\ngl\\meta\\steps.txt",
+   "sha256": "562afb1481ab290224b4b157c182d3e51835cd305493e8ad0c4b135580ecefb5"
+  },
+  "t018_network_manifest": {
+   "path": "D:\\Faultline\\runs\\T019_rev1_inputs\\t018_network_manifest.csv",
+   "sha256": "fb90151da648f7d5ba7c690f2cf0c3977f12f5c8f5766cf8332d4bd412a968bc"
+  },
+  "t018_results": {
+   "path": "D:\\Faultline\\runs\\T018_tier2\\T018_results.json",
+   "sha256": "f0a58bf843dbcd3fec511ea114efb339f32ed8c6cf18ece5f9246d0af87cacce"
+  },
+  "t018_station_manifest": {
+   "path": "D:\\Faultline\\runs\\T019_rev1_inputs\\t018_station_manifest.csv",
+   "sha256": "de3586acf4ba7f356c1bef56bca2bdf5f6ad638cb516eaccae5497b17cc4ad54"
+  }
+ }
+}
