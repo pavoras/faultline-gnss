@@ -41,9 +41,10 @@ def mjd(s):
     return T19.ir.mjd(s)
 
 
-def t20block(matched=0, eligible=0, shifts=()):
+def t20block(matched=0, eligible=0, shifts=(), ids=None):
     return {"eligible": eligible, "matched": matched,
-            "by_shift": [{"years": y, "paired": n, "true": h, "copy": c} for y, n, h, c in shifts]}
+            "by_shift": [{"years": y, "paired": n, "true": h, "copy": c} for y, n, h, c in shifts],
+            "matched_ids": list(range(matched)) if ids is None else list(ids)}
 
 
 def row(lag, pas, stream, k, *, flagged=False, episodes=10, winter=4, cover_norm=0.05, above=0, spans=None,
@@ -359,22 +360,26 @@ class TestSeason(unittest.TestCase):
             control_months or list(range(1, 13)) * 2))], scored=False)
         return res
 
-    def test_c1_per_region(self):
+    def test_c1_combined(self):
         gm = {r: {lag: UNIFORM for lag in S.LAGS} for r in ("boso", "central_us_control")}
-        res = self.results([1] * 20)
-        flags = S.all_flags(res, {"boso": 10, "central_us_control": 10})
-        c = S.c1(res, None, flags, gm, lags=(3,))[3]
+        K = {"boso": 10, "central_us_control": 10}
+        res = self.results([1] * 70, list(range(1, 13)) * 6)
+        c = S.c1(res, None, S.all_flags(res, K), gm, lags=(3,))[3]
+        self.assertEqual(c["n"], 142)
+        self.assertTrue(c["judged"])
         self.assertFalse(c["holds"])
-        self.assertEqual(c["failed_regions"], ["boso"])
-        self.assertTrue(c["regions"]["central_us_control"]["holds"])
-        res = self.results(list(range(1, 13)) * 2)
-        self.assertTrue(S.c1(res, None, flags, gm, lags=(3,))[3]["holds"])
-        res = self.results([7] * 9)                                  # 9 distinct episodes: described only
-        c = S.c1(res, None, flags, gm, lags=(3,))[3]
-        self.assertFalse(c["regions"]["boso"]["judged"])
-        self.assertTrue(c["holds"])
-        res = self.results([7] * 20)                                 # summer excess fails too
-        self.assertFalse(S.c1(res, None, flags, gm, lags=(3,))[3]["holds"])
+        self.assertAlmostEqual(c["limit"], c["null_q95"] + S.SEASON_TOLERANCE)
+        self.assertAlmostEqual(c["statistic"], 70 / 142 * 7 / 12)
+        res = self.results(list(range(1, 13)) * 6, list(range(1, 13)) * 6)
+        c = S.c1(res, None, S.all_flags(res, K), gm, lags=(3,))[3]
+        self.assertTrue(c["judged"] and c["holds"])
+        res = self.results([7] * 9, list(range(1, 13)) * 11)          # 9 distinct episodes: not included
+        c = S.c1(res, None, S.all_flags(res, K), gm, lags=(3,))[3]
+        self.assertEqual(c["included"], ["central_us_control"])
+        self.assertFalse(c["regions"]["boso"]["included"])
+        res = self.results([1] * 20)                                  # 44 episodes in all: not testable
+        c = S.c1(res, None, S.all_flags(res, K), gm, lags=(3,))[3]
+        self.assertFalse(c["judged"])
 
     def test_c1_joins_overlapping_episodes(self):
         sp = spans_in_months([1] * 12)
@@ -383,6 +388,14 @@ class TestSeason(unittest.TestCase):
         gm = {"boso": {lag: UNIFORM for lag in S.LAGS}}
         c = S.c1(res, None, S.all_flags(res, {"boso": 10}), gm, lags=(3,))[3]
         self.assertEqual(c["regions"]["boso"]["distinct"], 1)
+
+    def test_distinct_peaks_spatial_join(self):
+        near = [[0, 10, 5, [35.0], [140.0]], [5, 20, 15, [35.5], [140.0]]]      # about 56 km apart
+        self.assertEqual(S.distinct_peaks(near), [10])
+        far = [[0, 10, 5, [35.0], [140.0]], [5, 20, 15, [37.0], [140.0]]]       # about 222 km apart
+        self.assertEqual(S.distinct_peaks(far), [5, 15])
+        chain = far + [[8, 12, 9, [35.5, 36.5], [140.0, 140.0]]]               # links both
+        self.assertEqual(len(S.distinct_peaks(chain)), 1)
 
     def test_lag30_kept(self):
         flags = {("g", 30, "A", "s1"): [], ("g", 30, "B", "s1"): ["coverage"]}
@@ -396,7 +409,7 @@ class TestSeason(unittest.TestCase):
 class TestRecall(unittest.TestCase):
     def test_pairing_threshold_and_ties(self):
         K = {"g": 10, "h": 10}
-        res = {"g": region_res([row(7, "A", "s%d" % i, 10, t20=t20block(1, 3, paired(3, 1, 0)))
+        res = {"g": region_res([row(7, "A", "s%d" % i, 10, t20=t20block(1, 3, paired(3, 1, 0), ids=[i]))
                                 for i in range(2)])}
         r = S.recall_lag(res, K, S.all_flags(res, K), 7)
         self.assertEqual(r["by_shift"]["1"]["entries"], 3)          # max over streams, not the sum
@@ -405,7 +418,14 @@ class TestRecall(unittest.TestCase):
         r = S.recall_lag(res, K, S.all_flags(res, K), 7)
         self.assertEqual(r["by_shift"]["1"]["entries"], 6)
         self.assertTrue(r["judged"] and r["pass"])
+        self.assertEqual(r["distinct_matched"], 3)                  # (g, 0), (g, 1), (h, 0)
         self.assertEqual((r["by_shift"]["1"]["true"], r["by_shift"]["1"]["copy"]), (3, 0))
+        res["g"] = region_res([row(7, "A", "s%d" % i, 10, t20=t20block(1, 3, paired(3, 1, 0), ids=[0]))
+                               for i in range(2)])
+        r = S.recall_lag(res, K, S.all_flags(res, K), 7)
+        self.assertEqual(r["distinct_matched"], 2)                  # the same entry in two streams counts once
+        self.assertTrue(r["judged"])
+        self.assertFalse(r["pass"])
         tie = [(y, 3, 1, 3 if y == 5 else 0) for y in t2.SHIFT_YEARS]
         res["h"] = region_res([row(7, "A", "s", 10, t20=t20block(1, 3, tie))])
         r = S.recall_lag(res, K, S.all_flags(res, K), 7)
@@ -437,8 +457,8 @@ class TestRecall(unittest.TestCase):
 
 
 class TestDecide(unittest.TestCase):
-    def parts(self, c1_fail=(), cover_fail=(), passed=(3, 7, 14), judged=(3, 7, 14)):
-        c1r = {lag: {"holds": lag not in c1_fail, "judged": True} for lag in S.LAGS}
+    def parts(self, c1_fail=(), cover_fail=(), passed=(3, 7, 14), judged=(3, 7, 14), c1_untested=()):
+        c1r = {lag: {"holds": lag not in c1_fail, "judged": lag not in c1_untested} for lag in S.LAGS}
         cov = {lag: {"holds": lag not in cover_fail} for lag in S.PRIMARY_LAGS}
         rec = {lag: {"judged": lag in judged, "pass": lag in passed} for lag in S.LAGS}
         return c1r, cov, rec
@@ -458,6 +478,8 @@ class TestDecide(unittest.TestCase):
         self.assertEqual(d["recall_passed"], [7])
         d = S.decide(*self.parts(cover_fail=(3,), c1_fail=(3,)))
         self.assertEqual(d["coverage_fail"], [])
+        d = S.decide(*self.parts(c1_untested=(14,)))
+        self.assertEqual((d["outcome"], d["c1_untested"]), ("P partly confirmed", [14]))
         self.assertTrue(S.decide(*self.parts())["lag30_dropped"])
         self.assertFalse(S.decide(*self.parts(), keep30=True)["lag30_dropped"])
 
@@ -476,8 +498,8 @@ class TestEvaluate(unittest.TestCase):
         self.assertIn("OUTCOME: P partly confirmed", text)
 
     def test_with_a_list(self):
-        rows = [row(lag, "A", "s", 12, spans=spans_in_months(list(range(1, 13)) * 2),
-                    t20=t20block(2, 6, paired(6, 2, 0))) for lag in S.LAGS]
+        rows = [row(lag, "A", "s", 12, spans=spans_in_months(list(range(1, 13)) * 10),
+                    t20=t20block(3, 6, paired(6, 3, 0))) for lag in S.LAGS]
         results = {"boso": region_res(rows)}
         results["boso"]["t20_entries"] = {str(lag): {"scored": ["a"], "usable_copies": {}} for lag in S.LAGS}
         K = {"boso": 12}

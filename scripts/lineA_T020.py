@@ -126,11 +126,13 @@ PROCESSES = 4
 THREADS = 4
 
 SEASON_WINDOW_MONTHS = 5
-SEASON_TOLERANCE = round(0.50 - t19.GRID_WINTER_SHARE, 3)          # 0.086, the T019 tolerance above 0.414
+SEASON_TOLERANCE = 0.05                 # over the null quantile; set on the tuning regions thinned to the fresh K
 SEASON_NULL_DRAWS = 4000
 SEASON_NULL_QUANTILE = 0.95
 SEASON_NULL_SEED = 20200
 SEASON_MIN_EPISODES = 10
+SEASON_MIN_TOTAL = 120                  # distinct episodes over the included regions; below: not testable
+SEASON_JOIN_KM = t2.MATCH_KM
 C1_FAIL_LAGS_NOT_CONFIRMED = 2
 SATURATION_MAX = 0.5
 COVER_NORM_MAX = 0.5
@@ -139,6 +141,7 @@ COVER_FLAGGED_MAX_SHARE = 0.25
 LAG30_MIN_UNFLAGGED_SHARE = 0.5
 RECALL_MIN_PAIRED = 5
 RECALL_MIN_SHIFTS = 6
+RECALL_MIN_DISTINCT = 3
 RECALL_PASS_LAGS = 2
 OVERLAP_TOL_DAYS = t2.CATALOGUE_TOL_DAYS
 NY_DAYS = ("12-15", "12-30", "01-15")
@@ -154,21 +157,24 @@ CRITERIA = {
                 "cap (span 2 lag + 90 days or extent 600 km)",
         "saturation_max": SATURATION_MAX, "cover_norm_max": COVER_NORM_MAX, "above_cap_max_share_of_K": ABOVE_CAP_MAX,
         "primary_lags": "flagged streams of lags 3, 7, 14 are left out of the recall test only",
-        "lag_30": "lag 30 is kept only if at least half of its streams are unflagged and C1 holds at lag 30 in "
-                  "every judged region using its unflagged streams; otherwise it is dropped; it never enters the "
+        "lag_30": "lag 30 is kept only if at least half of its streams are unflagged and C1, computed on its "
+                  "unflagged streams, is judged and holds at lag 30; otherwise it is dropped; it never enters the "
                   "outcome"},
     "C1": {"lags": list(LAGS), "window_months": SEASON_WINDOW_MONTHS, "tolerance": SEASON_TOLERANCE,
            "null_draws": SEASON_NULL_DRAWS, "null_quantile": SEASON_NULL_QUANTILE, "null_seed": SEASON_NULL_SEED,
-           "min_episodes": SEASON_MIN_EPISODES,
-           "rule": "per region and lag: the top-K episodes of all its streams (lag 30: unflagged streams) are "
-                   "joined into distinct episodes where their detection spans overlap in time; E = the largest "
-                   "excess, over the 12 windows of 5 consecutive calendar months, of the share of distinct-episode "
-                   "peaks in the window over the share of grid times in it; C1 holds if E <= 0.086 + the 95 % "
-                   "quantile of E for the same number of peaks drawn uniformly from the region's grid times "
-                   "(4000 draws, fixed seed); a region with fewer than 10 distinct episodes is described only. "
-                   "A lag fails C1 if a judged region fails at it",
+           "min_episodes_per_region": SEASON_MIN_EPISODES, "min_episodes_total": SEASON_MIN_TOTAL,
+           "join_km": SEASON_JOIN_KM,
+           "rule": "per region and lag, the top-K episodes of all its streams (lag 30: unflagged streams) are "
+                   "joined into distinct episodes where their detection spans overlap in time and two of their "
+                   "footprint sites lie within 100 km; E_r = the largest excess, over the 12 windows of 5 "
+                   "consecutive calendar months, of the share of distinct-episode peaks in the window over the "
+                   "share of the region's grid times in it. Per lag, S = the mean of E_r over the regions with at "
+                   "least 10 distinct episodes, weighted by their numbers n_r. C1 holds if S <= q + 0.05, q = the "
+                   "95 % quantile of S when every included region's n_r peaks are drawn uniformly from its grid "
+                   "times (4000 joint draws, fixed seeds). C1 is not testable at a lag if the included regions "
+                   "hold fewer than 120 distinct episodes",
            "consequence": "a primary lag that fails C1 is excluded; 'P not confirmed' if 2 or more primary lags "
-                          "fail"},
+                          "fail; a primary lag where C1 is not testable gives at most 'P partly confirmed'"},
     "coverage": {"lags": list(PRIMARY_LAGS), "flagged_max_share": COVER_FLAGGED_MAX_SHARE,
                  "rule": "per primary lag, at most a quarter of the streams (all regions and passes) may carry the "
                          "coverage flag; otherwise the outcome is at most 'P partly confirmed'"},
@@ -184,12 +190,18 @@ CRITERIA = {
                        "entries eligible at both the true and the shifted date with a usable copy form the paired "
                        "set; H_y = matched at the true date, C_y = copies matched, within the paired set; a shift "
                        "is usable if the summed per-region maximum (over streams) of the paired set is >= 5; the "
-                       "lag is judged if >= 6 shifts are usable, and passes if H_y > C_y at every usable shift. "
-                       "Lag 30 is described only"},
-    "outcome": {"rule": "'P not confirmed' if C1 fails at 2 or more primary lags; 'P confirmed' if C1 holds at "
-                        "every primary lag, coverage holds at every primary lag and recall passes at >= 2 primary "
-                        "lags; otherwise 'P partly confirmed' with the failing parts named (a recall that is not "
-                        "shown, or not testable, gives at most 'partly')",
+                       "lag is judged if >= 6 shifts are usable, and passes if H_y > C_y at every usable shift "
+                       "and at least 3 distinct scored entries are matched at their true dates. Lag 30 is described "
+                       "only"},
+    "outcome": {"rule": "'P not confirmed' if C1 fails at 2 or more primary lags; 'P confirmed' if C1 is "
+                        "testable and holds at every primary lag, coverage holds at every primary lag and recall "
+                        "passes at >= 2 primary lags; otherwise 'P partly confirmed' with the failing parts named (a "
+                        "recall that is not shown, or not testable, and a C1 that is not testable give at most "
+                        "'partly')",
+                "partly_permits": "a full-network run with P at the primary lags that did not fail C1, reported "
+                                  "as a described census of top episodes only: no stream, episode or list is "
+                                  "called a detection or a candidate, and any later claim needs its own "
+                                  "registered check",
                 "recall_pass_lags": RECALL_PASS_LAGS, "c1_fail_lags_not_confirmed": C1_FAIL_LAGS_NOT_CONFIRMED},
     "described_only": ["descriptive entries (weak, outside the window, longer than 2 lag + 90 days)",
                        "tier-2's own unpaired recall and baseline", "per-region recall", "recall with earthquake "
@@ -569,7 +581,8 @@ def row_extras(events, lag, lat, lon, grid, region, k):
     x["cover_norm"] = x["cover_days"] / cap_days if cap_days > 0 else None
     x["above_cap_any"] = above_cap_any(events, lag, lat, lon)
     x["grid_winter_share"] = grid_winter_share(grid, region)
-    x["spans"] = [[t19.ir.mjd(e["first_date"]), t19.ir.mjd(e["last_date"]), t19.ir.mjd(e["peak_date"])]
+    x["spans"] = [[t19.ir.mjd(e["first_date"]), t19.ir.mjd(e["last_date"]), t19.ir.mjd(e["peak_date"]),
+                   [round(float(lat[s]), 4) for s in e["footprint"]], [round(float(lon[s]), 4) for s in e["footprint"]]]
                   for e in events]
     return x
 
@@ -601,7 +614,8 @@ def paired_counts(events, scored, copies, elig, elig_copy, usable, site_lat, sit
         hit = m.any(axis=0) if m.size else np.zeros(len(scored), dtype=bool)
     else:
         hit = np.zeros(0, dtype=bool)
-    out = {"eligible": int(elig.sum()), "matched": int((hit & elig).sum()), "by_shift": []}
+    out = {"eligible": int(elig.sum()), "matched": int((hit & elig).sum()), "by_shift": [],
+           "matched_ids": [c["id"] for c, h, e in zip(scored, hit, elig) if h and e]}
     for y in t2.SHIFT_YEARS:
         paired = elig & elig_copy[y] & usable[y]
         if copies[y]:
@@ -694,22 +708,38 @@ def all_flags(results, K):
             for region, res in results.items() for (lag, pas, stream), row in stream_rows(res).items()}
 
 
-def distinct_peaks(spans):
-    """Peaks of the distinct episodes: spans [first, last, peak] joined where they overlap in time; the
-    peak of a joined episode is the median of its members' peaks."""
-    if not spans:
+def distinct_peaks(spans, join_km=SEASON_JOIN_KM):
+    """Peaks of the distinct episodes. Episodes [first, last, peak(, footprint lats, footprint lons)] are
+    joined (transitively) where their detection spans overlap in time and, if footprints are given, two of
+    their footprint sites lie within `join_km`; the peak of a joined episode is the median of its members'
+    peaks. Returned in time order."""
+    n = len(spans)
+    if n == 0:
         return []
-    s = sorted(spans)
-    out, cur, peaks = [], [s[0][0], s[0][1]], [s[0][2]]
-    for a, b, p in s[1:]:
-        if a <= cur[1]:
-            cur[1] = max(cur[1], b)
-            peaks.append(p)
-        else:
-            out.append(int(np.median(peaks)))
-            cur, peaks = [a, b], [p]
-    out.append(int(np.median(peaks)))
-    return out
+    parent = list(range(n))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    xyz = [t2._unit_vectors(np.asarray(s[3], dtype=float), np.asarray(s[4], dtype=float)) if len(s) > 3 and len(s[3])
+           else None for s in spans]
+    cos_j = math.cos(join_km / ns.EARTH_RADIUS_KM)
+    order = sorted(range(n), key=lambda i: (spans[i][0], spans[i][1]))
+    for a, i in enumerate(order):
+        for j in order[a + 1:]:
+            if spans[j][0] > spans[i][1]:
+                break
+            if find(i) == find(j):
+                continue
+            if xyz[i] is None or xyz[j] is None or float((xyz[i] @ xyz[j].T).max()) >= cos_j:
+                parent[find(j)] = find(i)
+    groups = collections.defaultdict(list)
+    for i in range(n):
+        groups[find(i)].append(spans[i][2])
+    return sorted(int(np.median(p)) for p in groups.values())
 
 
 def _window_masks(width=SEASON_WINDOW_MONTHS):
@@ -717,7 +747,8 @@ def _window_masks(width=SEASON_WINDOW_MONTHS):
 
 
 def season_excess(months, grid_months, width=SEASON_WINDOW_MONTHS):
-    """(max, min) over the 12 windows of `width` consecutive months of the peak share minus the grid share."""
+    """(max, min, start month of the max) over the 12 windows of `width` consecutive months of the peak share
+    minus the grid share."""
     w = _window_masks(width).astype(float)
     pk = np.bincount(np.asarray(months) - 1, minlength=12) / max(len(months), 1)
     gr = np.bincount(np.asarray(grid_months) - 1, minlength=12) / max(len(grid_months), 1)
@@ -725,10 +756,9 @@ def season_excess(months, grid_months, width=SEASON_WINDOW_MONTHS):
     return float(d.max()), float(d.min()), int(np.argmax(d)) + 1
 
 
-def season_null_quantile(grid_months, n, draws=SEASON_NULL_DRAWS, q=SEASON_NULL_QUANTILE, seed=SEASON_NULL_SEED,
-                         width=SEASON_WINDOW_MONTHS):
-    """Quantile of the largest window excess for n peaks drawn uniformly from the grid times."""
-    rng = np.random.default_rng(seed + n)
+def season_null_draws(grid_months, n, draws=SEASON_NULL_DRAWS, seed=SEASON_NULL_SEED, width=SEASON_WINDOW_MONTHS):
+    """E for n peaks drawn uniformly from the grid times, `draws` times (seeded by `seed` and n)."""
+    rng = np.random.default_rng([seed, n])
     gm = np.asarray(grid_months) - 1
     gr = np.bincount(gm, minlength=12) / len(gm)
     w = _window_masks(width).astype(float)
@@ -736,34 +766,59 @@ def season_null_quantile(grid_months, n, draws=SEASON_NULL_DRAWS, q=SEASON_NULL_
     counts = np.zeros((draws, 12))
     np.add.at(counts, (np.repeat(np.arange(draws), n), gm[idx].ravel()), 1)
     d = (counts / n) @ w.T - (w @ gr)[None, :]
-    return float(np.quantile(d.max(axis=1), q))
+    return d.max(axis=1)
 
 
-def c1_region(results, K, flags, region, lag, grid_months):
-    res = results[region]
+def season_null_quantile(grid_months, n, draws=SEASON_NULL_DRAWS, q=SEASON_NULL_QUANTILE, seed=SEASON_NULL_SEED):
+    return float(np.quantile(season_null_draws(grid_months, n, draws, seed), q))
+
+
+def region_peaks(res, flags, region, lag):
     spans = []
     for (lg, pas, stream), row in sorted(stream_rows(res, (lag,)).items()):
         if lag not in PRIMARY_LAGS and flags[(region, lg, pas, stream)]:
             continue
         spans += row["extras"]["spans"]
-    peaks = distinct_peaks(spans)
-    n = len(peaks)
-    out = {"distinct": n, "judged": n >= SEASON_MIN_EPISODES and len(grid_months) > 0}
-    if n == 0 or len(grid_months) == 0:
-        out.update(excess=None, deficit=None, window_start=None, limit=None, holds=True)
+    return distinct_peaks(spans)
+
+
+def c1_lag(peaks, grid_months, tol=SEASON_TOLERANCE):
+    """C1 at one lag from the distinct peaks and the grid months of every region (dicts by region)."""
+    regions, used = {}, []
+    for i, r in enumerate(sorted(peaks)):
+        n, gm = len(peaks[r]), grid_months[r]
+        v = {"distinct": n, "included": bool(n >= SEASON_MIN_EPISODES and len(gm) > 0)}
+        if n and len(gm):
+            e, dmin, start = season_excess(months_of_mjd(peaks[r]), gm)
+            v.update(excess=e, deficit=dmin, window_start=start,
+                     null_q95=season_null_quantile(gm, n, seed=SEASON_NULL_SEED + i))
+        else:
+            v.update(excess=None, deficit=None, window_start=None, null_q95=None)
+        regions[r] = v
+        if v["included"]:
+            used.append((i, r))
+    out = {"regions": regions, "included": [r for _, r in used], "n": int(sum(regions[r]["distinct"] for _, r in used))}
+    if not used:
+        out.update(statistic=None, null_q95=None, limit=None, judged=False, holds=True)
         return out
-    e, dmin, start = season_excess(months_of_mjd(peaks), grid_months)
-    limit = SEASON_TOLERANCE + season_null_quantile(grid_months, n)
-    out.update(excess=e, deficit=dmin, window_start=start, limit=limit,
-               holds=(not out["judged"]) or e <= limit)
+    w = np.array([regions[r]["distinct"] for _, r in used], dtype=float)
+    stat = float(np.dot(w, [regions[r]["excess"] for _, r in used]) / w.sum())
+    null = sum(wi * season_null_draws(grid_months[r], regions[r]["distinct"], seed=SEASON_NULL_SEED + i)
+               for wi, (i, r) in zip(w, used)) / w.sum()
+    q = float(np.quantile(null, SEASON_NULL_QUANTILE))
+    judged = out["n"] >= SEASON_MIN_TOTAL
+    out.update(statistic=stat, null_q95=q, limit=q + tol, judged=bool(judged),
+               holds=bool((not judged) or stat <= q + tol))
     return out
 
 
 def c1(results, K, flags, grid_months, lags=LAGS):
-    """Per lag: C1 per region (the registered rule) and the pooled hemisphere-winter share (description)."""
+    """Per lag: the combined season statistic (the registered rule), each region's excess (description) and
+    the pooled hemisphere-winter share (description)."""
     out = {}
     for lag in lags:
-        regions = {r: c1_region(results, K, flags, r, lag, grid_months[r][lag]) for r in results}
+        peaks = {r: region_peaks(res, flags, r, lag) for r, res in results.items()}
+        c = c1_lag(peaks, {r: grid_months[r][lag] for r in results})
         w = n = 0
         for region, res in results.items():
             for (lg, pas, stream), row in stream_rows(res, (lag,)).items():
@@ -771,10 +826,8 @@ def c1(results, K, flags, grid_months, lags=LAGS):
                     continue
                 w += row["extras"]["winter"]
                 n += row["extras"]["episodes"]
-        failed = [r for r, v in regions.items() if v["judged"] and not v["holds"]]
-        out[lag] = {"lag": lag, "regions": regions, "failed_regions": failed, "holds": not failed,
-                    "judged": any(v["judged"] for v in regions.values()),
-                    "pooled_winter_share": (w / n if n else None), "pooled_n": n}
+        c.update(lag=lag, pooled_winter_share=(w / n if n else None), pooled_n=n)
+        out[lag] = c
     return out
 
 
@@ -798,6 +851,7 @@ def recall_lag(results, K, flags, lag, version="judged", regions=None):
     true, copy, paired = collections.Counter(), collections.Counter(), collections.Counter()
     best = collections.defaultdict(lambda: collections.Counter())
     hit = elig = used = 0
+    distinct = set()
     for region, res in results.items():
         if regions is not None and region not in regions:
             continue
@@ -809,6 +863,7 @@ def recall_lag(results, K, flags, lag, version="judged", regions=None):
             used += 1
             hit += t["matched"]
             elig += t["eligible"]
+            distinct.update((region, i) for i in t.get("matched_ids", []))
             for b in t["by_shift"]:
                 y = b["years"]
                 true[y] += b["true"]
@@ -822,8 +877,8 @@ def recall_lag(results, K, flags, lag, version="judged", regions=None):
             "recall": hit / elig if elig else None,
             "by_shift": {str(y): {"entries": entries[y], "paired": paired[y], "true": true[y], "copy": copy[y]}
                          for y in t2.SHIFT_YEARS},
-            "usable_shifts": usable, "judged": bool(judged),
-            "pass": bool(judged and all(true[y] > copy[y] for y in usable)),
+            "usable_shifts": usable, "judged": bool(judged), "distinct_matched": len(distinct),
+            "pass": bool(judged and all(true[y] > copy[y] for y in usable) and len(distinct) >= RECALL_MIN_DISTINCT),
             "shifts_won": sum(1 for y in usable if true[y] > copy[y])}
 
 
@@ -883,6 +938,7 @@ def lag30_kept(flags, c1res):
 def decide(c1res, cover, rec, keep30=False):
     """The outcome of the pre-registration (section 5)."""
     c1_fail = [lag for lag in PRIMARY_LAGS if not c1res[lag]["holds"]]
+    c1_untested = [lag for lag in PRIMARY_LAGS if not c1res[lag]["judged"]]
     kept = [lag for lag in PRIMARY_LAGS if lag not in c1_fail]
     cover_fail = [lag for lag in kept if not cover[lag]["holds"]]
     judged = [lag for lag in kept if rec[lag]["judged"]]
@@ -891,19 +947,22 @@ def decide(c1res, cover, rec, keep30=False):
     if len(c1_fail) >= C1_FAIL_LAGS_NOT_CONFIRMED:
         outcome = "P not confirmed"
         reasons.append("C1 fails at lags %s" % c1_fail)
-    elif not c1_fail and not cover_fail and len(passed) >= RECALL_PASS_LAGS:
+    elif not c1_fail and not c1_untested and not cover_fail and len(passed) >= RECALL_PASS_LAGS:
         outcome = "P confirmed"
     else:
         outcome = "P partly confirmed"
         if c1_fail:
             reasons.append("C1 fails at lag %s (excluded)" % c1_fail)
+        if c1_untested:
+            reasons.append("C1 not testable at lag %s (too few distinct episodes)" % c1_untested)
         if cover_fail:
             reasons.append("coverage fails at lag %s" % cover_fail)
         if not judged:
             reasons.append("recall not testable at any primary lag")
         elif len(passed) < RECALL_PASS_LAGS:
             reasons.append("recall not shown on these lists: passes at %s of the judged lags %s" % (passed, judged))
-    return {"outcome": outcome, "reasons": reasons, "c1_fail": c1_fail, "excluded_lags": c1_fail,
+    return {"outcome": outcome, "reasons": reasons, "c1_fail": c1_fail, "c1_untested": c1_untested,
+            "excluded_lags": c1_fail,
             "coverage_fail": cover_fail, "recall_judged": judged, "recall_passed": passed,
             "lag30_dropped": not keep30}
 
@@ -1032,15 +1091,17 @@ def summary_text(title, seconds, ev, results, K):
                                        "dropped" if d["lag30_dropped"] else "kept (unflagged streams)")]
     L.append("streams flagged per lag: %s" % ", ".join("%s %d/%d" % (lag, c["flagged"], c["streams"])
                                                        for lag, c in ev["flag_counts"].items()))
-    L.append("C1 per region: largest excess of distinct-episode peaks in 5 calendar months over the grid share "
-             "(limit %.3f + null q95):" % SEASON_TOLERANCE)
+    L.append("C1: S = n-weighted mean over regions of the largest 5-month excess of distinct-episode peaks over "
+             "the grid share; limit = joint null q95 + %.3f; not testable below %d episodes. Per region E/null q95 n:"
+             % (SEASON_TOLERANCE, SEASON_MIN_TOTAL))
     for lag, c in ev["C1"].items():
-        cells = " ".join("%s %s/%s n%d%s" % (r, _f(v["excess"], 3), _f(v["limit"], 3), v["distinct"],
-                                              "" if not v["judged"] else ("" if v["holds"] else " FAIL"))
+        cells = " ".join("%s %s/%s n%d%s" % (r, _f(v["excess"], 3), _f(v["null_q95"], 3), v["distinct"],
+                                              "" if v["included"] else " (not included)")
                          for r, v in c["regions"].items())
-        L.append("  lag %3s %s; pooled hemisphere-winter share %s (n %d)  %s" % (
-            lag, "holds" if c["holds"] else "FAILS %s" % c["failed_regions"], _f(c["pooled_winter_share"], 3),
-            c["pooled_n"], cells))
+        L.append("  lag %3s S %s limit %s n %d -> %s; pooled hemisphere-winter share %s (n %d)  %s" % (
+            lag, _f(c["statistic"], 3), _f(c["limit"], 3), c["n"],
+            ("holds" if c["holds"] else "FAILS") if c["judged"] else "not testable",
+            _f(c["pooled_winter_share"], 3), c["pooled_n"], cells))
     L.append("coverage (flag: cover over capacity above %.2f or above-cap episodes above %.0f%% of K):"
              % (COVER_NORM_MAX, 100 * ABOVE_CAP_MAX))
     for lag, c in ev["coverage"].items():
@@ -1054,7 +1115,7 @@ def summary_text(title, seconds, ev, results, K):
                 lag, r["streams"], _f(r["recall"]), " ".join(
                     "%s:%d %d/%d" % (y, b["entries"], b["true"], b["copy"]) for y, b in r["by_shift"].items()),
                 ("pass" if r["pass"] else "no") if r["judged"] else "not judged", r["shifts_won"],
-                len(r["usable_shifts"])))
+                len(r["usable_shifts"])) + "; %d distinct entries matched" % r["distinct_matched"])
     for region, by in ev["recall"]["by_region"].items():
         L.append("  %-16s %s" % (region, "  ".join("%s:%d/%d won %d/%d" % (
             lag, sum(b["true"] for b in r["by_shift"].values()), sum(b["copy"] for b in r["by_shift"].values()),
