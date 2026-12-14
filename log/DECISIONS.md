@@ -280,3 +280,25 @@ The four tuning regions before 2018 are tuning data from here on. The Line B ala
   - signals that recur in the same season are partly absorbed by the seasonal layers;
   - continuity across the year boundary is untested until the New Year test is redesigned relative to the unscaled variant.
 
+## D026 (2026-12-14) Line A variant P confirmed on fresh regions; full-network run next
+- T020 gave "P confirmed" by its registered rules (ledger T020). The season check holds in all five regions and combined, also without the tolerance. Recall beats every shifted-date copy at lags 7 and 14; it fails at lag 3 on a single tie.
+- What the confirmation rests on:
+  - the recall evidence comes mainly from Boso, with Hikurangi supporting the sum; it is about 8 to 9 separate events;
+  - Guerrero/Oaxaca contributes to the season check only;
+  - the check excludes only a season excess of about 0.2 or more.
+- The five T020 regions are now used and no longer fresh.
+- P is used unchanged for the full-network tier-2 run on station data before 2019-01-01:
+  - lags 3 to 14 are the working range;
+  - lag 30 is used only with the flag rule of T020;
+  - lags 60 and 120 are not interpreted.
+- Before that run, the following are registered:
+  - its outputs;
+  - the per-stream flags;
+  - the follow-up procedure for ranked episodes: independent evidence and a pre-registered follow-up, as in D022.
+- No ranked episode is a detection or a candidate until it has passed that procedure.
+- The limits of D025 still apply:
+  - events of 1 to 2 mm are below the threshold;
+  - signals locked to a season are partly absorbed;
+  - continuity across the New Year boundary is untested.
+- The Line B alarm test (D023 point 2) may use the frozen P once the full-network run is registered.
+
