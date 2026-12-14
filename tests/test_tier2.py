@@ -286,6 +286,35 @@ class TestRevisionOptions(unittest.TestCase):
         self.assertEqual(self.stream([(0, 100, 30.0), (1, 122, 25.0)], merge_km=100.0).count(12.0), 2)
         self.assertEqual(self.stream([(0, 100, 30.0), (1, 121, 25.0)], merge_km=100.0).count(12.0), 1)
 
+    def test_merge_cap(self):
+        cap = {"span_lags": 0.0, "span_days": 15.0, "extent_km": 100.0}
+        # chain 0-1-2 (40 km steps, 10 and 8 days apart): uncapped one episode
+        rows = [(0, 100, 30.0), (1, 110, 25.0), (2, 118, 22.0)]
+        self.assertEqual(self.stream(rows, merge_km=t2.MATCH_KM).count(12.0), 1)
+        # span cap 15 d: 0+1 (10 d) joined first (earliest pair), 2 would make 18 d: refused
+        se = self.stream(rows, merge_km=t2.MATCH_KM, merge_cap=cap)
+        self.assertEqual(se.count(12.0), 2)
+        ev = se.events(12.0)
+        self.assertEqual(sorted(e["footprint"].tolist() for e in ev), [[0, 1], [2]])
+        # extent cap 60 km: 0+1 (40 km) joined, 2 is 80 km from 0: refused
+        cap2 = {"span_lags": 0.0, "span_days": 100.0, "extent_km": 60.0}
+        ev = self.stream(rows, merge_km=t2.MATCH_KM, merge_cap=cap2).events(12.0)
+        self.assertEqual(sorted(e["footprint"].tolist() for e in ev), [[0, 1], [2]])
+        # the span limit grows with the lag factor: 2 x 7 + 15 = 29 d holds the chain
+        cap3 = {"span_lags": 2.0, "span_days": 15.0, "extent_km": 100.0}
+        self.assertEqual(self.stream(rows, merge_km=t2.MATCH_KM, merge_cap=cap3).count(12.0), 1)
+        # an event already above the cap is never joined
+        long_rows = [(0, 100, 30.0), (0, 105, 29.0), (0, 110, 28.0), (0, 115, 27.0), (1, 117, 25.0)]
+        self.assertEqual(self.stream(long_rows, merge_km=t2.MATCH_KM).count(12.0), 1)
+        cap4 = {"span_lags": 0.0, "span_days": 10.0, "extent_km": 500.0}
+        self.assertEqual(self.stream(long_rows, merge_km=t2.MATCH_KM, merge_cap=cap4).count(12.0), 2)
+        for bad in ({"merge_cap": cap},                                     # without merge_km
+                    {"merge_km": 100, "merge_cap": {"span_lags": 1}},
+                    {"merge_km": 100, "merge_cap": dict(cap, extent_km=-1)}):
+            with self.assertRaises(ValueError):
+                t2.check_options(bad)
+        self.assertEqual(t2.check_options({"merge_km": 100, "merge_cap": cap})["merge_cap"], cap)
+
     def test_minimum_footprint(self):
         rows = [(0, 100, 30.0),                                    # one site
                 (2, 300, 27.0), (3, 302, 26.0), (4, 304, 25.0),    # three sites, fragments
@@ -543,7 +572,7 @@ class TestEndToEnd(unittest.TestCase):
     def test_revision_options(self):
         opts = {"merge_km": t2.MATCH_KM, "min_footprint": 3, "baseline_by_shift": True, "threshold_scan": "fine"}
         res = t2.analyse_region(token(), "synthetic", (7,), ("A", "B"), self.load, self.catalogue, {}, {}, 1, opts)
-        self.assertEqual(res["options"], opts)
+        self.assertEqual(res["options"], t2.check_options(opts))
         self.assertNotIn("options", self.res)
         rows = {(r["lag"], r["pass"], r["stream"]): r for r in res["rows"]}
         e = rows[(7, "A", "local_C1H")]["by_k"]["1"]

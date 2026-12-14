@@ -65,6 +65,16 @@ the T018 diagnostic is unchanged; `OPTION_DEFAULTS`):
   detections, footprint and dates are the union, and `n_fragments` counts
   the events joined. Counting, the threshold search and the ranking then
   use episodes.
+- `merge_cap` (None, or {"span_lags": a, "span_days": b, "extent_km": d}):
+  with `merge_km`, a join is refused if the joined episode would have a
+  detection span (last minus first detection day) above a * lag + b days, or
+  two footprint sites farther apart than d km (great circle). Candidate
+  pairs are then taken in a fixed order (the earlier-starting event of a pair
+  first, then the later one, both by span start, ties by event label) and
+  joined one by one with union-find, so the episodes depend on this order
+  rather than being connected components. An event whose own span or extent
+  is already above the cap is never joined. Without `merge_cap` the joining
+  is transitive as above.
 - `min_footprint` (point 2): only episodes (or events, without merging)
   whose footprint holds at least this many distinct centre sites are
   counted, ranked and kept; applied after merging.
@@ -130,7 +140,9 @@ ARTEFACT_LABELS = ("equipment", "earthquake", "common_mode", "edge_gap")
 TREMOR_VALUES = ("yes", "no", "unknown")
 
 
-OPTION_DEFAULTS = {"merge_km": None, "min_footprint": 1, "baseline_by_shift": False, "threshold_scan": "coarse"}
+OPTION_DEFAULTS = {"merge_km": None, "min_footprint": 1, "baseline_by_shift": False, "threshold_scan": "coarse",
+                   "merge_cap": None}
+MERGE_CAP_KEYS = ("span_lags", "span_days", "extent_km")
 THRESHOLD_SCANS = ("coarse", "fine")
 
 
@@ -145,6 +157,16 @@ def check_options(options):
         opts["merge_km"] = float(opts["merge_km"])
         if not opts["merge_km"] >= 0:
             raise ValueError("merge_km must be >= 0")
+    if opts["merge_cap"] is not None:
+        cap = dict(opts["merge_cap"])
+        if sorted(cap) != sorted(MERGE_CAP_KEYS):
+            raise ValueError("merge_cap needs exactly the keys %s" % ", ".join(MERGE_CAP_KEYS))
+        cap = {k_: float(cap[k_]) for k_ in MERGE_CAP_KEYS}
+        if not all(v >= 0 for v in cap.values()):
+            raise ValueError("merge_cap values must be >= 0")
+        if opts["merge_km"] is None:
+            raise ValueError("merge_cap needs merge_km")
+        opts["merge_cap"] = cap
     opts["min_footprint"] = int(opts["min_footprint"])
     if opts["min_footprint"] < 1:
         raise ValueError("min_footprint must be >= 1")
@@ -346,10 +368,12 @@ def _unit_vectors(lat, lon):
     return np.stack([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)], axis=-1)
 
 
-def merge_fragments(site, mjd, labels, n, lag, xyz, merge_km):
+def merge_fragments(site, mjd, labels, n, lag, xyz, merge_km, cap=None):
     """Episode label per detection: the events (`labels`, 0..n-1) whose spans
     [first - 1.5 lag, last + 1.5 lag] overlap and whose footprints come
-    within `merge_km` (great circle) are joined, transitively.
+    within `merge_km` (great circle) are joined, transitively; with `cap`
+    (the `merge_cap` option) one by one in a fixed order, refusing joins
+    above the cap (module docstring).
 
     site, mjd : per detection (centre site, MJD); xyz : unit vectors of all sites
     Returns (number of episodes, episode label per detection, fragments per episode).
@@ -375,8 +399,49 @@ def merge_fragments(site, mjd, labels, n, lag, xyz, merge_km):
             if (xyz[foot[i]] @ xyz[foot[j]].T).max() >= cos_lim - 1e-12:
                 a.append(i)
                 b.append(j)
-    m, comp = ns._components(n, np.array(a, dtype=np.int64), np.array(b, dtype=np.int64))
-    return m, comp[labels], np.bincount(comp, minlength=m)
+    if cap is None:
+        m, comp = ns._components(n, np.array(a, dtype=np.int64), np.array(b, dtype=np.int64))
+        return m, comp[labels], np.bincount(comp, minlength=m)
+    comp = _capped_union(n, a, b, first, last, foot, xyz, lag, cap)
+    keys, comp = np.unique(comp, return_inverse=True)
+    return len(keys), comp[labels], np.bincount(comp, minlength=len(keys))
+
+
+def _capped_union(n, a, b, first, last, foot, xyz, lag, cap):
+    """Root per event after joining the candidate pairs (a[i], b[i]) in their
+    order, refusing joins above `cap` (span in detection days, extent in km)."""
+    max_span = cap["span_lags"] * lag + cap["span_days"]
+    cos_ext = math.cos(min(cap["extent_km"] / ns.EARTH_RADIUS_KM, math.pi)) - 1e-12
+    parent = np.arange(n)
+    lo, hi = first.copy(), last.copy()
+    sites = {}
+    ok = {}
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def within(i):
+        if i not in ok:
+            f = foot[i]
+            sites[i] = f
+            ok[i] = bool(hi[i] - lo[i] <= max_span and (xyz[f] @ xyz[f].T).min() >= cos_ext)
+        return ok[i]
+
+    for i, j in sorted(zip(a, b), key=lambda p: (first[p[0]], p[0], first[p[1]], p[1])):
+        ri, rj = root(i), root(j)
+        if ri == rj or not within(ri) or not within(rj):
+            continue
+        if max(hi[ri], hi[rj]) - min(lo[ri], lo[rj]) > max_span:
+            continue
+        if (xyz[sites[ri]] @ xyz[sites[rj]].T).min() < cos_ext:
+            continue
+        parent[rj] = ri
+        lo[ri], hi[ri] = min(lo[ri], lo[rj]), max(hi[ri], hi[rj])
+        sites[ri] = np.union1d(sites[ri], sites[rj])
+    return np.array([root(i) for i in range(n)], dtype=np.int64)
 
 
 class StreamEvents:
@@ -413,7 +478,8 @@ class StreamEvents:
         labels = np.asarray(labels, dtype=np.int64)
         frags = np.ones(n, dtype=np.int64)
         if self._xyz is not None:
-            n, labels, frags = merge_fragments(s, m, labels, n, self.lag, self._xyz, self.options["merge_km"])
+            n, labels, frags = merge_fragments(s, m, labels, n, self.lag, self._xyz, self.options["merge_km"],
+                                               self.options["merge_cap"])
         if self.options["min_footprint"] > 1 and n:
             sizes = np.bincount(np.unique(np.stack([labels, s]), axis=1)[0], minlength=n)
             keep = sizes >= self.options["min_footprint"]
