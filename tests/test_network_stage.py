@@ -462,6 +462,49 @@ class TestCoherence(unittest.TestCase):
             z[rng.random(z.shape) < missing] = np.nan
         return z
 
+    def test_dense_statistics_and_seasonal_detection(self):
+        # the dense values are those of coherence_dense; with factors 1 the seasonal route gives the
+        # detections of detect_field, the floor raised alike; with winter noise shared by all sites
+        # the factors move the large values out of winter
+        from faultline import seasonal as se
+        n_t = 8 * 365
+        grid = np.arange(52000, 52000 + n_t, dtype=np.int64)
+        z = self.noise(11, n_t, missing=0.02)
+        months = (grid.astype("timedelta64[D]") + np.datetime64("1858-11-17")).astype(
+            "datetime64[M]").astype(np.int64) % 12 + 1
+        winter = np.isin(months, (11, 12, 1, 2, 3))
+        shared = np.random.default_rng(12).standard_normal((3, 1, n_t)).astype(np.float32)
+        z = z + np.where(winter, 0.4, 0.0).astype(np.float32) * shared          # neighbours share winter noise
+        nbs = {"local": self.nbs["local"]}
+        field = ns.ArrayField(*z)
+        rows, dense, valid = ns.dense_statistics(field, nbs, chunk=500)
+        ref_ = ns.coherence_dense(z[0][:, :50], z[1][:, :50], z[2][:, :50], nbs["local"].members)
+        for stat in ns.STATISTICS:
+            v, f, n = dense[("local", stat)]
+            np.testing.assert_allclose(v[:, :50], ref_[stat][rows["local"]], rtol=2e-5, atol=1e-5)
+            np.testing.assert_allclose(f[:, :50], ref_[stat + "_full"][rows["local"]], rtol=2e-5, atol=1e-5)
+        thr = {k: np.asarray(v) for k, v in ns.DEFAULT_THRESHOLDS.items()}
+        plain, pv = ns.detect_field(field, nbs, thr, chunk=500, max_detections=3000)
+        with mock.patch.object(se, "scale_statistic", lambda v, g: (np.ones(v.shape), {})):
+            same, sv = ns.detect_field(field, nbs, thr, chunk=500, max_detections=3000, season_grid=grid)
+        self.assertEqual(list(plain), list(same))
+        for stream in plain:
+            self.assertEqual(plain[stream]["floor"], same[stream]["floor"], stream)
+            for k in ("site", "t", "value", "full", "n"):
+                np.testing.assert_allclose(plain[stream][k], same[stream][k], rtol=2e-5, err_msg=stream + k)
+        self.assertGreater(plain["local_C1H"]["floor"], thr["C1H"][0])           # the floor was raised
+        np.testing.assert_array_equal(pv["H"], sv["H"])
+        scaled, _ = ns.detect_field(field, nbs, thr, chunk=500, max_detections=10 ** 9, season_grid=grid)
+        raw, _ = ns.detect_field(field, nbs, thr, chunk=500, max_detections=10 ** 9)
+        for stream in ("local_C1H", "local_C2U"):
+            share = [winter[t[stream]["t"]].mean() for t in (raw, scaled)]
+            self.assertGreater(share[0], 0.8, stream)
+            self.assertLess(share[1], 0.65, stream)
+        with self.assertRaises(ValueError):
+            ns.detect_field(field, nbs, thr, season_grid=grid[:-1])
+        with mock.patch.object(ns, "DENSE_MAX_BYTES", 1.0), self.assertRaises(MemoryError):
+            ns.dense_statistics(field, nbs)
+
     def test_explicit_numbers_and_normalisation_by_valid_sites(self):
         # four sites within a few km of each other (but more than 2 km apart): one neighbourhood
         lat = 40.0 + np.array([0.0, 5.0, 10.0, 15.0]) / 111.19
@@ -1481,6 +1524,47 @@ class TestScript(unittest.TestCase):
         s_ = [np.load(os.path.join(out, "lag7", "sA_%s.npy" % c)) for c in "ENU"]
         for a, b in zip(sc.normal_scores(q, "site"), s_):
             np.testing.assert_array_equal(a, b)
+
+    def test_seasonal_statistic_option(self):
+        # --seasonal-stat: the real detections and the copies use the scaled statistic up to the largest lag
+        def stored(out, lag):
+            with np.load(os.path.join(out, "lag%d" % lag, "reference_A.npz")) as f:
+                return json.loads(str(f["key"])), {k: f[k] for k in f.files if "__" in k}
+
+        out = os.path.join(self.tmp.name, "net_season_stat")
+        args = self.args + ["--out", out, "--lags", "7,14", "--passes", "A"]
+        self.script.main(args)
+        plain = {lag: stored(out, lag) for lag in (7, 14)}
+        opt = ["--seasonal-stat", "neighbourhood", "--seasonal-max-lag", "7"]
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            self.script.main(args + opt)
+        got = self.script.main(args + opt + ["--force"])
+        self.assertEqual((got["seasonal_stat"], got["seasonal_max_lag"], got["seasonal_scale"]),
+                         ("neighbourhood", 7, "none"))
+        key, counts = stored(out, 7)
+        self.assertEqual(key["seasonal_stat"], "neighbourhood")
+        self.assertNotIn("seasonal_scale", key["fields"])
+        z = [np.load(os.path.join(out, "lag7", "zA_%s.npy" % c)) for c in "ENU"]
+        grid = np.load(os.path.join(self.run_dir, "lag7", "grid.npy")).astype(np.int64)
+        members = {name: np.load(os.path.join(out, "members_%s.npy" % name)) for name in ns.NEIGHBOURHOODS}
+        nbs = {name: ns.Neighbourhood(name, m) for name, m in members.items()}
+        tables, _ = ns.detect_field(ns.ArrayField(*z), nbs, season_grid=grid)
+        for stream, t in tables.items():
+            curve = ns.event_count_curve(t, members[t["neighbourhood"]], grid, 7, ns.DEFAULT_THRESHOLDS[t["stat"]])
+            np.testing.assert_array_equal(counts["real__%s" % stream], curve, err_msg=stream)
+        self.assertFalse(all(np.array_equal(counts[k], plain[7][1][k]) for k in plain[7][1]))
+        # lag 14 is above the largest lag: the counts of the plain run
+        key14, counts14 = stored(out, 14)
+        self.assertTrue(all(np.array_equal(counts14[k], plain[14][1][k]) for k in plain[14][1]))
+        # both layers together
+        got = self.script.main(args + opt + ["--seasonal-scale", "site", "--force"])
+        self.assertEqual((got["seasonal_stat"], got["seasonal_scale"]), ("neighbourhood", "site"))
+        key, counts = stored(out, 7)
+        q = [np.load(os.path.join(out, "lag7", "qA_%s.npy" % c)) for c in "ENU"]
+        tables, _ = ns.detect_field(ns.ArrayField(*q), nbs, season_grid=grid)
+        for stream, t in tables.items():
+            curve = ns.event_count_curve(t, members[t["neighbourhood"]], grid, 7, ns.DEFAULT_THRESHOLDS[t["stat"]])
+            np.testing.assert_array_equal(counts["real__%s" % stream], curve, err_msg=stream)
 
     def test_gap_members_option(self):
         # --gap-members radius: the N2 copies complete their gaps from the sites within 300 km

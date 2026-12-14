@@ -15,6 +15,12 @@ neighbourhoods are centred in the region box (the centre sites):
   - the same after the seasonal scale of faultline.seasonal (leave one year
     out), and for the mean of the local neighbourhood, S = sum z / sqrt(n)
     over its valid sites (n >= 3), before and after the site-level scale.
+With `--statistics`: the coherence statistics (C1, C2; local and regional
+neighbourhoods of the centre sites) computed densely from z, from the
+site-scaled field (layer 1) and divided by their own seasonal factor
+(layers 1 and 2, `faultline.seasonal`), and for each stream the share of
+the largest values (the top 1 %, 0.1 % and 0.01 % of all its values) that
+fall in November to March, against the share of all its values there.
 Nothing is detected, ranked or compared with any event list. Output: a JSON
 file and a capped text summary.
 
@@ -163,6 +169,80 @@ def run_region(t018, region, lags, log):
     return out, {"centres": int(len(centres)), "zone_sites": int(len(zone))}
 
 
+TOP_FRACTIONS = (0.01, 0.001, 0.0001)
+
+
+def winter_shares(values, win_cols):
+    """Share in winter of all finite values and of the top fractions (pooled over rows)."""
+    ok = np.isfinite(values)
+    v = values[ok]
+    w = np.broadcast_to(win_cols[None, :], values.shape)[ok]
+    out = {"n": int(len(v)), "valid": round(float(w.mean()), 3) if len(v) else None}
+    order = np.argsort(-v, kind="stable")
+    for f in TOP_FRACTIONS:
+        k = max(1, int(round(f * len(v))))
+        out["top_%g" % f] = round(float(w[order[:k]].mean()), 3) if len(v) else None
+    return out
+
+
+def run_region_statistics(t018, region, lags, log):
+    box = REGIONS[region]
+    net = os.path.join(t018, region, "network")
+    sta = os.path.join(t018, region, "station", "d2")
+    lat, lon = [], []
+    with open(os.path.join(net, "sites.csv"), newline="", encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            lat.append(float(r["lat"]))
+            lon.append(float(r["lon"]))
+    lat, lon = np.array(lat), (np.array(lon) + 180.0) % 360.0 - 180.0
+    centres = ns.in_box(lat, lon, box)
+    members = {name: np.load(os.path.join(net, "members_%s.npy" % name)) for name in ns.NEIGHBOURHOODS}
+    zone = np.flatnonzero(ns.zone_of_centres(members, centres))
+    index = np.full(len(lat), -1, dtype=np.int64)
+    index[zone] = np.arange(len(zone))
+    nbs = {}
+    for name, m in members.items():
+        cm = ns.centre_members(m, centres)[zone]
+        nbs[name] = ns.Neighbourhood(name, np.where(cm >= 0, index[np.maximum(cm, 0)], -1))
+    out = {}
+    for lag in lags:
+        grid = np.load(os.path.join(sta, "lag%d" % lag, "grid.npy")).astype(np.int64)
+        if len(grid) and int(grid[-1]) >= min(CUTOFF_MJD, LOCK_MJD):
+            raise RuntimeError("lag %d: grid reaches 2018-01-01" % lag)
+        win = np.isin(months(grid), WINTER)
+        for pas in ("A", "B"):
+            path = os.path.join(net, "lag%d" % lag, "z%s_E.npy" % pas)
+            if not os.path.isfile(path):
+                continue
+            t0 = time.time()
+            z = [np.array(np.load(os.path.join(net, "lag%d" % lag, "z%s_%s.npy" % (pas, c)), mmap_mode="r")[zone],
+                          dtype=np.float32) for c in "ENU"]
+            q = [se.apply(a, grid)[0] for a in z]
+            res = {}
+            for label, fld in (("raw", z), ("layer1", q)):
+                _, dense, _ = ns.dense_statistics(ns.ArrayField(*fld), nbs)
+                for (name, stat), (v, _f, _n) in dense.items():
+                    key = "%s_%s" % (name, stat)
+                    res.setdefault(key, {})[label] = winter_shares(v, win)
+                    if label == "layer1":
+                        G, _ = se.scale_statistic(v, grid)
+                        res[key]["layer1+2"] = winter_shares(v / G, win)
+                del dense
+            out["%s/lag%d/%s" % (region, lag, pas)] = res
+            log("%s lag %d pass %s statistics: %.0f s" % (region, lag, pas, time.time() - t0))
+    return out
+
+
+def text_line_statistics(key, res):
+    def mean(label, f):
+        x = [r[label]["top_%g" % f] for r in res.values() if r[label]["top_%g" % f] is not None]
+        return "%.2f" % np.mean(x) if x else "-"
+    valid = np.mean([r["raw"]["valid"] for r in res.values() if r["raw"]["valid"] is not None])
+    parts = ["%s %s/%s/%s" % (label, mean(label, 0.01), mean(label, 0.001), mean(label, 0.0001))
+             for label in ("raw", "layer1", "layer1+2")]
+    return "%-20s valid %.2f | %s" % (key, valid, " | ".join(parts))
+
+
 def text_line(key, res):
     def f(r):
         q = r["winter_ratio_q25_50_75"]
@@ -179,6 +259,8 @@ def main(argv=None):
     ap.add_argument("--out", required=True)
     ap.add_argument("--regions", default=",".join(REGIONS))
     ap.add_argument("--lags", default="3,7,14,30,60,120")
+    ap.add_argument("--statistics", action="store_true",
+                    help="winter shares of the largest values of the coherence statistics (layers 1 and 2)")
     a = ap.parse_args(argv)
     os.makedirs(a.out, exist_ok=True)
     lags = [int(x) for x in a.lags.split(",")]
@@ -189,6 +271,20 @@ def main(argv=None):
         logf.write(msg + "\n")
         logf.flush()
 
+    if a.statistics:
+        results = {}
+        for region in a.regions.split(","):
+            results.update(run_region_statistics(a.t018, region, lags, log))
+        with open(os.path.join(a.out, "seasonal_stat_diag.json"), "w", encoding="utf-8") as f:
+            json.dump({"rules": se.RULES, "stat_rules": se.STAT_RULES, "winter_months": WINTER,
+                       "top_fractions": TOP_FRACTIONS, "results": results}, f, indent=1)
+        lines = ["winter share of the top 1%/0.1%/0.01% of each stream's values (mean over the 8 streams: local and "
+                 "regional x C1H C1U C2H C2U); valid = winter share of all values"]
+        lines += [text_line_statistics(k, v) for k, v in results.items()]
+        with open(os.path.join(a.out, "seasonal_stat_diag.txt"), "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        log("done statistics")
+        return
     results, meta = {}, {}
     for region in a.regions.split(","):
         r, m = run_region(a.t018, region, lags, log)

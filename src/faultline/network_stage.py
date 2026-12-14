@@ -769,7 +769,51 @@ def default_chunk(n_sites):
     return int(max(16, min(1024, 8_000_000 // max(int(n_sites), 1))))
 
 
-def detect_field(field, neighbourhoods, thresholds=None, chunk=None, max_detections=2_000_000):
+DENSE_MAX_BYTES = 6e9            # memory limit of the dense statistics of `detect_field(season_grid=...)`
+
+
+def dense_statistics(field, neighbourhoods, statistics=STATISTICS, chunk=None):
+    """Every value of the statistics, for the neighbourhoods that can be evaluated.
+
+    Returns (rows, dense, valid): rows : dict name -> site index of each row
+    (neighbourhoods with at least 3 members); dense : dict (name, stat) ->
+    (value float32 (n_rows, n_times), full float32, n uint8), NaN (n = 0)
+    where fewer than 3 members are valid; valid as in `detect_field`.
+    The values are those of `detect_chunk` with no floor.
+    """
+    chunk = default_chunk(field.n_sites) if chunk is None else int(chunk)
+    rows = {name: np.flatnonzero(nb.size >= MIN_VALID_SITES) for name, nb in neighbourhoods.items()}
+    need = sum(len(r) for r in rows.values()) * field.n_times * 9 * len(statistics)
+    if need > DENSE_MAX_BYTES:
+        raise MemoryError("dense statistics need %.1f GB (limit %.1f GB); use a regional run"
+                          % (need / 1e9, DENSE_MAX_BYTES / 1e9))
+    dense = {}
+    row_of = {}
+    for name, r in rows.items():
+        row_of[name] = np.full(field.n_sites, -1, dtype=np.int64)
+        row_of[name][r] = np.arange(len(r))
+        for stat in statistics:
+            dense[(name, stat)] = (np.full((len(r), field.n_times), np.nan, dtype=np.float32),
+                                   np.full((len(r), field.n_times), np.nan, dtype=np.float32),
+                                   np.zeros((len(r), field.n_times), dtype=np.uint8))
+    valid = {"H": np.zeros(field.n_times, dtype=np.int64), "U": np.zeros(field.n_times, dtype=np.int64)}
+    for t0 in range(0, field.n_times, chunk):
+        t1 = min(t0 + chunk, field.n_times)
+        prep = prepare_chunk(*field.get(t0, t1))
+        valid["H"][t0:t1] = prep["vH"].sum(axis=0)
+        valid["U"][t0:t1] = prep["vU"].sum(axis=0)
+        for name, nb in neighbourhoods.items():
+            found = detect_chunk(nb, prep, {stat: -np.inf for stat in statistics})
+            for stat, (site, col, value, full, n) in found.items():
+                v, f, nn = dense[(name, stat)]
+                i = row_of[name][site]
+                v[i, col + t0] = value
+                f[i, col + t0] = full
+                nn[i, col + t0] = n
+    return rows, dense, valid
+
+
+def detect_field(field, neighbourhoods, thresholds=None, chunk=None, max_detections=2_000_000, season_grid=None):
     """Detections of a whole field, chunked over time.
 
     field : object with `n_sites`, `n_times` and `get(t0, t1)` (ArrayField or
@@ -781,11 +825,21 @@ def detect_field(field, neighbourhoods, thresholds=None, chunk=None, max_detecti
         detections below it are dropped; the floor finally used is returned,
         and event counts are defined only for thresholds at or above it.
 
+    season_grid : grid times (MJD) of the field, or None. Given, every
+        statistic is first computed densely (`dense_statistics`), each
+        neighbourhood's values are divided by their leave-one-year-out
+        seasonal factor of the upper tail (`faultline.seasonal`, second
+        layer; `value` and `full` both divided), and the detections are the
+        scaled values above the floor; the floor is the lowest ladder value
+        that keeps at most `max_detections`, as without it.
+
     Returns (tables, valid): tables is a dict stream -> dict with `site`,
     `t` (grid index), `value`, `full`, `n`, `floor`, `stat`, `neighbourhood`;
     valid is a dict with the number of valid sites per grid time, `H` and `U`.
     """
     thresholds = DEFAULT_THRESHOLDS if thresholds is None else thresholds
+    if season_grid is not None:
+        return _detect_field_seasonal(field, neighbourhoods, thresholds, chunk, max_detections, season_grid)
     chunk = default_chunk(field.n_sites) if chunk is None else int(chunk)
     keys = ("site", "t", "value", "full", "n")
     parts, level, count = {}, {}, {}
@@ -821,6 +875,31 @@ def detect_field(field, neighbourhoods, thresholds=None, chunk=None, max_detecti
         table = dict(zip(keys, cat))
         table.update(floor=float(thresholds[stat][level[(name, stat)]]), stat=stat, neighbourhood=name)
         tables["%s_%s" % (name, stat)] = table
+    return tables, valid
+
+
+def _detect_field_seasonal(field, neighbourhoods, thresholds, chunk, max_detections, grid):
+    from . import seasonal
+    grid = np.asarray(grid, dtype=np.int64)
+    if len(grid) != field.n_times:
+        raise ValueError("season_grid does not fit the field")
+    rows, dense, valid = dense_statistics(field, neighbourhoods, tuple(thresholds), chunk)
+    tables = {}
+    for (name, stat), (v, f, n) in dense.items():
+        G, _ = seasonal.scale_statistic(v, grid)
+        v = (v / G).astype(np.float32)
+        f = (f / G).astype(np.float32)
+        ladder = thresholds[stat]
+        level = 0
+        while level < len(ladder) - 1 and int((v > ladder[level]).sum()) > max_detections:
+            level += 1
+        floor = float(ladder[level])
+        r, c = np.nonzero(v > floor)
+        order = np.lexsort((rows[name][r], c))
+        r, c = r[order], c[order]
+        tables["%s_%s" % (name, stat)] = {
+            "site": rows[name][r].astype(np.int32), "t": c.astype(np.int32), "value": v[r, c],
+            "full": f[r, c], "n": n[r, c], "floor": floor, "stat": stat, "neighbourhood": name}
     return tables, valid
 
 

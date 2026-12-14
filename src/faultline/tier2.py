@@ -68,9 +68,14 @@ the T018 diagnostic is unchanged; `OPTION_DEFAULTS`):
 - `min_footprint` (point 2): only episodes (or events, without merging)
   whose footprint holds at least this many distinct centre sites are
   counted, ranked and kept; applied after merging.
-- `baseline_by_shift` (point 7): the recall blocks also list, per calendar
-  shift, the recall, matched and eligible counts of the shifted catalogue,
-  and the descriptive pooled recall lists its shifts too.
+- `baseline_by_shift` (point 7; on by default since the T018 run, which
+  had it off): the recall blocks also list, per calendar shift, the
+  recall, matched and eligible counts of the shifted catalogue, and the
+  descriptive pooled recall lists its shifts too. False gives the T018
+  output.
+
+Every listed event (episode) carries its size: `n_sites` (distinct centre
+sites of its footprint) and `span_days` (last minus first detection day).
 
 Nothing here selects or scores a time window by earthquakes; code-2 steps
 only label events that were selected without them. Every date used is
@@ -117,7 +122,7 @@ ARTEFACT_LABELS = ("equipment", "earthquake", "common_mode", "edge_gap")
 TREMOR_VALUES = ("yes", "no", "unknown")
 
 
-OPTION_DEFAULTS = {"merge_km": None, "min_footprint": 1, "baseline_by_shift": False}
+OPTION_DEFAULTS = {"merge_km": None, "min_footprint": 1, "baseline_by_shift": True}
 
 
 def check_options(options):
@@ -448,7 +453,7 @@ class StreamEvents:
             out.append({"peak_value": float(v[p]), "peak_mjd": int(m[p]), "peak_site": int(s[p]),
                         "first_mjd": int(m[idx].min()), "last_mjd": int(m[idx].max()),
                         "n_detections": int(len(idx)), "footprint": np.unique(s[idx])})
-            if self.options != OPTION_DEFAULTS:
+            if self.options["merge_km"] is not None or self.options["min_footprint"] > 1:
                 out[-1]["n_fragments"] = int(frags[lab[a]])
         out.sort(key=lambda e: (-e["peak_value"], e["peak_mjd"], e["peak_site"]))
         for e in out:
@@ -759,6 +764,8 @@ def analyse_region(token, region, lags, passes, load, catalogue, steps1, steps2,
                                         "first_date": mjd_to_date(e["first_mjd"]).isoformat(),
                                         "last_date": mjd_to_date(e["last_mjd"]).isoformat(),
                                         "n_detections": e["n_detections"],
+                                        "n_sites": int(len(e["footprint"])),
+                                        "span_days": e["last_mjd"] - e["first_mjd"],
                                         **({"n_fragments": e["n_fragments"]} if "n_fragments" in e else {}),
                                         "footprint": [int(s) for s in e["footprint"]], "class": e["class"],
                                         "labels": e["labels"], "matched_ids": e["matched_ids"]} for e in ev]

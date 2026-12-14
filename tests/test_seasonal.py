@@ -121,6 +121,29 @@ class TestFactors(unittest.TestCase):
         thin = se.bin_factors(values[:40], years[:40], se.bin_membership(phase[:40]))
         np.testing.assert_array_equal(thin, np.ones(se.N_BINS))   # one year only: no factor
 
+    def test_statistic_factors_follow_the_upper_tail(self):
+        # same bulk all year, heavier upper tail in winter: the spread factor barely moves, the
+        # quantile factor does, and the scaled statistic has the same 0.99 quantile in winter and summer
+        rng = np.random.default_rng(6)
+        stat = rng.chisquare(2, len(self.grid))
+        heavy = self.winter & (rng.random(len(self.grid)) < 0.03)
+        stat[heavy] *= 6.0
+        f_site, _ = se.seasonal_factors(stat, self.grid)
+        G, summary = se.scale_statistic(stat[None, :], self.grid)
+        self.assertEqual(summary, {"rows_scaled": 1, "rows_too_few_years": 0})
+        jan, jul = self.months == 1, self.months == 7
+        self.assertLess(f_site[jan].mean() / f_site[jul].mean(), 1.2)
+        self.assertGreater(G[0][jan].mean() / G[0][jul].mean(), 1.8)
+        s = stat / G[0]
+        q = lambda m: np.quantile(s[m], 0.99)
+        self.assertLess(abs(q(jan) / q(jul) - 1.0), 0.35)
+        self.assertTrue(np.all((G >= se.STAT_FACTOR_LIMITS[0]) & (G <= se.STAT_FACTOR_LIMITS[1])))
+        G, summary = se.scale_statistic(np.vstack([np.full(len(self.grid), np.nan), stat[:]]), self.grid)
+        np.testing.assert_array_equal(G[0], 1.0)
+        self.assertEqual(se.check_stat_variant("neighbourhood"), "neighbourhood")
+        with self.assertRaises(ValueError):
+            se.check_stat_variant("site")
+
     def test_variant_check(self):
         self.assertEqual(se.check_variant("site"), "site")
         with self.assertRaises(ValueError):

@@ -54,6 +54,25 @@ What it does not do
 * The mean seasonal motion is removed from the positions in the station
   stage (design 1.1a); this module concerns the spread only.
 
+Second layer: the network statistic (`statistic_factors`, `scale_statistic`)
+-------------------------------------------------------------------------
+The site scale fixes the spread of each site's bulk, not its tails, and
+not noise that neighbouring sites share more in one season. The second
+layer scales the coherence statistic of each neighbourhood (each stream's
+value of C1 or C2 at each centre and grid time) by the same kind of
+leave-one-year-out factor, with the spread replaced by an upper quantile:
+    G_y(j) = q(values in bin j, years other than y) / q(all values, years other than y),
+q = the STAT_QUANTILE (0.99) quantile of the statistic (its upper tail:
+for C1, which is never negative, that is the quantile of |C1|; C2 is
+centred, and only its upper tail enters a ranking). A bin needs
+STAT_MIN_BIN_VALUES values from MIN_BIN_YEARS other years; a quantile that
+is not positive gives G = 1; G is clipped to STAT_FACTOR_LIMITS (wider than
+the site limits, because C1 and C2 grow with the square of z). Detection,
+thresholds and ranking then use statistic / G. Values of one neighbourhood
+are serially dependent over the kernel support (3 lag), so a bin holds
+fewer independent values than its count; the quantile of a bin at long
+lags rests on few independent excursions.
+
 The module holds only functions on arrays.
 """
 import numpy as np
@@ -66,6 +85,10 @@ MIN_BIN_VALUES = 30
 MIN_BIN_YEARS = 3
 FACTOR_LIMITS = (0.5, 3.0)
 MAX_LAG_DEFAULT = 60
+STAT_QUANTILE = 0.99
+STAT_MIN_BIN_VALUES = 100
+STAT_FACTOR_LIMITS = (0.2, 5.0)
+STAT_VARIANTS = ("none", "neighbourhood")
 Z_CLIP = 8.0
 SEASONAL_VARIANTS = ("none", "site")
 RULES = ("leave-one-year-out ratio of robust spreads (1.4826 MAD) per site and component; %d bins of two months "
@@ -74,6 +97,11 @@ RULES = ("leave-one-year-out ratio of robust spreads (1.4826 MAD) per site and c
          "linearly between bin centres; rows with values in fewer than %d years unchanged; z / factor clipped at "
          "+-%g" % (N_BINS, BIN_SPACING_DAYS, HALF_WIDTH_DAYS, MIN_BIN_VALUES, MIN_BIN_YEARS, FACTOR_LIMITS[0],
                    FACTOR_LIMITS[1], MIN_BIN_YEARS + 1, Z_CLIP))
+STAT_RULES = ("leave-one-year-out ratio of the %g quantile of the statistic per neighbourhood centre and "
+              "stream; the bins of the site scale; a bin needs %d values from %d years without the year scaled, "
+              "and a positive quantile, else factor 1; factor clipped to [%g, %g]; log factor interpolated "
+              "linearly; statistic / factor" % (STAT_QUANTILE, STAT_MIN_BIN_VALUES, MIN_BIN_YEARS,
+                                                 STAT_FACTOR_LIMITS[0], STAT_FACTOR_LIMITS[1]))
 
 _MJD_EPOCH = np.datetime64("1858-11-17", "D")
 
@@ -115,7 +143,15 @@ def _rsd(a):
     return 1.4826 * float(np.median(np.abs(a - m)))
 
 
-def bin_factors(values, years, members, leave_out=None):
+def _upper(a):
+    return float(np.quantile(a, STAT_QUANTILE))
+
+
+SITE_RULE = {"spread": _rsd, "min_values": MIN_BIN_VALUES, "limits": FACTOR_LIMITS}
+STAT_RULE = {"spread": _upper, "min_values": STAT_MIN_BIN_VALUES, "limits": STAT_FACTOR_LIMITS}
+
+
+def bin_factors(values, years, members, leave_out=None, rule=SITE_RULE):
     """Factors of the N_BINS bins from one row's valid values.
 
     values : float (n,), finite; years : int (n,); members : bool (N_BINS, n)
@@ -123,21 +159,22 @@ def bin_factors(values, years, members, leave_out=None):
     Returns float64 (N_BINS,): rsd(bin) / rsd(all), 1 where the bin has too
     few values or years or the spread is zero; clipped to FACTOR_LIMITS.
     """
+    spread, min_values = rule["spread"], rule["min_values"]
     keep = np.ones(len(values), dtype=bool) if leave_out is None else (years != leave_out)
     out = np.ones(N_BINS)
-    if keep.sum() < MIN_BIN_VALUES:
+    if keep.sum() < min_values:
         return out
-    whole = _rsd(values[keep])
+    whole = spread(values[keep])
     if not whole > 0:
         return out
     for j in range(N_BINS):
         sel = members[j] & keep
-        if sel.sum() < MIN_BIN_VALUES or len(np.unique(years[sel])) < MIN_BIN_YEARS:
+        if sel.sum() < min_values or len(np.unique(years[sel])) < MIN_BIN_YEARS:
             continue
-        s = _rsd(values[sel])
+        s = spread(values[sel])
         if s > 0:
             out[j] = s / whole
-    return np.clip(out, *FACTOR_LIMITS)
+    return np.clip(out, *rule["limits"])
 
 
 def interpolate(factors, phase):
@@ -149,7 +186,7 @@ def interpolate(factors, phase):
     return np.exp((1.0 - w) * lf[j0 % N_BINS] + w * lf[(j0 + 1) % N_BINS])
 
 
-def seasonal_factors(row, grid):
+def seasonal_factors(row, grid, rule=SITE_RULE):
     """Leave-one-year-out factor f(t) of one row (one site and component).
 
     row : float (n_times,), NaN where invalid; grid : int MJD (n_times,)
@@ -173,7 +210,7 @@ def seasonal_factors(row, grid):
     out = np.empty(len(vals))
     set_counts = []
     for y in years:
-        F = bin_factors(vals, yrs, members, leave_out=y)
+        F = bin_factors(vals, yrs, members, leave_out=y, rule=rule)
         set_counts.append(int((F != 1.0).sum()))
         sel = yrs == y
         out[sel] = interpolate(F, ph[sel])
@@ -216,3 +253,35 @@ def apply(rows, grid, out=None, row_mask=None):
     summary = {"rows_scaled": scaled, "rows_too_few_years": short,
                "factor_p05_p50_p95": [float(x) for x in np.percentile(s, [5, 50, 95])] if len(s) else None}
     return out, summary
+
+
+def check_stat_variant(variant):
+    if variant not in STAT_VARIANTS:
+        raise ValueError("unknown statistic seasonal variant %r (one of %s)" % (variant, ", ".join(STAT_VARIANTS)))
+    return variant
+
+
+def statistic_factors(row, grid):
+    """Leave-one-year-out factor of one neighbourhood's statistic (second
+    layer): `seasonal_factors` with the upper-quantile rule."""
+    return seasonal_factors(row, grid, rule=STAT_RULE)
+
+
+def scale_statistic(values, grid):
+    """Factors G (n_rows, n_times) of a dense statistic (NaN = no value);
+    1 where a row has too few years. Returns (G float64, summary dict)."""
+    values = np.asarray(values)
+    G = np.ones(values.shape)
+    scaled = short = 0
+    for i in range(values.shape[0]):
+        r = np.asarray(values[i], dtype=np.float64)
+        if not np.isfinite(r).any():
+            continue
+        f, info = statistic_factors(r, grid)
+        if info["applied"]:
+            scaled += 1
+            ok = np.isfinite(f)
+            G[i, ok] = f[ok]
+        else:
+            short += 1
+    return G, {"rows_scaled": scaled, "rows_too_few_years": short}

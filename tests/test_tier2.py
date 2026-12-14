@@ -539,9 +539,20 @@ class TestEndToEnd(unittest.TestCase):
         self.assertEqual(len(p["baseline_by_shift"]), len(t2.SHIFT_YEARS))
         base = [q["recall"] for q in p["baseline_by_shift"] if q["recall"] is not None]
         self.assertAlmostEqual(np.mean(base), p["baseline_mean"])
+        ev = e["events"][0]
+        self.assertEqual(ev["n_sites"], len(ev["footprint"]))
+        self.assertEqual(ev["span_days"], (dt.date.fromisoformat(ev["last_date"])
+                                           - dt.date.fromisoformat(ev["first_date"])).days)
         plain = {(r["lag"], r["pass"], r["stream"]): r for r in self.res["rows"]}
-        self.assertNotIn("baseline_by_shift", plain[(7, "A", "local_C1H")]["by_k"]["1"])
+        self.assertIn("baseline_by_shift", plain[(7, "A", "local_C1H")]["by_k"]["1"])       # on by default
         self.assertNotIn("n_fragments", plain[(7, "A", "local_C1H")]["by_k"]["1"]["events"][0])
+        self.assertIn("n_sites", plain[(7, "A", "local_C1H")]["by_k"]["1"]["events"][0])
+        # off: the T018 output
+        off = t2.analyse_region(token(), "synthetic", (7,), ("A", "B"), self.load, self.catalogue, {}, {}, 1,
+                                {"baseline_by_shift": False})
+        r_off = {(r["lag"], r["pass"], r["stream"]): r for r in off["rows"]}
+        self.assertNotIn("baseline_by_shift", r_off[(7, "A", "local_C1H")]["by_k"]["1"])
+        self.assertNotIn("baseline_by_shift", off["pooled_recall_descriptive"][7])
 
     def test_footprints_are_centres_in_the_box(self):
         lat, lon, _, centre = self.load.sites()
