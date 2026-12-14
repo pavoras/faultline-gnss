@@ -147,6 +147,14 @@ CONTRAST_MIN = 3.0
 CONTRAST_SD = 2.0
 QUIET_KM = 200.0                                  # quiet tile: no M >= 5 and no compiled entry this close to its box
 DENSITY_STRATA = (50, 200)                        # stations counted: < 50, 50..199, >= 200
+EQUIP_SHARE = 0.5                                 # class equipment label: steps at this share of footprint stations
+LIST_COVER_MAX = 0.3                              # a list is testable if its median 90-day coverage is below this
+LIST_COVER_SPAN = 90
+LIST_COVER_KM = 100.0
+LIST_COVER_START = 51544                          # 2000-01-01
+QUIET_MIN_SY = 3000.0                             # a density stratum carries a noise statement from this quiet SY on
+CONTROL_MIN_MAG = 6.5                             # earthquake positive control: M >= 6.5 ...
+CONTROL_MIN_STATIONS = 15                         # ... with this many stations with data inside r(M) at its time
 
 ATTRIBUTION = {
     "unit": "distinct episode (owned top-K episodes of unflagged streams joined where their detection spans "
@@ -433,15 +441,49 @@ def read_known(paths=None):
 class Refs:
     """The dated references of the attribution."""
 
-    def __init__(self, steps1, steps2, quakes, known):
+    def __init__(self, steps1, steps2, quakes, known, list_coverage=None):
         self.steps1, self.steps2, self.quakes, self.known = steps1, steps2, quakes, known
+        self.list_coverage = list_coverage or {}
 
     @classmethod
     def load(cls, cutoff_mjd, steps_path=None, comcat=(COMCAT_CSV, COMCAT_META), known_paths=None):
         if t2.CUTOFF_MJD != cutoff_mjd:
             raise lk.GateError("the tier-2 date limit differs from the attribution limit")
         s1, s2 = t2.read_steps(steps_path or runner.STEPS)
-        return cls(s1, s2, read_comcat(comcat[0], comcat[1], cutoff_mjd), read_known(known_paths))
+        known, cov = testable_lists(read_known(known_paths), cutoff_mjd)
+        return cls(s1, s2, read_comcat(comcat[0], comcat[1], cutoff_mjd), known, cov)
+
+
+def list_coverage(known, cutoff_mjd):
+    """Per compiled list (id prefix): the median over its entries of the share of 90-day spans starting in
+    [2000-01-01, cutoff - 90 d] that overlap an entry of the same list (dates widened by KNOWN_TOL_DAYS) lying
+    within 100 km + patch_km of the entry. Uses the list alone."""
+    starts = np.arange(LIST_COVER_START, cutoff_mjd - LIST_COVER_SPAN, dtype=float)
+    names = np.array([i.split(":", 1)[0] for i in known["ids"]])
+    out = {}
+    for name in sorted(set(names.tolist())):
+        idx = np.flatnonzero(names == name)
+        cov = []
+        for i in idx:
+            near = idx[ns.great_circle_km(known["lat"][i], known["lon"][i], known["lat"][idx], known["lon"][idx])
+                       <= LIST_COVER_KM + known["patch"][idx]]
+            hit = np.zeros(len(starts), dtype=bool)
+            for j in near:
+                hit |= ((starts <= known["end"][j] + KNOWN_TOL_DAYS)
+                        & (starts + LIST_COVER_SPAN >= known["start"][j] - KNOWN_TOL_DAYS))
+            cov.append(float(hit.mean()) if len(starts) else 1.0)
+        out[name] = {"entries": int(len(idx)), "coverage": float(np.median(cov)),
+                     "testable": bool(np.median(cov) < LIST_COVER_MAX)}
+    return out
+
+
+def testable_lists(known, cutoff_mjd):
+    """The compiled-list entries of testable lists only (a saturating list neither matches nor explains), and
+    the coverage table."""
+    cov = list_coverage(known, cutoff_mjd)
+    keep = np.array([cov[i.split(":", 1)[0]]["testable"] for i in known["ids"]], dtype=bool)
+    out = {k: (v[keep] if isinstance(v, np.ndarray) else [x for x, m in zip(v, keep) if m]) for k, v in known.items()}
+    return out, cov
 
 
 # ---------------------------------------------------------------------------
@@ -878,7 +920,23 @@ def chance_rates(d, refs, rng, draws=CHANCE_DRAWS):
     if st:
         ts = np.concatenate(st).astype(float)[None, :]
         fired |= ((ts >= s0 - STEP_QUAKE_BEFORE_DAYS) & (ts <= s1)).any(axis=1)
-    return {"p_std": p_std, "p_strict": p_strict, "p_quake": float(fired.mean())}
+    hits = np.zeros(draws)
+    for x in d["stations"]:
+        a = refs.steps1.get(x)
+        if a is not None and len(a):
+            a = np.asarray(a, float)[None, :]
+            hits += ((a >= s0) & (a <= s1)).any(axis=1)
+    p_equip = float((hits >= max(1, EQUIP_SHARE * len(d["stations"]))).mean())
+    es = [v for v in (d.get("edge_shift") or {}).values() if v is not None]
+    return {"p_std": p_std, "p_strict": p_strict, "p_quake": float(fired.mean()), "p_equip": p_equip,
+            "p_edge": (float(np.mean(es)) if es else None)}
+
+
+def equipment_share(stations, steps, lo, hi):
+    """Class equipment label: a listed equipment step inside [lo, hi] at no less than EQUIP_SHARE of the
+    footprint stations."""
+    n = sum(1 for x in stations if t2._steps_in([x], steps, lo, hi))
+    return bool(n > 0 and n >= EQUIP_SHARE * len(stations))
 
 
 def annotate_v2(dist, refs, seed=CHANCE_SEED):
@@ -890,6 +948,7 @@ def annotate_v2(dist, refs, seed=CHANCE_SEED):
         c = chance_rates(d, refs, rng)
         d["chance"] = c
         lab = dict(d["labels"])
+        lab["equipment"] = equipment_share(d["stations"], refs.steps1, d["lo"], d["hi"])
         if c is None:
             d["list_test"], d["list_p"], d["list_hit"] = "no record", None, None
         elif c["p_std"] <= SATURATION_P:
@@ -901,7 +960,15 @@ def annotate_v2(dist, refs, seed=CHANCE_SEED):
             d["strict_ids"] = ids
             d["list_test"] = "strict" if c["p_strict"] <= SATURATION_P else "saturating"
             d["list_p"], d["list_hit"] = c["p_strict"], bool(vol or sse)
-        d["cause_v2"] = primary_label(lab)
+        d["labels_v2"] = dict(lab)
+        d["cause_v2_raw"] = primary_label(lab)
+        chance = {"earthquake": None if c is None else c["p_quake"], "equipment": None if c is None else c["p_equip"],
+                  "edge_gap": None if c is None else c["p_edge"]}
+        bad = [k for k, p in chance.items() if p is None or p > SATURATION_P]
+        if d["list_test"] in ("saturating", "no record"):
+            bad += ["known_volcanic", "known_sse"]
+        d["untestable_labels"] = sorted(bad)
+        d["cause_v2"] = primary_label({k: (v and k not in bad) for k, v in lab.items()})
     return dist
 
 
@@ -925,10 +992,62 @@ def census_v2(dist, station_years=None):
             "contrast_present": bool(n and m - s >= max(CONTRAST_MIN, CONTRAST_SD * sd)),
             "earthquake_observed": int(sum(bool(d["labels"]["earthquake"]) for d in rec)),
             "earthquake_expected": round(sum(d["chance"]["p_quake"] for d in rec), 3),
-            "U_high": int(u), "station_years": station_years,
+            "U_high": int(u), "U_high_all_labels": int(sum(d.get("cause_v2_raw") == "unexplained" for d in high)),
+            "labels": {k: {"observed": int(sum(bool(d.get("labels_v2", {}).get(k)) for d in rec)),
+                           "chance": round(sum((d["chance"][pk] or 0.0) for d in rec), 3),
+                           "untestable": int(sum(k in d.get("untestable_labels", []) for d in high))}
+                       for k, pk in (("earthquake", "p_quake"), ("equipment", "p_equip"), ("edge_gap", "p_edge"))},
+            "station_years": station_years,
             "U_per_1000_sy": (1000.0 * u / station_years) if station_years else None,
             "causes_high": dict(collections.Counter(d.get("cause_v2") for d in high)),
             "list_tests": dict(collections.Counter(d.get("list_test") for d in high))}
+
+
+def control_events(quakes, spans, table):
+    """Earthquake positive control, from the catalogue and station metadata only: M >= CONTROL_MIN_MAG before
+    the limit, at least CONTROL_MIN_STATIONS stations with data (first <= t < end) within r(M) of the epicentre,
+    epicentre in a run tile that is blind."""
+    names, lat, lon, first, end = spans[:5]
+    q = quakes
+    out = []
+    for i in np.flatnonzero(q["mag"] >= CONTROL_MIN_MAG):
+        t, r = float(q["mjd"][i]), float(quake_radius_km(q["mag"][i]))
+        d = ns.great_circle_km(q["lat"][i], q["lon"][i], lat, lon)
+        n = int(((d <= r) & (first <= t) & (end > t)).sum())
+        tid = owner_tile(float(q["lat"][i]), float(q["lon"][i]))
+        row = table.get(tid, {})
+        if n >= CONTROL_MIN_STATIONS and row.get("run") and not row.get("not_blind"):
+            out.append({"mjd": t, "lat": float(q["lat"][i]), "lon": float(q["lon"][i]), "mag": float(q["mag"][i]),
+                        "radius_km": r, "stations": n, "tile": tid})
+    return out
+
+
+def quake_control(dist, events):
+    """Share of control earthquakes covered by a high-support episode (event time inside [lo, hi], a footprint
+    site within r(M)) against the share expected at random dates (each episode's start uniform over its record,
+    footprint and duration kept; analytic). Passes if hits - expected >= max(3, 2 sd)."""
+    high = [d for d in dist if high_support(d) and d.get("record")]
+    hits = exp = var = 0.0
+    rows = []
+    for e in events:
+        miss, hit = 1.0, False
+        for d in high:
+            if ns.great_circle_km(e["lat"], e["lon"], np.asarray(d["lat"]), np.asarray(d["lon"])).min() > e["radius_km"]:
+                continue
+            dur = d["hi"] - d["lo"]
+            g0, g1 = d["record"][0], d["record"][1] - dur
+            hit |= d["lo"] <= e["mjd"] <= d["hi"]
+            if g1 > g0:
+                miss *= 1.0 - max(0.0, min(e["mjd"], g1) - max(e["mjd"] - dur, g0)) / (g1 - g0)
+        p = 1.0 - miss
+        hits += hit
+        exp += p
+        var += p * (1.0 - p)
+        rows.append(dict(e, hit=bool(hit), p=p))
+    sd = math.sqrt(var)
+    return {"events": len(events), "hits": int(hits), "expected": round(exp, 3), "null_sd": round(sd, 3),
+            "share": (hits / len(events)) if events else None, "share_chance": (exp / len(events)) if events else None,
+            "passes": bool(events and hits - exp >= max(CONTRAST_MIN, CONTRAST_SD * sd)), "rows": rows}
 
 
 def density_stratum(stations_counted):
@@ -950,7 +1069,8 @@ def noise_census(dist, table):
         uq = sum(d.get("cause_v2") == "unexplained" for d in hq)
         ub = sum(d.get("cause_v2") == "unexplained" for d in hb)
         rate = (uq / sy_q) if sy_q else None
-        out[str(st)] = {"quiet_tiles": len(quiet), "quiet_sy": round(sy_q, 1), "quiet_U_high": int(uq),
+        out[str(st)] = {"statement": bool(sy_q >= QUIET_MIN_SY),
+                        "quiet_tiles": len(quiet), "quiet_sy": round(sy_q, 1), "quiet_U_high": int(uq),
                         "rate_per_1000_sy": (1000 * rate) if rate is not None else None,
                         "blind_tiles": len(blind), "blind_sy": round(sy_b, 1), "blind_U_high": int(ub),
                         "blind_expected": (rate * sy_b) if rate is not None else None}
@@ -994,7 +1114,7 @@ def lag30_kept(tile_results, c1res):
     return bool(unflagged >= t20.LAG30_MIN_UNFLAGGED_SHARE * len(rows) and c and c["judged"] and c["holds"])
 
 
-def evaluate(tile_results, refs, table=None, station_years=None):
+def evaluate(tile_results, refs, table=None, station_years=None, control=None):
     c1res = season_check(tile_results)
     census_lags = [lag for lag in PRIMARY_LAGS if c1res[lag]["holds"]]
     keep30 = lag30_kept(tile_results, c1res)
@@ -1025,6 +1145,8 @@ def evaluate(tile_results, refs, table=None, station_years=None):
     return {"season_check": c1res, "census_lags": census_lags, "lag30_kept": keep30,
             "census_v2": census_v2(dist, station_years), "census_v2_blind": census_v2(blind, sy_blind),
             "noise": noise_census(dist, table) if table else None,
+            "quake_control": quake_control(dist, control) if control is not None else None,
+            "list_coverage": refs.list_coverage,
             "moved_span_census": census(dist), "label_rates": label_rates(dist),
             "per_lag": per_lag, "tiles": tiles_out,
             "catalogue": sorted(dist, key=lambda d: (not high_support(d), -d["peak_over_u"], d["first"]))}
@@ -1228,7 +1350,8 @@ def _run(run_log, resume=False):
             results[tid] = json.load(f)
     with lock_cutoff():
         refs = Refs.load(lock.LOCK_MJD)
-        ev = evaluate(results, refs, tab)
+        control = control_events(refs.quakes, t2.read_station_spans(runner.QUALITY), tab)
+        ev = evaluate(results, refs, tab, control=control)
     summary = summary_text("T021 Line A variant P, global census (stage A); gate HEAD %s, code %s, P %s" % (
         token.head, reg["code_commit"], P_COMMIT[:7]), dict(seconds), ev)
     text = json.dumps({"gate": token.as_dict(), "code_commit": reg["code_commit"], "p_commit": P_COMMIT,
@@ -1241,6 +1364,91 @@ def _run(run_log, resume=False):
     lk.write_new(os.path.join(OUT, "T021_results.json"), text)
     lk.write_new(os.path.join(OUT, "T021_summary.txt"), summary)
     progress.close()
+    print(summary, end="", flush=True)
+    return info
+
+
+# ---------------------------------------------------------------------------
+# confirmation of the census contrast (registered, before the global run)
+# ---------------------------------------------------------------------------
+
+CONFIRM_OUT = os.path.join("D:" + os.sep, "Faultline", "runs", "T021_confirm")
+CONFIRM_LOG = os.path.join("D:" + os.sep, "Faultline", "runs", "T021_confirm.runlog.jsonl")
+CONFIRM_REGIONS = ("boso", "hikurangi")             # pooled; out-of-sample for the census settings, not blind for P
+CONFIRM_MIN_TESTABLE = 5
+
+
+def confirm_verdict(c):
+    if c["testable"] < CONFIRM_MIN_TESTABLE:
+        return "not testable"
+    return "contrast confirmed" if c["contrast_present"] else "contrast not confirmed"
+
+
+def cmd_confirm(a):
+    run_log = lk.RunLog(CONFIRM_LOG)
+    _, head, _ = lk._git(REPO, "rev-parse", "HEAD")
+    run_log.append("invoked", head=head, argv=sys.argv[1:])
+    try:
+        info = _confirm(run_log)
+    except lk.GateError as e:
+        run_log.append("refused", head=head, error=str(e), empty_output_removed=lk.release_output(run_log))
+        raise
+    except BaseException as e:
+        run_log.append("error", head=head, error="%s: %s" % (type(e).__name__, e),
+                       empty_output_removed=lk.release_output(run_log))
+        raise
+    return info
+
+
+def _confirm(run_log):
+    """Station and network stage (P, data before 2019) on the T020 boxes of Boso and Hikurangi with T020's K
+    and passes, ranking, attribution and the census v2 pooled over both regions; one run."""
+    for rel in (PREREG_MD, PREREG_INPUTS):
+        if not os.path.exists(os.path.join(REPO, rel)):
+            raise lk.GateError("%s does not exist" % rel)
+    with open(os.path.join(REPO, PREREG_INPUTS), encoding="utf-8") as f:
+        reg = json.load(f)
+    if "code_commit" not in reg:
+        raise lk.GateError("the inputs file names no code commit")
+    token = lk.git_gate(REPO, [PREREG_MD, PREREG_INPUTS], code_commit=reg["code_commit"], require_remote=True)
+    t20.check_p_frozen(reg["code_commit"])
+    verify_inputs(reg)
+    with open(t20.K_FILE, encoding="utf-8") as f:
+        kv = json.load(f)["regions"]
+    lk.claim_output(CONFIRM_OUT, run_log)
+    run_log.append("gate_passed", gate=token.as_dict(), code_commit=reg["code_commit"])
+    per, cats, seconds = {}, [], {}
+    with lock_cutoff():
+        refs = Refs.load(lock.LOCK_MJD)
+        for region in CONFIRM_REGIONS:
+            t0 = time.time()
+            st, nw = t20.stage_commands(region, out=CONFIRM_OUT)
+            t20._subprocess(st, os.path.join(CONFIRM_OUT, "%s_station.log" % region))
+            t20._subprocess(nw, os.path.join(CONFIRM_OUT, "%s_network.log" % region))
+            box = t20.REGIONS[region]
+            res = rank_tile(token, region, box, box, int(kv[region]["K"]), tuple(t20.PASSES[region]),
+                            os.path.join(CONFIRM_OUT, region, "station", "d2"),
+                            os.path.join(CONFIRM_OUT, region, "network"))
+            res = json.loads(json.dumps(res, default=runner._json_default))
+            shutil.rmtree(os.path.join(CONFIRM_OUT, region))           # stage outputs; the ranking is kept
+            ev = evaluate({region: res}, refs, station_years=float(kv[region]["station_years"]))
+            per[region] = ev
+            cats += ev["catalogue"]
+            seconds[region] = round(time.time() - t0, 1)
+    pooled = census_v2(cats)
+    verdict = confirm_verdict(pooled)
+    lines = ["T021 confirmation (Boso and Hikurangi pooled, data before 2019); gate HEAD %s, code %s; seconds %s"
+             % (token.head, reg["code_commit"], seconds), "VERDICT: %s" % verdict, "pooled: " + _v2_line(pooled)]
+    lines += ["%s: %s" % (r, _v2_line(per[r]["census_v2"])) for r in CONFIRM_REGIONS]
+    summary = "\n".join(lines) + "\n"
+    text = json.dumps({"gate": token.as_dict(), "code_commit": reg["code_commit"], "verdict": verdict,
+                       "pooled": pooled, "regions": per, "seconds": seconds}, indent=1, default=runner._json_default)
+    info = {"out": CONFIRM_OUT, "verdict": verdict,
+            "results_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "summary_sha256": hashlib.sha256(summary.encode("utf-8")).hexdigest()}
+    run_log.append("result", **info)                   # the result line precedes the result files
+    lk.write_new(os.path.join(CONFIRM_OUT, "T021_confirm_results.json"), text)
+    lk.write_new(os.path.join(CONFIRM_OUT, "T021_confirm_summary.txt"), summary)
     print(summary, end="", flush=True)
     return info
 
@@ -1263,12 +1471,15 @@ def _census_line(c):
 def _v2_line(c):
     return ("distinct %d, high %d (no record %d, list saturating %d; tests %s); list precision %s against chance "
             "%s: excess %s (null sd %s), matched %d expected %s -> contrast %s; earthquake %d expected %s; "
-            "unexplained %d (%s per 1000 SY of %s); causes %s" % (
+            "unexplained by a testable label %d (%s per 1000 SY of %s; by any label %d); labels observed/chance/"
+            "untestable %s; causes %s" % (
                 c["distinct"], c["high"], c["no_record"], c["saturating"], c["list_tests"], _f(c["precision"], 3),
                 _f(c["precision_chance"], 3), _f(c["precision_excess"], 3), _f(c["null_sd"], 3), c["matched"],
                 _f(c["expected"], 1), "PRESENT" if c["contrast_present"] else "absent", c["earthquake_observed"],
                 _f(c["earthquake_expected"], 1), c["U_high"], _f(c["U_per_1000_sy"]),
-                _f(c["station_years"], 0), ",".join("%s %d" % kv for kv in sorted(c["causes_high"].items()))))
+                _f(c["station_years"], 0), c["U_high_all_labels"],
+                " ".join("%s %d/%.1f/%d" % (k, v["observed"], v["chance"], v["untestable"])
+                         for k, v in c["labels"].items()), ",".join("%s %d" % kv for kv in sorted(c["causes_high"].items()))))
 
 
 def summary_text(title, seconds, ev):
@@ -1281,10 +1492,20 @@ def summary_text(title, seconds, ev):
          "CENSUS v2 (high-support class): " + _v2_line(ev["census_v2"]),
          "  blind tiles only: " + _v2_line(ev["census_v2_blind"])]
     for st, v in (ev.get("noise") or {}).items():
-        L.append("  noise, density stratum %s: quiet tiles %d, SY %.0f, U_high %d, rate/1000 SY %s; blind non-quiet "
-                 "tiles %d, SY %.0f, U_high %d against %s" % (st, v["quiet_tiles"], v["quiet_sy"], v["quiet_U_high"],
+        L.append("  noise, density stratum %s (%s): quiet tiles %d, SY %.0f, U_high %d, rate/1000 SY %s; blind non-quiet "
+                 "tiles %d, SY %.0f, U_high %d against %s" % (st, "statement" if v["statement"] else "no statement: quiet SY "
+                                                             "below %g" % QUIET_MIN_SY, v["quiet_tiles"], v["quiet_sy"], v["quiet_U_high"],
                                                              _f(v["rate_per_1000_sy"]), v["blind_tiles"], v["blind_sy"],
                                                              v["blind_U_high"], _f(v["blind_expected"], 1)))
+    qc = ev.get("quake_control")
+    if qc is not None:
+        L.append("earthquake positive control (blind tiles, M >= %g, >= %d stations in r(M)): %d events, covered %d "
+                 "against %s at random dates (null sd %s) -> %s" % (
+                     CONTROL_MIN_MAG, CONTROL_MIN_STATIONS, qc["events"], qc["hits"], _f(qc["expected"], 1),
+                     _f(qc["null_sd"], 2), "PASSES" if qc["passes"] else "fails"))
+    L.append("lists: %s" % "; ".join("%s %d entries coverage %.2f %s" % (k, v["entries"], v["coverage"],
+                                                                         "testable" if v["testable"] else "UNTESTABLE")
+                                      for k, v in sorted((ev.get("list_coverage") or {}).items())))
     L.append("moved-span census (described; edge_gap chance): " + _census_line(ev["moved_span_census"]))
     L.append("label rates (all episodes / census episodes / same at moved spans / on listed events):")
     for name, v in ev["label_rates"].items():
@@ -1414,6 +1635,7 @@ def main(argv=None):
     p.add_argument("--path", default=PREREG_INPUTS)
     p = sub.add_parser("run")
     p.add_argument("--resume", action="store_true")
+    sub.add_parser("confirm")
     p = sub.add_parser("smoke")
     p.add_argument("--region", default="cascadia")
     p.add_argument("--station-d2")
@@ -1423,7 +1645,7 @@ def main(argv=None):
     sub.add_parser("estimate")
     a = ap.parse_args(argv)
     return {"tiles": cmd_tiles, "inputs": cmd_inputs, "run": cmd_run, "smoke": cmd_smoke,
-            "estimate": cmd_estimate}[a.cmd](a)
+            "estimate": cmd_estimate, "confirm": cmd_confirm}[a.cmd](a)
 
 
 if __name__ == "__main__":

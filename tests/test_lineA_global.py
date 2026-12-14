@@ -302,6 +302,9 @@ class TestCensusV2(unittest.TestCase):
         self.assertEqual(c["U_high"], 4)
         self.assertAlmostEqual(c["U_per_1000_sy"], 8.0)
         self.assertEqual(G.census_v2(d)["U_per_1000_sy"], None)
+        line = G._v2_line(c)
+        self.assertIn("by any label", line)
+        self.assertIn("earthquake 0/", line)
         # one long list entry over the whole record: the standard match saturates, the strict match decides
         k2 = {"start": np.array([float(mjd("2004-01-01"))]), "end": np.array([float(mjd("2016-01-01"))]),
               "lat": np.array([10.0]), "lon": np.array([10.0]), "patch": np.array([0.0]),
@@ -312,7 +315,58 @@ class TestCensusV2(unittest.TestCase):
         self.assertEqual(d2[0]["list_test"], "saturating")
         c2 = G.census_v2(d2)
         self.assertEqual((c2["saturating"], c2["testable"], c2["contrast_present"]), (1, 0, False))
-        self.assertEqual(d2[0]["cause_v2"], "known_sse")          # the strict match still labels it
+        self.assertEqual(d2[0]["cause_v2_raw"], "known_sse")      # the strict match labels it ...
+        self.assertEqual(d2[0]["cause_v2"], "unexplained")        # ... but a saturating list explains nothing
+        self.assertEqual(c2["U_high_all_labels"], 0)
+
+    def test_labels_at_chance_do_not_explain(self):
+        t0 = mjd("2010-06-01")
+        rec = [mjd("2009-01-01"), mjd("2012-01-01")]
+        many = {"S%d" % i: np.array([mjd("2009-%02d-01" % (1 + m)) for m in range(12)] +
+                                    [mjd("2010-%02d-01" % (1 + m)) for m in range(12)] +
+                                    [mjd("2011-%02d-01" % (1 + m)) for m in range(12)], dtype=np.int64)
+                for i in range(2)}
+        eps = [dict(ep(t0, t0 + 20, [10.0, 10.1], [10.0, 10.0], lag=g, stations=["S0", "S1"]), record=rec)
+               for g in (3, 7, 14)]
+        refs = empty_refs(steps1=many)
+        d = G.annotate_v2(G.attribute(G.distinct_from(eps, [[0, 1, 2]]), refs), refs)[0]
+        self.assertTrue(d["labels_v2"]["equipment"])
+        self.assertGreater(d["chance"]["p_equip"], 0.3)
+        self.assertIn("equipment", d["untestable_labels"])
+        self.assertEqual((d["cause_v2_raw"], d["cause_v2"]), ("equipment", "unexplained"))
+        one = {"S0": np.array([t0 + 3], dtype=np.int64)}            # one step at one of two stations: share 0.5
+        refs1 = empty_refs(steps1=one)
+        d1 = G.annotate_v2(G.attribute(G.distinct_from(eps, [[0, 1, 2]]), refs1), refs1)[0]
+        self.assertEqual(d1["cause_v2"], "equipment")
+        self.assertLess(d1["chance"]["p_equip"], 0.3)
+        self.assertFalse(G.equipment_share(["S0", "S1", "S2"], one, t0, t0 + 20))   # 1 of 3
+        c = G.census_v2([d])
+        self.assertEqual((c["U_high"], c["U_high_all_labels"]), (1, 0))
+        self.assertEqual(c["labels"]["equipment"]["untestable"], 1)
+
+    def test_edge_chance_from_shifts(self):
+        es = {str(y): (y > 0) for y in G.SHIFT_YEARS}
+        e = dict(ep(1000, 1010, [10.0], [10.0], lag=3, edge_shift=es), record=[0, 4000])
+        d = G.distinct_from([e], [[0]])[0]
+        self.assertAlmostEqual(G.chance_rates(d, empty_refs(), np.random.default_rng(1))["p_edge"], 0.5)
+        d["edge_shift"] = {str(y): None for y in G.SHIFT_YEARS}
+        self.assertIsNone(G.chance_rates(d, empty_refs(), np.random.default_rng(1))["p_edge"])
+
+    def test_list_coverage(self):
+        lock = mjd("2019-01-01")
+        dense = [mjd("2000-03-01") + 60 * i for i in range(110)]
+        sparse = [mjd("2003-01-01") + 1000 * i for i in range(5)]
+        k = {"start": np.array([float(x) for x in dense + sparse]),
+             "end": np.array([float(x + 5) for x in dense + sparse]),
+             "lat": np.array([0.0] * 110 + [30.0] * 5), "lon": np.zeros(115), "patch": np.zeros(115),
+             "volcanic": np.zeros(115, bool), "ids": ["jp:%d" % i for i in range(110)] + ["bo:%d" % i for i in range(5)]}
+        cov = G.list_coverage(k, lock)
+        self.assertFalse(cov["jp"]["testable"])
+        self.assertTrue(cov["bo"]["testable"])
+        self.assertAlmostEqual(cov["bo"]["coverage"], 5 * 105 / 6849, delta=0.005)
+        kept, _ = G.testable_lists(k, lock)
+        self.assertEqual(kept["ids"], ["bo:%d" % i for i in range(5)])
+        self.assertEqual(len(kept["start"]), 5)
 
     def test_quiet_tile(self):
         ext = [40.0, 50.0, 0.0, 10.0]
@@ -322,6 +376,28 @@ class TestCensusV2(unittest.TestCase):
         self.assertTrue(G.quiet_tile(ext, (np.array([52.0]), np.array([5.0])), none))        # 222 km
         self.assertFalse(G.quiet_tile(ext, none, (np.array([45.0]), np.array([5.0]))))
         self.assertFalse(G.quiet_tile([60.0, 70.0, -180.0, 180.0], (np.array([71.0]), np.array([33.0])), none))
+
+    def test_quake_control(self):
+        q = {"mjd": np.array([1000.0, 2000.0, 3000.0]), "lat": np.array([0.0, 0.0, 40.0]),
+             "lon": np.array([0.0, 0.0, 0.0]), "mag": np.array([6.6, 6.0, 7.0])}
+        spans = (np.array(["A%d" % i for i in range(20)] + ["B"]), np.r_[np.zeros(20), 40.0], np.zeros(21),
+                 np.zeros(21), np.full(21, 5000.0))
+        t0 = G.owner_tile(0.0, 0.0)
+        table = {t0: {"run": True}, G.owner_tile(40.0, 0.0): {"run": True}}
+        ev = G.control_events(q, spans, table)
+        self.assertEqual([e["mjd"] for e in ev], [1000.0])            # M 6.0 too small; M 7.0 has 1 station
+        table[t0]["not_blind"] = ["x"]
+        self.assertEqual(G.control_events(q, spans, table), [])
+        e = ev[0]
+        d = G.distinct_from([dict(ep(990, 1010, [0.5], [0.0], lag=g), record=[0, 10000]) for g in (3, 7, 14)],
+                            [[0, 1, 2]])[0]
+        c = G.quake_control([d], [e])
+        dur = d["hi"] - d["lo"]
+        self.assertEqual(c["hits"], 1)
+        self.assertAlmostEqual(c["expected"], dur / (10000 - dur), places=3)
+        self.assertFalse(c["passes"])                                 # one event cannot pass max(3, 2 sd)
+        far = dict(d, lat=[5.0])
+        self.assertEqual(G.quake_control([far], [e])["hits"], 0)
 
     def test_noise_census(self):
         table = {"q": {"run": True, "quiet": True, "stations_counted": 30, "station_years": 1000.0},
@@ -338,6 +414,7 @@ class TestCensusV2(unittest.TestCase):
         self.assertEqual((n["quiet_U_high"], n["blind_U_high"]), (1, 1))
         self.assertAlmostEqual(n["rate_per_1000_sy"], 1.0)
         self.assertAlmostEqual(n["blind_expected"], 3.0)
+        self.assertFalse(n["statement"])                              # 1000 quiet SY < 3000
 
 
 class TestFlags(unittest.TestCase):
@@ -366,6 +443,18 @@ class TestGateAndSmoke(unittest.TestCase):
             with mock.patch.object(G, "PREREG_MD", "prereg/not_there.md"):
                 with self.assertRaises(lk.GateError):
                     G._run(log)
+
+    def test_confirm_refuses_without_preregistration(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = lk.RunLog(os.path.join(d, "r.jsonl"))
+            with mock.patch.object(G, "PREREG_MD", "prereg/not_there.md"):
+                with self.assertRaises(lk.GateError):
+                    G._confirm(log)
+
+    def test_confirm_verdict(self):
+        self.assertEqual(G.confirm_verdict({"testable": 4, "contrast_present": True}), "not testable")
+        self.assertEqual(G.confirm_verdict({"testable": 20, "contrast_present": True}), "contrast confirmed")
+        self.assertEqual(G.confirm_verdict({"testable": 20, "contrast_present": False}), "contrast not confirmed")
 
     def test_smoke_only_on_tuning_regions(self):
         a = mock.Mock(region="boso", station_d2=None, network=None, out=None)
