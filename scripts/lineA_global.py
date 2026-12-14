@@ -1,0 +1,1194 @@
+"""Line A variant P over the whole network, data before 2019-01-01: the global
+census (stage A of plan step 2).
+
+Variant P (decision D025; frozen at P_COMMIT, the run refuses otherwise) is
+applied unchanged to every part of the network, in overlapping tiles. Only the
+tiling, the ownership of episodes, the attribution to known causes and the
+census are new; they read P's top-K episodes and do not change them.
+
+Tiling
+  Core tiles are bands of CORE_DEG degrees of latitude, each cut into
+  round(360 cos(phi) / CORE_DEG) equal pieces of longitude, phi the band edge
+  nearest the equator. P runs on the extended tile: the core widened by
+  MARGIN_DEG of latitude and MARGIN_DEG / cos(phi') of longitude (phi' the
+  extended edge furthest from the equator), exactly as on a T020 region: the
+  station stage on the stations within 2800 km of the extended box, the
+  network stage with `--region` = the extended box, the tier-2 ranking at the
+  extended box's K (K = max(10, round(SY / 100))). A tile runs if its
+  extended box holds at least MIN_TILE_STATIONS stations with three or more
+  years of data and its core holds at least one station. An episode belongs to
+  the tile whose core holds the mean position of its footprint sites; the
+  others are dropped. Episodes of neighbouring tiles that describe the same
+  movement are joined in the census (distinct episodes).
+
+Subcommands
+  tiles     write the tile table (experiments/T021_global/tiles.json) from the
+            station quality table (metadata only: positions, dates and day
+            counts before 2019-01-01): boxes, K, passes, counts and the sha256
+            of every tile's station list.
+  inputs    write the inputs file of the pre-registration.
+  run       the gated run (refuses unless the pre-registration files are
+            committed and pushed, the code equals the registered commit, P's
+            modules equal P_COMMIT, the tile table matches the quality table,
+            every registered setting and file matches, enough disk is free and
+            the run log holds no result). Per tile: station stage, network
+            stage, ranking (overlapped with the next tile's station stage),
+            the tile's result file, then the tile's fields are deleted.
+            `--resume` continues an interrupted run of the same code commit,
+            keeping the tile results whose sha256 the run log records.
+            Then the evaluation: stream flags, season check, lag-30 rule,
+            distinct episodes, attribution, chance counts, census, map.
+  smoke     ranking, attribution and census on ONE TUNING region (data before
+            2018-01-01), reusing existing station-stage and network-stage
+            output of P; for timing and for the label rates on tuning data.
+  estimate  run time and disk estimate from the tile table and measured rates.
+
+Locked hold-out: no station data dated 2019-01-01 or later are read (the
+station stage reads through `faultline.lock` with `--end 2019-01-01`; the
+network stage and the ranking refuse grids that reach that day). The tier-2
+date limit is raised to exactly 2019-01-01 inside `lock_cutoff`, never further.
+The earthquake catalogue is read through `faultline.lock.read_catalogue_prelock`
+(reading stops at the first row dated 2019-01-01 or later) and cut again at
+the caller's limit; known-event rows starting on or after the limit are
+skipped by the tier-2 reader.
+"""
+import argparse
+import collections
+import contextlib
+import datetime as dt
+import hashlib
+import json
+import math
+import multiprocessing
+import os
+import shutil
+import sys
+import time
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.normpath(os.path.join(HERE, ".."))
+sys.path.insert(0, os.path.join(REPO, "src"))
+sys.path.insert(0, HERE)
+from faultline import lineb_look as lk  # noqa: E402
+from faultline import lock  # noqa: E402
+from faultline import network_stage as ns  # noqa: E402
+from faultline import tier2 as t2  # noqa: E402
+from faultline.io_ngl import date_to_mjd  # noqa: E402
+import lineA_tier2 as runner  # noqa: E402   (network-run reader, ring configuration, steps and quality paths)
+import lineA_T019 as t19  # noqa: E402   (P's options and network flags)
+import lineA_T020 as t20  # noqa: E402   (stage commands, gate helpers, coverage, season check)
+
+PREREG_MD = "prereg/T021_global_census.md"
+PREREG_INPUTS = "prereg/T021_inputs.json"
+P_COMMIT = t20.P_COMMIT
+P_FROZEN_PATHS = t20.P_FROZEN_PATHS
+EXPERIMENT = os.path.join(REPO, "experiments", "T021_global")
+TILE_FILE = os.path.join(EXPERIMENT, "tiles.json")
+OUT = r"D:\Faultline\runs\T021_global"
+RUN_LOG = r"D:\Faultline\runs\T021_global.runlog.jsonl"
+SMOKE_ROOT = r"D:\Faultline\runs\T021_smoke"
+END_DATE = "2019-01-01"
+DISK_MIN_GB = 30.0               # largest tile: about 4.5 GB station + 11 GB network output, plus the next station stage
+
+COMCAT_CSV = r"D:\Faultline\raw\catalogs\comcat\comcat_M5_19940101_20261212_retr20261212T011518Z.csv"
+COMCAT_META = r"D:\Faultline\raw\catalogs\comcat\comcat_M5_19940101_20261212_retr20261212T011518Z.json"
+KNOWN_LISTS = {"cascadia": r"D:\Faultline\raw\catalogues\T018\cascadia.csv",
+               "hawaii": r"D:\Faultline\raw\catalogues\T018\hawaii.csv",
+               "swjapan": r"D:\Faultline\raw\catalogues\T018\swjapan.csv",
+               "guerrero_oaxaca": r"D:\Faultline\raw\catalogues\T020\guerrero_oaxaca.csv",
+               "hikurangi": r"D:\Faultline\raw\catalogues\T020\hikurangi.csv",
+               "boso": r"D:\Faultline\raw\catalogues\T020\boso.csv"}
+VOLCANIC_KINDS = ("eruption", "intrusion", "summit_deflation", "summit_inflation_onset")
+NOT_BLIND = dict(t2.REGIONS, **t20.REGIONS)       # tuning and T020 regions: their tiles are marked, never blind
+
+CORE_DEG = 6.0
+MARGIN_DEG = 2.5
+MIN_TILE_STATIONS = 10
+LAGS = t20.LAGS                                   # 3, 7, 14, 30
+PRIMARY_LAGS = t20.PRIMARY_LAGS                   # 3, 7, 14
+OPTIONS_P = t20.OPTIONS_P
+NETWORK_FLAGS_P = t20.NETWORK_FLAGS_P
+CAP = t20.CAP
+
+# stream flags (T020 rules without the list-based saturation flag)
+COVER_NORM_MAX = t20.COVER_NORM_MAX
+ABOVE_CAP_MAX = t20.ABOVE_CAP_MAX
+TILE_FLAGGED_MAX_SHARE = 0.5                      # above: the tile is not covered at that lag
+
+# attribution
+JOIN_KM = t2.MATCH_KM
+QUAKE_MIN_MAG = 5.0
+QUAKE_RADIUS_A, QUAKE_RADIUS_B = 0.5, 0.79        # co-seismic radius 10^(a M - b) km
+POST_RADIUS_FACTOR = 1.0
+POST_DAYS = ((8.0, 365), (7.0, 90), (6.0, 30))       # (minimum magnitude, days after the origin)
+STEP_QUAKE_BEFORE_DAYS = 30
+KNOWN_TOL_DAYS = t2.CATALOGUE_TOL_DAYS
+EDGE_GAP_SHARE = 0.5
+SEASON_KM = 300.0
+SEASON_DAYS = t2.SEASON_DAYS
+SEASON_ALPHA = 0.01
+LABEL_ORDER = ("known_volcanic", "known_sse", "earthquake", "equipment", "edge_gap", "common_mode", "seasonal")
+DATED_LABELS = ("known_volcanic", "known_sse", "earthquake", "equipment", "edge_gap")
+SHIFT_YEARS = t2.SHIFT_YEARS
+SHIFT_MIN_USABLE = 6
+SHIFT_MIN_PRESENT = 0.5
+
+ATTRIBUTION = {
+    "unit": "distinct episode (owned top-K episodes of unflagged streams joined where their detection spans "
+            "overlap in time and two footprint sites lie within 100 km); its matching span is the union of "
+            "its members' [first - 1.5 lag, last + 1.5 lag]",
+    "order": list(LABEL_ORDER),
+    "known_volcanic": "an entry of the compiled lists with kind in %s overlaps the span (dates widened by %d days) "
+                      "and lies within 100 km + patch_km of a footprint site" % (list(VOLCANIC_KINDS), KNOWN_TOL_DAYS),
+    "known_sse": "the same for every other entry (location-weak entries are not used)",
+    "earthquake": "a ComCat event (M >= %.1f, type earthquake) with origin inside the span within 10^(%.2f M - %.2f) "
+                  "km of a footprint site (co-seismic), or with origin up to D(M) days before the span within %.0f "
+                  "times that distance (post-seismic; (minimum M, D) = %s), or an NGL code-2 step at a footprint "
+                  "station from "
+                  "%d days before the span to its end" % (QUAKE_MIN_MAG, QUAKE_RADIUS_A, QUAKE_RADIUS_B,
+                                                          POST_RADIUS_FACTOR, POST_DAYS, STEP_QUAKE_BEFORE_DAYS),
+    "equipment": "an NGL code-1 step at a footprint station inside the span",
+    "edge_gap": "a member has a footprint site whose first or last valid grid time lies inside the member's "
+                "span, or at least %g of its footprint sites have a run of invalid grid times longer than the lag "
+                "inside the span" % EDGE_GAP_SHARE,
+    "common_mode": "the episode has no pass-B member and every pass-A member with the label defined carries "
+                   "tier-2's common-mode label (no pass-B detection above u_k within 100 km in the span)",
+    "seasonal": "of the n other distinct episodes of the same list within %.0f km that peak in other calendar "
+                "years, k peak within %d days of its day of the year, and P(X >= k) < %g for X binomial "
+                "(n, %d / 365.25)" % (SEASON_KM, SEASON_DAYS, SEASON_ALPHA, 2 * SEASON_DAYS + 1),
+    "loading": "not checked in stage A (no amplitude in mm is attached to an episode); part of the follow-up",
+    "unexplained": "none of the labels applies",
+}
+CENSUS = {
+    "primary_list": "distinct episodes joined over lags 3, 7 and 14 (a lag that fails the season check is left "
+                    "out), all unflagged streams of both passes and neighbourhoods, all tiles",
+    "statistic": "U = the number of distinct episodes without a label; E = the sum over the episodes of the share "
+                 "of usable whole-year shifts (-5..+5) at which the dated labels (%s), re-evaluated with the "
+                 "episode's span moved by the shift, leave it without a label (common_mode and seasonal kept as "
+                 "observed); a shift is usable if, for every member, the moved span lies inside the grid and at least "
+                 "max(3, half) of its footprint sites have a valid grid time inside it (edge_gap is then judged on "
+                 "those sites); "
+                 "episodes with fewer than %d usable shifts are counted but left out of U and E. Reported: U, E, "
+                 "U / E, and per shift the paired counts (observed and moved, same episodes)"
+                 % (", ".join(DATED_LABELS), SHIFT_MIN_USABLE),
+    "reading": "U / E below 1: the labels attach more often than at chance; U itself is not a count of new "
+               "phenomena: top K is always filled and there is no false-alarm level",
+    "secondary": "the same per lag (3, 7, 14; lag 30 only if kept) and per owner tile, described only",
+}
+
+
+# ---------------------------------------------------------------------------
+# tiling (pure)
+# ---------------------------------------------------------------------------
+
+def _wrap(lon):
+    return (float(lon) + 180.0) % 360.0 - 180.0
+
+
+def band_layout(core=CORE_DEG):
+    """[(lat0, lat1, n_lon)] of the latitude bands."""
+    nb = int(round(180.0 / core))
+    out = []
+    for i in range(nb):
+        la0 = -90.0 + i * core
+        la1 = min(90.0, la0 + core)
+        c = math.cos(math.radians(min(abs(la0), abs(la1)) if la0 * la1 > 0 else 0.0))
+        out.append((la0, la1, max(1, int(round(360.0 * c / core)))))
+    return out
+
+
+def tiles(core=CORE_DEG, margin=MARGIN_DEG):
+    """Ordered dict id -> {"core": box, "ext": box}; boxes (lat0, lat1, lon0, lon1), lon0 > lon1 across the
+    date line, (-180, 180) for a whole band."""
+    out = collections.OrderedDict()
+    for i, (la0, la1, n) in enumerate(band_layout(core)):
+        w = 360.0 / n
+        e0, e1 = max(-90.0, la0 - margin), min(90.0, la1 + margin)
+        m = margin / math.cos(math.radians(min(89.0, max(abs(e0), abs(e1)))))
+        for j in range(n):
+            lo0 = -180.0 + j * w
+            if n == 1:
+                cb, eb = (la0, la1, -180.0, 180.0), (e0, e1, -180.0, 180.0)
+            else:
+                cb = (la0, la1, round(lo0, 6), round(lo0 + w, 6))
+                eb = ((e0, e1, -180.0, 180.0) if w + 2 * m >= 360.0
+                      else (e0, e1, round(_wrap(lo0 - m), 6), round(_wrap(lo0 + w + m), 6)))
+            out["b%02d_%03d" % (i, j)] = {"core": cb, "ext": eb}
+    return out
+
+
+def in_box(lat, lon, box):
+    """ns.in_box with a whole-band box (-180, 180) taken as every longitude."""
+    if box[2] == -180.0 and box[3] == 180.0:
+        lat = np.asarray(lat, dtype=np.float64)
+        return (lat >= box[0]) & (lat <= box[1])
+    return ns.in_box(lat, lon, box)
+
+
+def owner_tile(lat, lon, core=CORE_DEG):
+    """The id of the core tile that holds a point (half-open cells, so exactly one)."""
+    layout = band_layout(core)
+    i = min(len(layout) - 1, max(0, int(math.floor((lat + 90.0) / core))))
+    n = layout[i][2]
+    j = min(n - 1, max(0, int(math.floor((_wrap(lon) + 180.0) / (360.0 / n)))))
+    return "b%02d_%03d" % (i, j)
+
+
+def centroid(lat, lon):
+    """Mean position (degrees) of points on the sphere."""
+    v = t2._unit_vectors(np.asarray(lat, dtype=float), np.asarray(lon, dtype=float)).mean(axis=0)
+    v = v / np.linalg.norm(v)
+    return float(math.degrees(math.asin(max(-1.0, min(1.0, v[2]))))), float(math.degrees(math.atan2(v[1], v[0])))
+
+
+def box_overlaps(a, b):
+    """True if two boxes share area (both may cross the date line)."""
+    if a[0] > b[1] or b[0] > a[1]:
+        return False
+
+    def spans(bx):
+        if bx[2] == -180.0 and bx[3] == 180.0:
+            return [(-180.0, 180.0)]
+        lo0, lo1 = _wrap(bx[2]), _wrap(bx[3])
+        return [(lo0, lo1)] if lo0 <= lo1 else [(lo0, 180.0), (-180.0, lo1)]
+    return any(p0 <= q1 and q0 <= p1 for p0, p1 in spans(a) for q0, q1 in spans(b))
+
+
+def box_text(box):
+    return ",".join("%g" % x for x in box)
+
+
+# ---------------------------------------------------------------------------
+# tile table (metadata only)
+# ---------------------------------------------------------------------------
+
+@contextlib.contextmanager
+def lock_cutoff():
+    with t20.lock_cutoff():
+        yield
+
+
+def list_text(tid, ext, stations):
+    return ("# T021 %s: stations with data before %s within %g km of the box %s\n"
+            % (tid, END_DATE, t2.BUFFER_KM, box_text(ext))) + "\n".join(stations) + "\n"
+
+
+def tile_table(quality):
+    """Every tile with stations: boxes, counts, K, passes, the station list (sha256) and the regions it is not
+    blind to; tiles below the station minimum are listed with the reason."""
+    with lock_cutoff():
+        names, lat, lon, first, end, years = t2.read_station_spans(quality)
+        out, lists = collections.OrderedDict(), {}
+        for tid, b in tiles().items():
+            core_n = int(in_box(lat, lon, b["core"]).sum())
+            if core_n == 0:
+                continue
+            ext = b["ext"]
+            inside = in_box(lat, lon, ext) & ((end - first) >= t2.MIN_YEARS * 365)
+            sy = float(years[inside].sum())
+            row = {"core": list(b["core"]), "ext": list(ext), "core_stations": core_n,
+                   "stations_counted": int(inside.sum()), "station_years": round(sy, 3), "K": t2.k_rule(sy),
+                   "not_blind": sorted(r for r, bx in NOT_BLIND.items() if box_overlaps(ext, bx))}
+            if row["stations_counted"] < MIN_TILE_STATIONS:
+                row["run"] = False
+                row["reason"] = "fewer than %d stations with 3 years in the extended box" % MIN_TILE_STATIONS
+            else:
+                d = (_band_distance_km(lat, ext) if ext[2] == -180.0 and ext[3] == 180.0
+                     else t2.km_to_box(lat, lon, ext))
+                st = sorted(names[d <= t2.BUFFER_KM].tolist())
+                ring = int(((d > t20.RING_KM[0]) & (d <= t20.RING_KM[1])).sum())
+                text = list_text(tid, ext, st)
+                lists[tid] = text
+                row.update(run=True, input_stations=len(st), ring_stations_400_1500_km=ring,
+                           passes=list(t20.passes_rule(ring)),
+                           list_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest())
+            out[tid] = row
+    return out, lists
+
+
+def _band_distance_km(lat, box):
+    """Distance to a whole-longitude band."""
+    lat = np.asarray(lat, dtype=float)
+    return np.where(lat < box[0], (box[0] - lat), np.where(lat > box[1], lat - box[1], 0.0)) * (
+        math.pi * ns.EARTH_RADIUS_KM / 180.0)
+
+
+TILE_RULE = ("core tiles: %g-degree latitude bands, each cut into round(360 cos(phi) / %g) equal longitude pieces "
+             "(phi the band edge nearest the equator); extended box = core widened by %g degrees of latitude and "
+             "%g / cos(phi') degrees of longitude (phi' the extended edge furthest from the equator); a tile runs if "
+             "its extended box holds at least %d stations with a span of 3 years before %s and its core holds a "
+             "station; K = max(%d, round(SY / %g)) of the extended box; input stations within %g km of it; pass B "
+             "if at least %d stations lie %g to %g km from it"
+             % (CORE_DEG, CORE_DEG, MARGIN_DEG, MARGIN_DEG, MIN_TILE_STATIONS, END_DATE, t2.K_MIN, t2.SY_PER_K,
+                t2.BUFFER_KM, t20.PASS_B_MIN_RING_STATIONS, t20.RING_KM[0], t20.RING_KM[1]))
+
+
+def cmd_tiles(a):
+    tab, _ = tile_table(a.quality)
+    os.makedirs(EXPERIMENT, exist_ok=True)
+    with open(TILE_FILE, "w", encoding="utf-8", newline="\n") as f:
+        json.dump({"rule": TILE_RULE, "quality_sha256": lk.sha256_file(a.quality), "tiles": tab}, f, indent=1)
+        f.write("\n")
+    run = [r for r in tab.values() if r["run"]]
+    print("tiles with stations %d, run %d, input stations summed %d, core stations not run %d"
+          % (len(tab), len(run), sum(r["input_stations"] for r in run),
+             sum(r["core_stations"] for r in tab.values() if not r["run"])))
+
+
+def check_tiles():
+    tab, lists = tile_table(runner.QUALITY)
+    with open(TILE_FILE, encoding="utf-8") as f:
+        reg = json.load(f)
+    if t19._canonical(tab) != reg["tiles"]:
+        raise lk.GateError("the tile table differs from the quality table; rerun `tiles`")
+    return tab, lists
+
+
+# ---------------------------------------------------------------------------
+# references: earthquake catalogue, steps, compiled lists (dates before the limit only)
+# ---------------------------------------------------------------------------
+
+def read_comcat(csv_path, meta_path, cutoff_mjd):
+    """ComCat events (type earthquake, M >= QUAKE_MIN_MAG) with origin before `cutoff_mjd`, sorted by time:
+    dict of arrays mjd, lat, lon, mag. Read through the lock reader (stops at 2019-01-01); a limit after the
+    lock is refused."""
+    if cutoff_mjd > lock.LOCK_MJD:
+        raise lk.GateError("earthquake catalogue limit after the data lock")
+    rows = lock.read_catalogue_prelock(csv_path, meta_path)
+    mjd, lat, lon, mag = [], [], [], []
+    for r in rows:
+        if r["mjd"] >= cutoff_mjd:
+            break
+        if r.get("type", "earthquake") != "earthquake" or not r.get("mag"):
+            continue
+        m = float(r["mag"])
+        if m < QUAKE_MIN_MAG:
+            continue
+        mjd.append(r["mjd"])
+        lat.append(float(r["latitude"]))
+        lon.append(_wrap(float(r["longitude"])))
+        mag.append(m)
+    out = {"mjd": np.asarray(mjd, dtype=float), "lat": np.asarray(lat), "lon": np.asarray(lon),
+           "mag": np.asarray(mag)}
+    if len(out["mjd"]) and (out["mjd"].max() >= cutoff_mjd or np.any(np.diff(out["mjd"]) < 0)):
+        raise ValueError("earthquake catalogue beyond its limit or out of order")
+    return out
+
+
+def read_known(paths=None):
+    """Entries of the compiled lists (tier-2 reader: rows starting at or after the tier-2 limit are skipped);
+    location-weak entries are left out. Arrays start, end, lat, lon, patch, volcanic, and the ids."""
+    rows = []
+    for name, p in sorted((paths or KNOWN_LISTS).items()):
+        for c in t2.read_catalogue(p):
+            if c["weak"]:
+                continue
+            rows.append((c["start_mjd"], c["end_mjd"], c["lat"], c["lon"], c["patch_km"],
+                         c["kind"] in VOLCANIC_KINDS, "%s:%s" % (name, c["id"])))
+    if not rows:
+        return {"start": np.zeros(0), "end": np.zeros(0), "lat": np.zeros(0), "lon": np.zeros(0),
+                "patch": np.zeros(0), "volcanic": np.zeros(0, bool), "ids": []}
+    a = list(zip(*rows))
+    return {"start": np.asarray(a[0], float), "end": np.asarray(a[1], float), "lat": np.asarray(a[2], float),
+            "lon": np.asarray(a[3], float), "patch": np.asarray(a[4], float), "volcanic": np.asarray(a[5], bool),
+            "ids": list(a[6])}
+
+
+class Refs:
+    """The dated references of the attribution."""
+
+    def __init__(self, steps1, steps2, quakes, known):
+        self.steps1, self.steps2, self.quakes, self.known = steps1, steps2, quakes, known
+
+    @classmethod
+    def load(cls, cutoff_mjd, steps_path=None, comcat=(COMCAT_CSV, COMCAT_META), known_paths=None):
+        if t2.CUTOFF_MJD != cutoff_mjd:
+            raise lk.GateError("the tier-2 date limit differs from the attribution limit")
+        s1, s2 = t2.read_steps(steps_path or runner.STEPS)
+        return cls(s1, s2, read_comcat(comcat[0], comcat[1], cutoff_mjd), read_known(known_paths))
+
+
+# ---------------------------------------------------------------------------
+# labels (pure)
+# ---------------------------------------------------------------------------
+
+def quake_radius_km(mag):
+    return 10.0 ** (QUAKE_RADIUS_A * np.asarray(mag, dtype=float) - QUAKE_RADIUS_B)
+
+
+def post_days(mag):
+    mag = np.asarray(mag, dtype=float)
+    out = np.zeros(mag.shape)
+    for m0, days in sorted(POST_DAYS):
+        out = np.where(mag >= m0, days, out)
+    return out
+
+
+def quake_label(lo, hi, flat, flon, quakes):
+    """'co', 'post' or None for a span and footprint positions."""
+    q = quakes
+    if not len(q["mjd"]):
+        return None
+    i0 = np.searchsorted(q["mjd"], lo - max(d for _, d in POST_DAYS))
+    i1 = np.searchsorted(q["mjd"], hi, side="right")
+    if i1 <= i0:
+        return None
+    sl = slice(i0, i1)
+    d = ns.great_circle_km(np.asarray(flat)[:, None], np.asarray(flon)[:, None],
+                           q["lat"][sl][None, :], q["lon"][sl][None, :]).min(axis=0)
+    r = quake_radius_km(q["mag"][sl])
+    t = q["mjd"][sl]
+    if np.any((t >= lo) & (d <= r)):
+        return "co"
+    if np.any((t < lo) & (t >= lo - post_days(q["mag"][sl])) & (d <= POST_RADIUS_FACTOR * r)):
+        return "post"
+    return None
+
+
+def known_label(lo, hi, flat, flon, known):
+    """(volcanic matched, other matched, ids)."""
+    k = known
+    if not len(k["start"]):
+        return False, False, []
+    t = (k["start"] - KNOWN_TOL_DAYS <= hi) & (lo <= k["end"] + KNOWN_TOL_DAYS)
+    if not t.any():
+        return False, False, []
+    idx = np.flatnonzero(t)
+    d = ns.great_circle_km(np.asarray(flat)[:, None], np.asarray(flon)[:, None],
+                           k["lat"][idx][None, :], k["lon"][idx][None, :]).min(axis=0)
+    hit = idx[d <= t2.MATCH_KM + k["patch"][idx]]
+    vol = k["volcanic"][hit]
+    return bool(vol.any()), bool((~vol).any()), [k["ids"][i] for i in hit]
+
+
+def dated_labels(lo, hi, stations, flat, flon, refs, edge):
+    """The dated labels of a span (edge given by the caller)."""
+    vol, sse, _ = known_label(lo, hi, flat, flon, refs.known)
+    quake = (quake_label(lo, hi, flat, flon, refs.quakes) is not None
+             or t2._steps_in(stations, refs.steps2, lo - STEP_QUAKE_BEFORE_DAYS, hi))
+    return {"known_volcanic": vol, "known_sse": sse, "earthquake": bool(quake),
+            "equipment": bool(t2._steps_in(stations, refs.steps1, lo, hi)), "edge_gap": bool(edge)}
+
+
+def site_edge(valid_row, grid, span):
+    """(the site's first or last valid grid time lies in the span, longest run of invalid grid times inside the
+    span in days)."""
+    ok = np.flatnonzero(valid_row)
+    if len(ok) == 0:
+        return [True, 0]
+    lo, hi = span
+    first, last = int(grid[ok[0]]), int(grid[ok[-1]])
+    edge = bool(lo <= first <= hi or lo <= last <= hi)
+    inside = (grid >= lo) & (grid <= hi)
+    bad = ~np.asarray(valid_row, dtype=bool)[inside]
+    if not bad.any():
+        return [edge, 0]
+    step = int(grid[1] - grid[0]) if len(grid) > 1 else 1
+    d = np.diff(np.r_[0, bad.astype(np.int8), 0])
+    runs = np.flatnonzero(d == -1) - np.flatnonzero(d == 1)
+    return [edge, int(runs.max()) * step]
+
+
+def edge_rule(sites, lag):
+    """edge_gap of one episode from its footprint sites' (edge, longest invalid run): a data edge at any site,
+    or an invalid run longer than the lag at no less than EDGE_GAP_SHARE of the sites."""
+    if any(s[0] for s in sites):
+        return True
+    gaps = sum(1 for s in sites if s[1] > lag)
+    return bool(gaps > 0 and gaps >= EDGE_GAP_SHARE * len(sites))
+
+
+def shifted_edge(sites, lag):
+    """edge_gap at a moved span from the footprint sites' (edge, longest invalid run), None for a site without
+    data in the moved span; None (shift not usable) if fewer than max(3, SHIFT_MIN_PRESENT of the footprint)
+    sites have data there; else the edge rule over the sites with data."""
+    if sites is None:
+        return None
+    present = [s for s in sites if s is not None]
+    if len(present) < max(3, SHIFT_MIN_PRESENT * len(sites)):
+        return None
+    return edge_rule(present, lag)
+
+
+def primary_label(labels):
+    for name in LABEL_ORDER:
+        if labels.get(name):
+            return name
+    return "unexplained"
+
+
+def shift_mjd(x, years):
+    return float(t2._shift_year(int(math.floor(x)), years)) + (x - math.floor(x))
+
+
+# ---------------------------------------------------------------------------
+# per stream and per tile (needs the network-run reader)
+# ---------------------------------------------------------------------------
+
+def stream_flags(entry_flagged, cover_norm, above_cap, k):
+    flags = []
+    if entry_flagged:
+        flags.append("short_or_floor")
+    if (cover_norm is not None and cover_norm > COVER_NORM_MAX) or above_cap > ABOVE_CAP_MAX * k:
+        flags.append("coverage")
+    return flags
+
+
+def rank_tile(token, tid, core, ext, k, passes, station_d2, network):
+    """P's tier-2 ranking of one tile at K with the stream flags and the owned episodes (footprint centroid in
+    the core), each with the shifted edge-or-gap test. The caller sets the date limit."""
+    load = runner.NetworkRun(station_d2, network, tuple(ext))
+    steps1, steps2 = t2.read_steps(runner.STEPS)
+    res = t2.analyse_region(token, tid, LAGS, passes, load, None, steps1, steps2, k, OPTIONS_P)
+    lat, lon, site_stations, centre_mask = load.sites()
+    centres = np.flatnonzero(centre_mask)
+    row_of_site = {int(s): i for i, s in enumerate(centres)}
+    grids = {lag: load.grid(lag) for lag in LAGS}
+    vcache = {}
+    streams, episodes = [], []
+    for row in res["rows"]:
+        lag, pas, name = row["lag"], row["pass"], row["stream"]
+        entry = row["by_k"][str(k)]
+        events = entry.get("events", [])
+        grid = grids[lag]
+        cover_days, _ = t20.coverage(events, grid)
+        gdays = int(grid[-1]) - int(grid[0]) + 1 if len(grid) else 0
+        cap_days = t20.cover_capacity(k, lag, gdays)
+        cover_norm = cover_days / cap_days if cap_days > 0 else None
+        above = t20.above_cap_any(events, lag, lat, lon)
+        flags = stream_flags(entry.get("flagged"), cover_norm, above, k)
+        key = (lag, pas, name[-1])
+        if key not in vcache:
+            vcache[key] = load.valid(lag, pas, name[-1], centres)
+        vrows = vcache[key]
+        owned = 0
+        for e in events:
+            fp = [int(s) for s in e["footprint"]]
+            clat, clon = centroid(lat[fp], lon[fp])
+            if not in_box([clat], [clon], core)[0]:
+                continue
+            owned += 1
+            first, last = t19.ir.mjd(e["first_date"]), t19.ir.mjd(e["last_date"])
+            lo, hi = first - t2.SPAN_FACTOR * lag, last + t2.SPAN_FACTOR * lag
+            edge_sites = {}
+            for y in (0,) + tuple(SHIFT_YEARS):
+                a, b = shift_mjd(lo, y), shift_mjd(hi, y)
+                if not len(grid) or a < grid[0] or b > grid[-1]:
+                    edge_sites[str(y)] = None             # moved span outside the grid
+                else:
+                    inside = (grid >= a) & (grid <= b)
+                    edge_sites[str(y)] = [site_edge(vrows[row_of_site[s]], grid, (a, b))
+                                          if y == 0 or np.asarray(vrows[row_of_site[s]], dtype=bool)[inside].any()
+                                          else None for s in fp]  # None: no valid grid time of the site in the span
+            edge_shift = {str(y): shifted_edge(edge_sites[str(y)], lag) for y in SHIFT_YEARS}
+            episodes.append({"tile": tid, "lag": lag, "pass": pas, "stream": name, "flags": flags,
+                             "rank": e["rank"], "peak_over_u": e["peak_value"] / entry["u"] if entry["u"] else None,
+                             "first": first, "last": last, "peak": t19.ir.mjd(e["peak_date"]), "lo": lo, "hi": hi,
+                             "lat": [round(float(lat[s]), 4) for s in fp], "lon": [round(float(lon[s]), 4) for s in fp],
+                             "stations": sorted({st for s in fp for st in site_stations[s]}),
+                             "centroid": [round(clat, 4), round(clon, 4)],
+                             "labels": dict({x: e["labels"].get(x) for x in ("equipment", "earthquake",
+                                                                            "common_mode", "season")},
+                                            edge_gap=bool(edge_rule(edge_sites["0"], lag)) if edge_sites["0"]
+                                            is not None else True, edge_gap_tier2=e["labels"].get("edge_gap")),
+                             "edge_sites": edge_sites, "edge_shift": edge_shift})
+        streams.append({"lag": lag, "pass": pas, "stream": name, "u": entry["u"], "found": entry["found"],
+                        "t2_flagged": bool(entry.get("flagged")), "episodes": len(events), "owned": owned,
+                        "cover_norm": cover_norm, "above_cap_any": above, "flags": flags})
+    return {"tile": tid, "K": k, "passes": list(passes), "centre_sites": int(len(centres)),
+            "core_centre_sites": int(in_box(lat[centres], lon[centres], core).sum()),
+            "streams": streams, "episodes": episodes,
+            "grid": {str(lag): {"first": int(g[0]) if len(g) else None, "last": int(g[-1]) if len(g) else None,
+                                "months": np.bincount(t20.months_of_mjd(g) - 1, minlength=12).tolist()
+                                if len(g) else []} for lag, g in grids.items()}}
+
+
+# ---------------------------------------------------------------------------
+# evaluation (pure)
+# ---------------------------------------------------------------------------
+
+def join_episodes(eps, join_km=JOIN_KM):
+    """Groups (lists of indices) of episodes whose detection spans [first, last] overlap and two of whose
+    footprint sites lie within `join_km` (transitive)."""
+    n = len(eps)
+    if n == 0:
+        return []
+    parent = list(range(n))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    order = sorted(range(n), key=lambda i: (eps[i]["first"], eps[i]["last"]))
+    first = np.array([eps[i]["first"] for i in order], dtype=float)
+    xyz = [t2._unit_vectors(np.asarray(eps[i]["lat"], float), np.asarray(eps[i]["lon"], float)) for i in order]
+    cen = np.array([x.mean(axis=0) / np.linalg.norm(x.mean(axis=0)) for x in xyz])
+    cos_j = math.cos(join_km / ns.EARTH_RADIUS_KM)
+    cos_pre = math.cos(min(math.pi, (join_km + 2 * CAP["extent_km"]) / ns.EARTH_RADIUS_KM))
+    for a in range(n):
+        end = eps[order[a]]["last"]
+        b1 = int(np.searchsorted(first, end, side="right"))
+        if b1 <= a + 1:
+            continue
+        cand = np.arange(a + 1, b1)
+        cand = cand[cen[cand] @ cen[a] >= cos_pre]
+        for b in cand:
+            if eps[order[b]]["last"] < eps[order[a]]["first"]:
+                continue
+            ra, rb = find(order[a]), find(order[b])
+            if ra == rb:
+                continue
+            if float((xyz[a] @ xyz[b].T).max()) >= cos_j:
+                parent[rb] = ra
+    groups = collections.defaultdict(list)
+    for i in range(n):
+        groups[find(i)].append(i)
+    return sorted(groups.values(), key=lambda g: min(eps[i]["first"] for i in g))
+
+
+def member_edge(e, y):
+    """edge_gap of a member at shift y (0 = observed; None = shifted span outside the grid)."""
+    if "edge_sites" in e:
+        sites = e["edge_sites"][str(y)]
+        if y == 0:
+            return True if sites is None else edge_rule(sites, e["lag"])
+        return shifted_edge(sites, e["lag"])
+    return bool(e["labels"].get("edge_gap")) if y == 0 else e["edge_shift"].get(str(y))
+
+
+def distinct_from(eps, groups):
+    out = []
+    for g in groups:
+        m = [eps[i] for i in g]
+        sites = sorted({(la, lo) for e in m for la, lo in zip(e["lat"], e["lon"])})
+        flat, flon = [s[0] for s in sites], [s[1] for s in sites]
+        clat, clon = centroid(flat, flon)
+        pa = [e for e in m if e["pass"] == "A"]
+        cm_def = [e["labels"]["common_mode"] for e in pa if e["labels"].get("common_mode") is not None]
+        out.append({"members": len(m), "lags": sorted({e["lag"] for e in m}), "tiles": sorted({e["tile"] for e in m}),
+                    "owner": owner_tile(clat, clon), "first": min(e["first"] for e in m),
+                    "last": max(e["last"] for e in m), "peak": int(np.median([e["peak"] for e in m])),
+                    "lo": min(e["lo"] for e in m), "hi": max(e["hi"] for e in m), "lat": flat, "lon": flon,
+                    "centroid": [round(clat, 4), round(clon, 4)],
+                    "stations": sorted({st for e in m for st in e["stations"]}),
+                    "best_rank": min(e["rank"] for e in m),
+                    "peak_over_u": max((e["peak_over_u"] or 0.0) for e in m),
+                    "edge_gap": any(member_edge(e, 0) for e in m),
+                    "edge_shift": {str(y): (None if any(member_edge(e, y) is None for e in m)
+                                            else any(member_edge(e, y) for e in m)) for y in SHIFT_YEARS},
+                    "common_mode": bool(not any(e["pass"] == "B" for e in m) and cm_def and all(cm_def)),
+                    "streams": sorted({"%s/%d/%s/%s" % (e["tile"], e["lag"], e["pass"], e["stream"]) for e in m})})
+    return out
+
+
+def seasonal_flags(dist):
+    """For each distinct episode: n = other distinct episodes within SEASON_KM that peak in other calendar years,
+    k = those of them within SEASON_DAYS of its day of the year; seasonal if P(X >= k) < SEASON_ALPHA for X
+    binomial (n, (2 SEASON_DAYS + 1) / 365.25), i.e. more same-season neighbours than a uniform day of the
+    year gives."""
+    from scipy.stats import binom
+    if not dist:
+        return []
+    dates = [t2.mjd_to_date(int(d["peak"])) for d in dist]
+    doy = np.array([x.timetuple().tm_yday for x in dates])
+    year = np.array([x.year for x in dates])
+    xyz = t2._unit_vectors(np.array([d["centroid"][0] for d in dist]), np.array([d["centroid"][1] for d in dist]))
+    cos_s = math.cos(SEASON_KM / ns.EARTH_RADIUS_KM)
+    p = (2 * SEASON_DAYS + 1) / 365.25
+    out = []
+    for i in range(len(dist)):
+        dd = np.abs(doy - doy[i])
+        dd = np.minimum(dd, 365 - dd)
+        near = ((xyz @ xyz[i]) >= cos_s) & (year != year[i])
+        n, k = int(near.sum()), int((near & (dd <= SEASON_DAYS)).sum())
+        out.append(bool(k > 0 and binom.sf(k - 1, n, p) < SEASON_ALPHA))
+    return out
+
+
+def attribute(dist, refs):
+    """Labels, primary cause and the shifted labels of every distinct episode (in place)."""
+    seas = seasonal_flags(dist)
+    for d, s in zip(dist, seas):
+        lab = dated_labels(d["lo"], d["hi"], d["stations"], d["lat"], d["lon"], refs, d["edge_gap"])
+        lab["common_mode"] = d["common_mode"]
+        lab["seasonal"] = bool(s)
+        _, _, ids = known_label(d["lo"], d["hi"], d["lat"], d["lon"], refs.known)
+        d["labels"], d["known_ids"] = lab, ids
+        d["quake"] = quake_label(d["lo"], d["hi"], d["lat"], d["lon"], refs.quakes)
+        d["cause"] = primary_label(lab)
+        sh = {}
+        for y in SHIFT_YEARS:
+            edge = d["edge_shift"][str(y)]
+            if edge is None:
+                sh[str(y)] = None
+                continue
+            ls = dated_labels(shift_mjd(d["lo"], y), shift_mjd(d["hi"], y), d["stations"], d["lat"], d["lon"], refs,
+                              edge)
+            ls["common_mode"], ls["seasonal"] = lab["common_mode"], lab["seasonal"]
+            sh[str(y)] = ls
+        d["shifted_labels"] = sh
+    return dist
+
+
+def census(dist):
+    """U, E and the paired per-shift counts (CENSUS) of a list of attributed distinct episodes."""
+    use = [d for d in dist if usable(d)]
+    u = sum(d["cause"] == "unexplained" for d in use)
+    e = 0.0
+    by_shift = {}
+    for d in use:
+        vals = [primary_label(v) == "unexplained" for v in d["shifted_labels"].values() if v is not None]
+        e += float(np.mean(vals))
+    for y in SHIFT_YEARS:
+        sub = [d for d in use if d["shifted_labels"][str(y)] is not None]
+        by_shift[str(y)] = {"episodes": len(sub), "observed": sum(d["cause"] == "unexplained" for d in sub),
+                            "moved": sum(primary_label(d["shifted_labels"][str(y)]) == "unexplained" for d in sub)}
+    return {"distinct": len(dist), "usable": len(use), "U": int(u), "E": round(e, 3),
+            "U_over_E": (u / e) if e > 0 else None, "U_all": sum(d["cause"] == "unexplained" for d in dist),
+            "causes": dict(collections.Counter(d["cause"] for d in dist)), "by_shift": by_shift}
+
+
+def usable(d):
+    return sum(v is not None for v in d["shifted_labels"].values()) >= SHIFT_MIN_USABLE
+
+
+def label_rates(dist):
+    """Per label: share among all episodes, share among the census episodes (enough usable shifts), mean share
+    at their moved spans (dated labels; same episodes), and the share among the episodes matched to a compiled
+    list (rate at which a listed event carries the label)."""
+    out = {}
+    use = [d for d in dist if usable(d)]
+    known = [d for d in dist if d["labels"]["known_sse"] or d["labels"]["known_volcanic"]]
+    for name in LABEL_ORDER:
+        obs = float(np.mean([bool(d["labels"][name]) for d in dist])) if dist else None
+        obs_u = float(np.mean([bool(d["labels"][name]) for d in use])) if use else None
+        shifted = None
+        if name in DATED_LABELS and use:
+            shifted = float(np.mean([np.mean([bool(v[name]) for v in d["shifted_labels"].values() if v is not None])
+                                     for d in use]))
+        on_known = float(np.mean([bool(d["labels"][name]) for d in known])) if known else None
+        out[name] = {"observed_all": obs, "observed": obs_u, "shifted": shifted, "on_listed_events": on_known,
+                     "listed_events": len(known)}
+    return out
+
+
+def season_check(tile_results, lags=LAGS):
+    """T020's combined season statistic per lag over the tiles (owned episodes of unflagged streams)."""
+    out = {}
+    for lag in lags:
+        peaks, gm = {}, {}
+        for tid, r in tile_results.items():
+            spans = [[e["first"], e["last"], e["peak"], e["lat"], e["lon"]] for e in r["episodes"]
+                     if e["lag"] == lag and not e["flags"]]
+            peaks[tid] = t20.distinct_peaks(spans)
+            m = r["grid"][str(lag)]["months"]
+            gm[tid] = np.repeat(np.arange(1, 13), m) if m else np.zeros(0, dtype=np.int64)
+        c = t20.c1_lag(peaks, gm)
+        c.pop("regions", None)
+        out[lag] = c
+    return out
+
+
+def flag_counts(tile_results):
+    out = {}
+    for tid, r in tile_results.items():
+        for lag in LAGS:
+            rows = [s for s in r["streams"] if s["lag"] == lag]
+            bad = sum(1 for s in rows if s["flags"])
+            out[(tid, lag)] = {"streams": len(rows), "flagged": bad,
+                               "covered": bool(rows) and bad <= TILE_FLAGGED_MAX_SHARE * len(rows)}
+    return out
+
+
+def lag30_kept(tile_results, c1res):
+    rows = [s for r in tile_results.values() for s in r["streams"] if s["lag"] == 30]
+    if not rows:
+        return False
+    unflagged = sum(1 for s in rows if not s["flags"])
+    c = c1res.get(30)
+    return bool(unflagged >= t20.LAG30_MIN_UNFLAGGED_SHARE * len(rows) and c and c["judged"] and c["holds"])
+
+
+def evaluate(tile_results, refs, table=None):
+    c1res = season_check(tile_results)
+    census_lags = [lag for lag in PRIMARY_LAGS if c1res[lag]["holds"]]
+    keep30 = lag30_kept(tile_results, c1res)
+    counts = flag_counts(tile_results)
+    eps = [e for r in tile_results.values() for e in r["episodes"]
+           if not e["flags"] and counts[(e["tile"], e["lag"])]["covered"]]
+    primary = [e for e in eps if e["lag"] in census_lags]
+    dist = attribute(distinct_from(primary, join_episodes(primary)), refs)
+    per_lag = {}
+    for lag in list(PRIMARY_LAGS) + ([30] if keep30 else []):
+        sub = [e for e in eps if e["lag"] == lag]
+        dl = attribute(distinct_from(sub, join_episodes(sub)), refs)
+        per_lag[lag] = {"census": census(dl), "label_rates": label_rates(dl)}
+    by_tile = collections.defaultdict(list)
+    for d in dist:
+        by_tile[d["owner"]].append(d)
+    tiles_out = {}
+    for tid, r in tile_results.items():
+        tiles_out[tid] = {"K": r["K"], "centre_sites": r["centre_sites"], "core_centre_sites": r["core_centre_sites"],
+                          "covered": {str(lag): counts[(tid, lag)] for lag in LAGS},
+                          "not_blind": (table or {}).get(tid, {}).get("not_blind", []),
+                          "census": census(by_tile.get(tid, []))}
+    blind = [d for d in dist if not any((table or {}).get(t, {}).get("not_blind") for t in d["tiles"])]
+    return {"season_check": c1res, "census_lags": census_lags, "lag30_kept": keep30,
+            "primary": census(dist), "primary_blind_tiles_only": census(blind), "label_rates": label_rates(dist),
+            "per_lag": per_lag, "tiles": tiles_out,
+            "catalogue": sorted(dist, key=lambda d: (-d["peak_over_u"], d["first"]))}
+
+
+# ---------------------------------------------------------------------------
+# inputs and gate
+# ---------------------------------------------------------------------------
+
+def tile_list_path(out, tid):
+    return os.path.join(out, "tiles", tid, "stations.txt")
+
+
+def tile_commands(tid, row, out=None):
+    out = OUT if out is None else out
+    return t20.stage_commands(tid, out=os.path.join(out, "tiles"), station_list=tile_list_path(out, tid),
+                              box=tuple(row["ext"]), passes=tuple(row["passes"]))
+
+
+def registered_files():
+    files = {"tiles": TILE_FILE, "quality": runner.QUALITY, "steps": runner.STEPS, "ring_config": runner.RING_CONFIG,
+             "comcat_csv": COMCAT_CSV, "comcat_meta": COMCAT_META}
+    for name, p in KNOWN_LISTS.items():
+        files["known_" + name] = p
+    return files
+
+
+def expected_inputs(head):
+    with open(TILE_FILE, encoding="utf-8") as f:
+        tab = json.load(f)["tiles"]
+    with lock_cutoff():
+        settings = t2.settings(OPTIONS_P)
+    for key in ("regions", "lags", "primary_lags"):
+        settings.pop(key)
+    cmds = {tid: [runner.portable(c) for c in tile_commands(tid, row)] for tid, row in tab.items() if row["run"]}
+    return {"code_commit": head, "p_commit": P_COMMIT, "p_frozen_paths": list(P_FROZEN_PATHS),
+            "settings": settings, "lags": list(LAGS), "primary_lags": list(PRIMARY_LAGS),
+            "seasonal": t19.seasonal_settings(), "network_flags": list(NETWORK_FLAGS_P),
+            "tiling": {"rule": TILE_RULE, "core_deg": CORE_DEG, "margin_deg": MARGIN_DEG,
+                       "min_tile_stations": MIN_TILE_STATIONS, "tiles_run": len(cmds),
+                       "input_stations": sum(r["input_stations"] for r in tab.values() if r["run"])},
+            "stream_flags": {"cover_norm_max": COVER_NORM_MAX, "above_cap_max_share_of_K": ABOVE_CAP_MAX,
+                             "tile_flagged_max_share": TILE_FLAGGED_MAX_SHARE},
+            "attribution": ATTRIBUTION, "census": CENSUS, "shift_years": list(SHIFT_YEARS),
+            "commands_sha256": lk.digest_json(cmds), "command_example": cmds[sorted(cmds)[0]] if cmds else None,
+            "out": OUT, "run_log": RUN_LOG, "disk_min_gb": DISK_MIN_GB,
+            "files": {k: {"path": p, "sha256": lk.sha256_file(p)} for k, p in sorted(registered_files().items())}}
+
+
+def cmd_inputs(a):
+    head, clean = lk.code_state(REPO)
+    if not clean:
+        raise lk.GateError("src/ or scripts/ differ from HEAD; commit the code first")
+    t20.check_p_frozen(head)
+    check_tiles()
+    out = expected_inputs(head)
+    path = a.path if os.path.isabs(a.path) else os.path.join(REPO, a.path)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(out, f, indent=1)
+        f.write("\n")
+    print("wrote %s (code %s; %d tiles)" % (path, head[:7], out["tiling"]["tiles_run"]))
+
+
+def verify_inputs(reg):
+    exp = t19._canonical(expected_inputs(reg["code_commit"]))
+    for key in exp:
+        if key in ("code_commit", "files"):
+            continue
+        if reg.get(key) != exp[key]:
+            raise lk.GateError("registered %s differ from the code's" % key)
+    if set(reg["files"]) != set(exp["files"]):
+        raise lk.GateError("registered file list differs")
+    for k, v in exp["files"].items():
+        if reg["files"][k] != v:
+            raise lk.GateError("file %s differs from its registered path or sha256" % k)
+
+
+def check_disk(path=None, need_gb=DISK_MIN_GB):
+    return t20.check_disk(path or OUT, need_gb)
+
+
+# ---------------------------------------------------------------------------
+# run
+# ---------------------------------------------------------------------------
+
+def _rank_task(args):
+    tid, row, token, out = args
+    with lock_cutoff():
+        t0 = time.time()
+        res = rank_tile(token, tid, row["core"], row["ext"], row["K"], tuple(row["passes"]),
+                        os.path.join(out, "tiles", tid, "station", "d2"), os.path.join(out, "tiles", tid, "network"))
+    res["seconds_rank"] = round(time.time() - t0, 1)
+    return res
+
+
+def cmd_run(a):
+    run_log = lk.RunLog(RUN_LOG)
+    _, head, _ = lk._git(REPO, "rev-parse", "HEAD")
+    run_log.append("invoked", head=head, argv=sys.argv[1:])
+    try:
+        info = _run(run_log, resume=a.resume)
+    except lk.GateError as e:
+        run_log.append("refused", head=head, error=str(e), empty_output_removed=lk.release_output(run_log))
+        raise
+    except BaseException as e:
+        run_log.append("error", head=head, error="%s: %s" % (type(e).__name__, e),
+                       empty_output_removed=lk.release_output(run_log))
+        raise
+    return info
+
+
+def done_tiles(run_log, code_commit, out=OUT):
+    """Tiles whose result file exists with the sha256 the run log recorded for this code commit."""
+    done = {}
+    for e in run_log.entries():
+        if e.get("event") == "tile_done" and e.get("code_commit") == code_commit:
+            p = os.path.join(out, "tile_results", e["tile"] + ".json")
+            if os.path.exists(p) and lk.sha256_file(p) == e["sha256"]:
+                done[e["tile"]] = p
+    return done
+
+
+def _run(run_log, resume=False):
+    for rel in (PREREG_MD, PREREG_INPUTS):
+        if not os.path.exists(os.path.join(REPO, rel)):
+            raise lk.GateError("%s does not exist" % rel)
+    with open(os.path.join(REPO, PREREG_INPUTS), encoding="utf-8") as f:
+        reg = json.load(f)
+    if "code_commit" not in reg:
+        raise lk.GateError("the inputs file names no code commit")
+    token = lk.git_gate(REPO, [PREREG_MD, PREREG_INPUTS], code_commit=reg["code_commit"], require_remote=True)
+    t20.check_p_frozen(reg["code_commit"])
+    tab, lists = check_tiles()
+    verify_inputs(reg)
+    check_disk()
+    if resume:
+        if run_log.has_result():
+            raise lk.GateError("the run log already records a result")
+        if not any(e.get("event") == "gate_passed" and e.get("code_commit") == reg["code_commit"]
+                   for e in run_log.entries()) or not os.path.isdir(OUT):
+            raise lk.GateError("nothing to resume for code %s" % reg["code_commit"][:7])
+        done = done_tiles(run_log, reg["code_commit"])
+        run_log.append("resumed", gate=token.as_dict(), code_commit=reg["code_commit"], tiles_kept=len(done))
+    else:
+        lk.claim_output(OUT, run_log)
+        os.makedirs(os.path.join(OUT, "tile_results"))
+        done = {}
+        run_log.append("gate_passed", gate=token.as_dict(), code_commit=reg["code_commit"])
+    progress = open(os.path.join(OUT, "progress.log"), "a", encoding="utf-8")
+
+    def log(msg):
+        progress.write("%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg))
+        progress.flush()
+
+    todo = [tid for tid, row in tab.items() if row["run"] and tid not in done]
+    for tid in todo:
+        if os.path.isdir(os.path.join(OUT, "tiles", tid)):
+            shutil.rmtree(os.path.join(OUT, "tiles", tid))      # partial output of an interrupted tile
+    seconds = collections.Counter()
+
+    def finish(tid, ar):
+        res = ar.get()
+        text = json.dumps(res, default=runner._json_default)
+        sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        run_log.append("tile_done", tile=tid, sha256=sha, code_commit=reg["code_commit"])
+        lk.write_new(os.path.join(OUT, "tile_results", tid + ".json"), text)
+        shutil.rmtree(os.path.join(OUT, "tiles", tid))
+        seconds["rank"] += res["seconds_rank"]
+        log("ranked %s: %.0f s" % (tid, res["seconds_rank"]))
+
+    pending = None
+    with multiprocessing.Pool(1) as pool:
+        for n, tid in enumerate(todo):
+            row = tab[tid]
+            os.makedirs(os.path.join(OUT, "tiles", tid))
+            with open(tile_list_path(OUT, tid), "w", encoding="utf-8", newline="\n") as f:
+                f.write(lists[tid])
+            st, nw = tile_commands(tid, row)
+            t1 = time.time()
+            t20._subprocess(st, os.path.join(OUT, "tiles", tid, "station.log"))
+            seconds["station"] += time.time() - t1
+            if pending is not None:
+                finish(*pending)
+                pending = None
+            check_disk(need_gb=DISK_MIN_GB / 2)
+            t1 = time.time()
+            t20._subprocess(nw, os.path.join(OUT, "tiles", tid, "network.log"))
+            seconds["network"] += time.time() - t1
+            log("tile %d/%d %s (%d input stations): station and network done" % (n + 1, len(todo), tid,
+                                                                                 row["input_stations"]))
+            pending = (tid, pool.apply_async(_rank_task, ((tid, row, token, OUT),)))
+        if pending is not None:
+            finish(*pending)
+    done = done_tiles(run_log, reg["code_commit"])
+    missing = [tid for tid, row in tab.items() if row["run"] and tid not in done]
+    if missing:
+        raise RuntimeError("tiles without a result: %s" % ", ".join(missing[:10]))
+    results = {}
+    for tid in sorted(done):
+        with open(done[tid], encoding="utf-8") as f:
+            results[tid] = json.load(f)
+    with lock_cutoff():
+        refs = Refs.load(lock.LOCK_MJD)
+        ev = evaluate(results, refs, tab)
+    summary = summary_text("T021 Line A variant P, global census (stage A); gate HEAD %s, code %s, P %s" % (
+        token.head, reg["code_commit"], P_COMMIT[:7]), dict(seconds), ev)
+    text = json.dumps({"gate": token.as_dict(), "code_commit": reg["code_commit"], "p_commit": P_COMMIT,
+                       "seconds": dict(seconds), "evaluation": ev}, indent=1, default=runner._json_default)
+    info = {"out": OUT, "results_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "summary_sha256": hashlib.sha256(summary.encode("utf-8")).hexdigest(),
+            "primary": {k: ev["primary"][k] for k in ("distinct", "usable", "U", "E")}}
+    run_log.append("result", **info)                   # the result line precedes the result files
+    lk.write_new(os.path.join(OUT, "T021_results.json"), text)
+    lk.write_new(os.path.join(OUT, "T021_summary.txt"), summary)
+    progress.close()
+    print(summary, end="", flush=True)
+    return info
+
+
+# ---------------------------------------------------------------------------
+# summary
+# ---------------------------------------------------------------------------
+
+def _f(x, nd=2):
+    return "-" if x is None else ("%.*f" % (nd, x))
+
+
+def _census_line(c):
+    return "distinct %d, usable %d: U %d, E %s, U/E %s; causes %s; per shift observed/moved %s" % (
+        c["distinct"], c["usable"], c["U"], _f(c["E"], 1), _f(c["U_over_E"]),
+        ",".join("%s %d" % kv for kv in sorted(c["causes"].items())),
+        " ".join("%s:%d/%d" % (y, b["observed"], b["moved"]) for y, b in c["by_shift"].items()))
+
+
+def summary_text(title, seconds, ev):
+    L = ["%s; seconds %s" % (title, {k: round(v) for k, v in seconds.items()}),
+         "season check per lag: %s" % "; ".join(
+             "%s %s (S %s limit %s n %d)" % (lag, ("holds" if c["holds"] else "FAILS") if c["judged"] else
+                                             "not testable", _f(c["statistic"], 3), _f(c["limit"], 3), c["n"])
+             for lag, c in ev["season_check"].items()),
+         "census lags %s; lag 30 %s" % (ev["census_lags"], "kept (described)" if ev["lag30_kept"] else "dropped"),
+         "PRIMARY: " + _census_line(ev["primary"]),
+         "  blind tiles only: " + _census_line(ev["primary_blind_tiles_only"])]
+    for lag, v in ev["per_lag"].items():
+        L.append("  lag %s: %s" % (lag, _census_line(v["census"])))
+    L.append("label rates (all episodes / census episodes / same at moved spans / on listed events):")
+    for name, v in ev["label_rates"].items():
+        L.append("  %-15s %s / %s / %s / %s (n listed %d)" % (
+            name, _f(v["observed_all"], 3), _f(v["observed"], 3), _f(v["shifted"], 3),
+            _f(v["on_listed_events"], 3), v["listed_events"]))
+    cov = collections.Counter()
+    for t in ev["tiles"].values():
+        for lag, c in t["covered"].items():
+            cov[(lag, c["covered"])] += 1
+    L.append("tiles covered per lag: %s" % " ".join("%s:%d/%d" % (lag, cov[(str(lag), True)],
+                                                                  cov[(str(lag), True)] + cov[(str(lag), False)])
+                                                     for lag in LAGS))
+    L.append("top 10 unexplained (descriptive; not candidates):")
+    for d in [d for d in ev["catalogue"] if d["cause"] == "unexplained"][:10]:
+        L.append("  %s..%s %7.2f %8.2f sites %d lags %s peak/u %.2f owner %s" % (
+            t2.mjd_to_date(int(d["first"])), t2.mjd_to_date(int(d["last"])), d["centroid"][0], d["centroid"][1],
+            len(d["lat"]), d["lags"], d["peak_over_u"], d["owner"]))
+    return "\n".join(L) + "\n"
+
+
+# ---------------------------------------------------------------------------
+# smoke (tuning region, data before 2018-01-01) and estimate
+# ---------------------------------------------------------------------------
+
+def cmd_smoke(a):
+    region = a.region
+    if region not in t2.REGIONS:
+        raise lk.GateError("smoke runs only on a tuning region (%s)" % ", ".join(t2.REGIONS))
+    if t2.CUTOFF_MJD != date_to_mjd(dt.date(2018, 1, 1)):
+        raise lk.GateError("the tier-2 date limit is not 2018-01-01")
+    station_d2 = a.station_d2 or os.path.join(r"D:\Faultline\runs\T018_tier2", region, "station", "d2")
+    network = a.network or os.path.join(r"D:\Faultline\runs\T019_rev1\P", region, "network")
+    for lag in LAGS:
+        g = np.load(os.path.join(station_d2, "lag%d" % lag, "grid.npy"))
+        if len(g) and int(g[-1]) >= t2.CUTOFF_MJD:
+            raise lk.GateError("smoke: grid reaches 2018-01-01")
+    out = a.out or os.path.join(SMOKE_ROOT, "%s_%s" % (region, time.strftime("%Y%m%d_%H%M%S")))
+    if os.path.exists(out):
+        raise lk.GateError("%s exists" % out)
+    os.makedirs(out)
+    with open(runner.K_FILE, encoding="utf-8") as f:
+        k = int(json.load(f)["regions"][region]["K"])
+    box = t2.REGIONS[region]
+    token = lk.GateToken("smoke-tuning-region", {}, {})   # tuning data only; not a registered run
+    t0 = time.time()
+    res = rank_tile(token, region, box, box, k, runner.PASSES[region], station_d2, network)
+    t1 = time.time()
+    refs = Refs.load(t2.CUTOFF_MJD)
+    t2_ = time.time()
+    ev = evaluate({region: res}, refs)
+    t3 = time.time()
+    seconds = {"rank": t1 - t0, "references": t2_ - t1, "evaluate": t3 - t2_}
+    summary = summary_text("T021 SMOKE on tuning region %s (K %d), data before 2018-01-01, station %s, network %s"
+                           % (region, k, station_d2, network), seconds, ev)
+    lk.write_new(os.path.join(out, "smoke_summary.txt"), summary)
+    lk.write_new(os.path.join(out, "smoke_evaluation.json"),
+                 json.dumps({"region": region, "K": k, "seconds": seconds, "evaluation": ev,
+                             "streams": res["streams"]}, indent=1, default=runner._json_default))
+    print(summary, end="", flush=True)
+
+
+RATES = {"station_per_s": (7.0, 15.0), "network_s_per_station": (0.05, 0.07), "rank_s": (36.0, 178.0),
+         "station_mb_per_station": 0.55, "network_mb_per_station": 1.37}   # measured on T020 (progress log, du)
+
+
+def estimate(tab, rates=RATES):
+    run = [r for r in tab.values() if r["run"]]
+    n = sum(r["input_stations"] for r in run)
+    big = max(r["input_stations"] for r in run) if run else 0
+    st = (n / rates["station_per_s"][1], n / rates["station_per_s"][0])
+    nw = (n * rates["network_s_per_station"][0], n * rates["network_s_per_station"][1])
+    hours = ((st[0] + nw[0]) / 3600.0, (st[1] + nw[1]) / 3600.0)
+    peak = big * (rates["station_mb_per_station"] * 2 + rates["network_mb_per_station"]) / 1000.0
+    return {"tiles_run": len(run), "input_stations": n, "largest_tile_inputs": big,
+            "hours_station": [round(x / 3600, 1) for x in st], "hours_network": [round(x / 3600, 1) for x in nw],
+            "hours_rank_not_overlapped": [round(len(run) * x / 3600, 1) for x in rates["rank_s"]],
+            "hours_total_overlapped": [round(x, 1) for x in hours], "peak_disk_gb": round(peak, 1),
+            "written_gb": round(n * (rates["station_mb_per_station"] + rates["network_mb_per_station"]) / 1000.0)}
+
+
+def cmd_estimate(a):
+    with open(TILE_FILE, encoding="utf-8") as f:
+        tab = json.load(f)["tiles"]
+    print(json.dumps(estimate(tab), indent=1))
+    print("free on D: %.1f GB" % (shutil.disk_usage("D:\\").free / 1e9))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("tiles")
+    p.add_argument("--quality", default=runner.QUALITY)
+    p = sub.add_parser("inputs")
+    p.add_argument("--path", default=PREREG_INPUTS)
+    p = sub.add_parser("run")
+    p.add_argument("--resume", action="store_true")
+    p = sub.add_parser("smoke")
+    p.add_argument("--region", default="cascadia")
+    p.add_argument("--station-d2")
+    p.add_argument("--network")
+    p.add_argument("--out")
+    sub.add_parser("estimate")
+    a = ap.parse_args(argv)
+    return {"tiles": cmd_tiles, "inputs": cmd_inputs, "run": cmd_run, "smoke": cmd_smoke,
+            "estimate": cmd_estimate}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    main()
