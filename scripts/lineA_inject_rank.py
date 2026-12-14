@@ -22,7 +22,8 @@ the number of the other top-K episodes that differ from those at amplitude 0.
 
 Cases (`CASES`): short-term events over 5 days in SW Japan, 1 to 8 mm at
 4 sites and 1 to 4 mm at 15 sites; season-locked annual events (the same
-ramp every 20 January); one event across New Year; one large rare episode
+ramp every 20 January) and one event across New Year, 4 mm at 4 and at 15
+sites; one large rare episode
 (10 sites, 8 mm over 14 days) in central Europe. Pass A only; no catalogue
 is read.
 
@@ -64,6 +65,20 @@ CASES = {
                    "direction": SE_DIRECTION, "amplitudes": (4.0,), "lags": (7,)},
     "swj_newyear": {"region": "swjapan", "centre": (33.6, 133.3), "n_sites": 4, "onsets": ["2010-12-30"],
                     "duration": 5, "direction": SE_DIRECTION, "amplitudes": (4.0,), "lags": (7,)},
+    "swj_annual15": {"region": "swjapan", "centre": (33.6, 133.3), "n_sites": 15,
+                     "onsets": ["%d-01-20" % y for y in range(2006, 2017)], "duration": 5,
+                     "direction": SE_DIRECTION, "amplitudes": (4.0,), "lags": (7,)},
+    "swj_newyear15": {"region": "swjapan", "centre": (33.6, 133.3), "n_sites": 15, "onsets": ["2010-12-30"],
+                      "duration": 5, "direction": SE_DIRECTION, "amplitudes": (4.0,), "lags": (7,)},
+    # 2010-12-30 meets a coherent pre-existing episode of near-opposite direction at the same sites;
+    # a second New Year in a quieter year
+    "swj_newyear15b": {"region": "swjapan", "centre": (33.6, 133.3), "n_sites": 15, "onsets": ["2012-12-30"],
+                       "duration": 5, "direction": SE_DIRECTION, "amplitudes": (4.0,), "lags": (7,)},
+    # the same event at New Year and in summer, same sites (SW Japan winters are too noisy at 4 mm)
+    "ce_newyear": {"region": "ceurope", "centre": (50.0, 10.0), "n_sites": 10, "onsets": ["2012-12-30"],
+                   "duration": 5, "direction": SE_DIRECTION, "amplitudes": (2.0, 4.0), "lags": (7,)},
+    "ce_summer": {"region": "ceurope", "centre": (50.0, 10.0), "n_sites": 10, "onsets": ["2012-06-30"],
+                  "duration": 5, "direction": SE_DIRECTION, "amplitudes": (2.0, 4.0), "lags": (7,)},
     "ce_large": {"region": "ceurope", "centre": (50.0, 10.0), "n_sites": 10, "onsets": ["2012-08-01"],
                  "duration": 14, "direction": SE_DIRECTION, "amplitudes": (8.0,), "lags": (14,)},
 }
@@ -214,6 +229,29 @@ def match(ranked, onsets, duration, sites, lat, lon):
     return res
 
 
+def match_by_stream(ranked, onsets, duration, sites, lat, lon):
+    """Per onset and stream: [rank, peak value / u_K] of the stream's best-ranked matching top-K episode,
+    or [None, largest `peak_ratio`], or None. Shows an injection in its own stream even where an
+    unrelated episode of another stream already matches the window (so `match` cannot change)."""
+    near = _near_sites(sites, lat, lon)
+    res = []
+    for o in onsets:
+        a0, a1 = mjd(o), mjd(o) + duration
+        per = {}
+        for stream, r in ranked.items():
+            hit = None
+            for rank, (pk, ps, span, fp, val) in enumerate(r["events"], 1):
+                if _matches(span, fp, a0, a1, near):
+                    hit = [rank, round(val / r["u"], 3)]
+                    break
+            if hit is None:
+                pr = peak_ratio(r, a0, a1, near)
+                hit = None if pr is None else [None, pr]
+            per[stream] = hit
+        res.append(per)
+    return res
+
+
 def others_changed(ranked, base, onsets, duration, sites, lat, lon):
     """Number of top-K episodes (all streams) not matching the injection that are absent at amplitude 0."""
     def keyset(r):
@@ -273,7 +311,9 @@ def main(argv=None):
                 base_field = z if variant == "none" else q
                 t0 = time.time()
                 base = detect_and_rank(reg, lag, base_field, variant, k, OPTIONS)
-                row = {"0": {"match": match(base, case["onsets"], case["duration"], sites, reg.lat, reg.lon)}}
+                row = {"0": {"match": match(base, case["onsets"], case["duration"], sites, reg.lat, reg.lon),
+                             "by_stream": match_by_stream(base, case["onsets"], case["duration"], sites,
+                                                          reg.lat, reg.lon)}}
                 for amp in case["amplitudes"]:
                     field = [b.copy() for b in base_field]
                     for s, dz in unit.items():
@@ -285,6 +325,8 @@ def main(argv=None):
                     ranked = detect_and_rank(reg, lag, field, variant, k, OPTIONS)
                     row["%g" % amp] = {
                         "match": match(ranked, case["onsets"], case["duration"], sites, reg.lat, reg.lon),
+                        "by_stream": match_by_stream(ranked, case["onsets"], case["duration"], sites,
+                                                     reg.lat, reg.lon),
                         "others_changed": others_changed(ranked, base, case["onsets"], case["duration"], sites,
                                                          reg.lat, reg.lon)}
                 per[variant] = row

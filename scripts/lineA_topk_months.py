@@ -87,8 +87,8 @@ def rerun(region, variant, t018, out, lags, threads, processes, log):
 
 def rank(station, net, region, lags, k, options):
     run = runner.NetworkRun(station, net, t2.REGIONS[region])
-    lat, lon, _, _ = run.sites()
-    res = {}
+    lat, lon, _, centre = run.sites()
+    res = {"n_centre_sites": int(np.count_nonzero(centre))}
     for lag in lags:
         grid = run.grid(lag)
         if len(grid) and int(grid[-1]) >= t2.CUTOFF_MJD:
@@ -106,7 +106,9 @@ def rank(station, net, region, lags, k, options):
                                         int(max((len(e["footprint"]) for e in ev), default=0))],
                     "span_days_p50_max": [float(np.median([e["last_mjd"] - e["first_mjd"] for e in ev]))
                                           if ev else None,
-                                          int(max((e["last_mjd"] - e["first_mjd"] for e in ev), default=0))]}
+                                          int(max((e["last_mjd"] - e["first_mjd"] for e in ev), default=0))],
+                    "n_sites": [int(len(e["footprint"])) for e in ev],
+                    "span_days": [int(e["last_mjd"] - e["first_mjd"]) for e in ev]}
         res["grid_winter_share/%d" % lag] = float(np.isin(month_of(grid), WINTER).mean())
     return res
 
