@@ -135,6 +135,19 @@ SHIFT_YEARS = t2.SHIFT_YEARS
 SHIFT_MIN_USABLE = 6
 SHIFT_MIN_PRESENT = 0.5
 
+# census v2 (high-support class, random-date chance level, chance-corrected precision, noise rate)
+HIGH_MIN_STREAMS = 8                              # in-sample limit (read off the tuning smoke)
+HIGH_ALL_LAGS = (3, 7, 14)
+CHANCE_DRAWS = 1000
+CHANCE_SEED = 20261214
+SATURATION_P = 0.3
+STRICT_COVER = 0.5
+STRICT_KM = 50.0
+CONTRAST_MIN = 3.0
+CONTRAST_SD = 2.0
+QUIET_KM = 200.0                                  # quiet tile: no M >= 5 and no compiled entry this close to its box
+DENSITY_STRATA = (50, 200)                        # stations counted: < 50, 50..199, >= 200
+
 ATTRIBUTION = {
     "unit": "distinct episode (owned top-K episodes of unflagged streams joined where their detection spans "
             "overlap in time and two footprint sites lie within 100 km); its matching span is the union of "
@@ -150,9 +163,9 @@ ATTRIBUTION = {
                   "%d days before the span to its end" % (QUAKE_MIN_MAG, QUAKE_RADIUS_A, QUAKE_RADIUS_B,
                                                           POST_RADIUS_FACTOR, POST_DAYS, STEP_QUAKE_BEFORE_DAYS),
     "equipment": "an NGL code-1 step at a footprint station inside the span",
-    "edge_gap": "a member has a footprint site whose first or last valid grid time lies inside the member's "
-                "span, or at least %g of its footprint sites have a run of invalid grid times longer than the lag "
-                "inside the span" % EDGE_GAP_SHARE,
+    "edge_gap": "a member has at least %g of its footprint sites affected: the site's first or last valid grid "
+                "time, or a run of invalid grid times longer than the lag, lies inside the member's span"
+                % EDGE_GAP_SHARE,
     "common_mode": "the episode has no pass-B member and every pass-A member with the label defined carries "
                    "tier-2's common-mode label (no pass-B detection above u_k within 100 km in the span)",
     "seasonal": "of the n other distinct episodes of the same list within %.0f km that peak in other calendar "
@@ -275,9 +288,28 @@ def list_text(tid, ext, stations):
             % (tid, END_DATE, t2.BUFFER_KM, box_text(ext))) + "\n".join(stations) + "\n"
 
 
-def tile_table(quality):
-    """Every tile with stations: boxes, counts, K, passes, the station list (sha256) and the regions it is not
-    blind to; tiles below the station minimum are listed with the reason."""
+def quiet_refs():
+    """(earthquakes M >= 5 before 2019-01-01, compiled-list positions) for the quiet-tile rule."""
+    with lock_cutoff():
+        q = read_comcat(COMCAT_CSV, COMCAT_META, lock.LOCK_MJD)
+        k = read_known()
+    return (q["lat"], q["lon"]), (k["lat"], k["lon"])
+
+
+def quiet_tile(ext, quakes, known, km=QUIET_KM):
+    """No catalogued earthquake (M >= 5, before 2019) and no compiled-list entry within `km` of the extended box."""
+    def dist(lat, lon):
+        lat, lon = np.asarray(lat, float), np.asarray(lon, float)
+        if not len(lat):
+            return np.zeros(0)
+        return _band_distance_km(lat, ext) if ext[2] == -180.0 and ext[3] == 180.0 else t2.km_to_box(lat, lon, ext)
+    return bool(not (dist(*quakes) <= km).any() and not (dist(*known) <= km).any())
+
+
+def tile_table(quality, refs=None):
+    """Every tile with stations: boxes, counts, K, passes, the station list (sha256), the regions it is not
+    blind to and the quiet flag; tiles below the station minimum are listed with the reason."""
+    quakes, known = refs or quiet_refs()
     with lock_cutoff():
         names, lat, lon, first, end, years = t2.read_station_spans(quality)
         out, lists = collections.OrderedDict(), {}
@@ -290,7 +322,8 @@ def tile_table(quality):
             sy = float(years[inside].sum())
             row = {"core": list(b["core"]), "ext": list(ext), "core_stations": core_n,
                    "stations_counted": int(inside.sum()), "station_years": round(sy, 3), "K": t2.k_rule(sy),
-                   "not_blind": sorted(r for r, bx in NOT_BLIND.items() if box_overlaps(ext, bx))}
+                   "not_blind": sorted(r for r, bx in NOT_BLIND.items() if box_overlaps(ext, bx)),
+                   "quiet": quiet_tile(ext, quakes, known)}
             if row["stations_counted"] < MIN_TILE_STATIONS:
                 row["run"] = False
                 row["reason"] = "fewer than %d stations with 3 years in the extended box" % MIN_TILE_STATIONS
@@ -320,9 +353,10 @@ TILE_RULE = ("core tiles: %g-degree latitude bands, each cut into round(360 cos(
              "%g / cos(phi') degrees of longitude (phi' the extended edge furthest from the equator); a tile runs if "
              "its extended box holds at least %d stations with a span of 3 years before %s and its core holds a "
              "station; K = max(%d, round(SY / %g)) of the extended box; input stations within %g km of it; pass B "
-             "if at least %d stations lie %g to %g km from it"
+             "if at least %d stations lie %g to %g km from it; quiet if no ComCat earthquake of M >= %g (1994 to "
+             "2018) and no compiled-list entry lies within %g km of the extended box"
              % (CORE_DEG, CORE_DEG, MARGIN_DEG, MARGIN_DEG, MIN_TILE_STATIONS, END_DATE, t2.K_MIN, t2.SY_PER_K,
-                t2.BUFFER_KM, t20.PASS_B_MIN_RING_STATIONS, t20.RING_KM[0], t20.RING_KM[1]))
+                t2.BUFFER_KM, t20.PASS_B_MIN_RING_STATIONS, t20.RING_KM[0], t20.RING_KM[1], QUAKE_MIN_MAG, QUIET_KM))
 
 
 def cmd_tiles(a):
@@ -492,12 +526,11 @@ def site_edge(valid_row, grid, span):
 
 
 def edge_rule(sites, lag):
-    """edge_gap of one episode from its footprint sites' (edge, longest invalid run): a data edge at any site,
-    or an invalid run longer than the lag at no less than EDGE_GAP_SHARE of the sites."""
-    if any(s[0] for s in sites):
-        return True
-    gaps = sum(1 for s in sites if s[1] > lag)
-    return bool(gaps > 0 and gaps >= EDGE_GAP_SHARE * len(sites))
+    """edge_gap of one episode from its footprint sites' (edge, longest invalid run): a site is affected if its
+    data edge or an invalid run longer than the lag lies in the span; the label fires if at least
+    EDGE_GAP_SHARE of the sites are affected."""
+    hit = sum(1 for s in sites if s[0] or s[1] > lag)
+    return bool(hit > 0 and hit >= EDGE_GAP_SHARE * len(sites))
 
 
 def shifted_edge(sites, lag):
@@ -593,7 +626,8 @@ def rank_tile(token, tid, core, ext, k, passes, station_d2, network):
                                                                             "common_mode", "season")},
                                             edge_gap=bool(edge_rule(edge_sites["0"], lag)) if edge_sites["0"]
                                             is not None else True, edge_gap_tier2=e["labels"].get("edge_gap")),
-                             "edge_sites": edge_sites, "edge_shift": edge_shift})
+                             "edge_sites": edge_sites, "edge_shift": edge_shift,
+                             "record": [int(grid[0]), int(grid[-1])] if len(grid) else None})
         streams.append({"lag": lag, "pass": pas, "stream": name, "u": entry["u"], "found": entry["found"],
                         "t2_flagged": bool(entry.get("flagged")), "episodes": len(events), "owned": owned,
                         "cover_norm": cover_norm, "above_cap_any": above, "flags": flags})
@@ -681,8 +715,15 @@ def distinct_from(eps, groups):
                     "edge_shift": {str(y): (None if any(member_edge(e, y) is None for e in m)
                                             else any(member_edge(e, y) for e in m)) for y in SHIFT_YEARS},
                     "common_mode": bool(not any(e["pass"] == "B" for e in m) and cm_def and all(cm_def)),
-                    "streams": sorted({"%s/%d/%s/%s" % (e["tile"], e["lag"], e["pass"], e["stream"]) for e in m})})
+                    "streams": sorted({"%s/%d/%s/%s" % (e["tile"], e["lag"], e["pass"], e["stream"]) for e in m}),
+                    "record": _record([e.get("record") for e in m])})
+        out[-1]["n_streams"] = len(out[-1]["streams"])
     return out
+
+
+def _record(recs):
+    recs = [r for r in recs if r]
+    return [min(r[0] for r in recs), max(r[1] for r in recs)] if recs else None
 
 
 def seasonal_flags(dist):
@@ -776,6 +817,146 @@ def label_rates(dist):
     return out
 
 
+def high_support(d):
+    return bool(d["n_streams"] >= HIGH_MIN_STREAMS or set(HIGH_ALL_LAGS) <= set(d["lags"]))
+
+
+def known_strict(lo, hi, clat, clon, known):
+    """(volcanic, other, ids) of the strict match: entry [start - tol, end + tol] covers at least STRICT_COVER of
+    [lo, hi] and the entry lies within patch_km + STRICT_KM of the footprint centroid."""
+    k = known
+    if not len(k["start"]):
+        return False, False, []
+    ov = np.minimum(hi, k["end"] + KNOWN_TOL_DAYS) - np.maximum(lo, k["start"] - KNOWN_TOL_DAYS)
+    d = ns.great_circle_km(clat, clon, k["lat"], k["lon"])
+    hit = np.flatnonzero((ov >= STRICT_COVER * (hi - lo)) & (d <= k["patch"] + STRICT_KM))
+    vol = k["volcanic"][hit]
+    return bool(vol.any()), bool((~vol).any()), [k["ids"][i] for i in hit]
+
+
+def chance_rates(d, refs, rng, draws=CHANCE_DRAWS):
+    """Shares of random-date copies of a distinct episode (start uniform over its record, footprint and duration
+    kept) at which the standard list label, the strict list label and the earthquake label fire; None if the
+    record is shorter than the episode."""
+    if not d.get("record"):
+        return None
+    dur = d["hi"] - d["lo"]
+    g0, g1 = d["record"]
+    if g1 - dur <= g0:
+        return None
+    s0 = rng.uniform(g0, g1 - dur, draws)[:, None]
+    s1 = s0 + dur
+    flat, flon = np.asarray(d["lat"], float), np.asarray(d["lon"], float)
+    k = refs.known
+    if len(k["start"]):
+        near = ns.great_circle_km(flat[:, None], flon[:, None], k["lat"][None, :], k["lon"][None, :]).min(axis=0) \
+            <= t2.MATCH_KM + k["patch"]
+        t_ok = (k["start"][None, :] - KNOWN_TOL_DAYS <= s1) & (s0 <= k["end"][None, :] + KNOWN_TOL_DAYS)
+        p_std = float((t_ok & near[None, :]).any(axis=1).mean())
+        cnear = ns.great_circle_km(d["centroid"][0], d["centroid"][1], k["lat"], k["lon"]) <= k["patch"] + STRICT_KM
+        ov = np.minimum(s1, k["end"][None, :] + KNOWN_TOL_DAYS) - np.maximum(s0, k["start"][None, :] - KNOWN_TOL_DAYS)
+        p_strict = float(((ov >= STRICT_COVER * dur) & cnear[None, :]).any(axis=1).mean())
+    else:
+        p_std = p_strict = 0.0
+    q = refs.quakes
+    fired = np.zeros(draws, dtype=bool)
+    if len(q["mjd"]):
+        r = quake_radius_km(q["mag"])
+        cd = ns.great_circle_km(d["centroid"][0], d["centroid"][1], q["lat"], q["lon"])
+        cand = np.flatnonzero(cd <= r * max(1.0, POST_RADIUS_FACTOR) + 2 * CAP["extent_km"])
+        if len(cand):
+            dq = ns.great_circle_km(flat[:, None], flon[:, None], q["lat"][cand][None, :],
+                                    q["lon"][cand][None, :]).min(axis=0)
+            t, rr, pd = q["mjd"][cand], r[cand], post_days(q["mag"][cand])
+            co = (dq <= rr)
+            post = (dq <= POST_RADIUS_FACTOR * rr) & (pd > 0)
+            if co.any():
+                fired |= ((t[co][None, :] >= s0) & (t[co][None, :] <= s1)).any(axis=1)
+            if post.any():
+                fired |= ((t[post][None, :] < s0) & (t[post][None, :] >= s0 - pd[post][None, :])).any(axis=1)
+    st = [refs.steps2[x] for x in d["stations"] if x in refs.steps2 and len(refs.steps2[x])]
+    if st:
+        ts = np.concatenate(st).astype(float)[None, :]
+        fired |= ((ts >= s0 - STEP_QUAKE_BEFORE_DAYS) & (ts <= s1)).any(axis=1)
+    return {"p_std": p_std, "p_strict": p_strict, "p_quake": float(fired.mean())}
+
+
+def annotate_v2(dist, refs, seed=CHANCE_SEED):
+    """Random-date chance rates, list test and cause of every high-support episode (in place; one generator in
+    a fixed episode order)."""
+    high = sorted([d for d in dist if high_support(d)], key=lambda d: (d["first"], d["centroid"][0], d["centroid"][1]))
+    rng = np.random.default_rng(seed)
+    for d in high:
+        c = chance_rates(d, refs, rng)
+        d["chance"] = c
+        lab = dict(d["labels"])
+        if c is None:
+            d["list_test"], d["list_p"], d["list_hit"] = "no record", None, None
+        elif c["p_std"] <= SATURATION_P:
+            d["list_test"], d["list_p"] = "standard", c["p_std"]
+            d["list_hit"] = bool(lab["known_sse"] or lab["known_volcanic"])
+        else:
+            vol, sse, ids = known_strict(d["lo"], d["hi"], d["centroid"][0], d["centroid"][1], refs.known)
+            lab["known_volcanic"], lab["known_sse"] = vol, sse
+            d["strict_ids"] = ids
+            d["list_test"] = "strict" if c["p_strict"] <= SATURATION_P else "saturating"
+            d["list_p"], d["list_hit"] = c["p_strict"], bool(vol or sse)
+        d["cause_v2"] = primary_label(lab)
+    return dist
+
+
+def census_v2(dist, station_years=None):
+    """The high-support census (section 17 of the pre-registration) of annotated episodes: chance-corrected
+    precision of the list label against random dates, the earthquake label against random dates, and the
+    high-support unexplained count (per 1000 station-years if given)."""
+    high = [d for d in dist if high_support(d)]
+    test = [d for d in high if d.get("list_test") in ("standard", "strict")]
+    n = len(test)
+    m = sum(bool(d["list_hit"]) for d in test)
+    s = sum(d["list_p"] for d in test)
+    sd = math.sqrt(sum(d["list_p"] * (1.0 - d["list_p"]) for d in test))
+    rec = [d for d in high if d.get("chance")]
+    u = sum(d.get("cause_v2") == "unexplained" for d in high)
+    return {"distinct": len(dist), "high": len(high), "no_record": len(high) - len(rec),
+            "saturating": sum(d.get("list_test") == "saturating" for d in high),
+            "testable": n, "matched": int(m), "expected": round(s, 3), "null_sd_count": round(sd, 3),
+            "precision": (m / n) if n else None, "precision_chance": (s / n) if n else None,
+            "precision_excess": ((m - s) / n) if n else None, "null_sd": (sd / n) if n else None,
+            "contrast_present": bool(n and m - s >= max(CONTRAST_MIN, CONTRAST_SD * sd)),
+            "earthquake_observed": int(sum(bool(d["labels"]["earthquake"]) for d in rec)),
+            "earthquake_expected": round(sum(d["chance"]["p_quake"] for d in rec), 3),
+            "U_high": int(u), "station_years": station_years,
+            "U_per_1000_sy": (1000.0 * u / station_years) if station_years else None,
+            "causes_high": dict(collections.Counter(d.get("cause_v2") for d in high)),
+            "list_tests": dict(collections.Counter(d.get("list_test") for d in high))}
+
+
+def density_stratum(stations_counted):
+    return sum(stations_counted >= x for x in DENSITY_STRATA)
+
+
+def noise_census(dist, table):
+    """High-support unexplained episodes per 1000 station-years on quiet tiles (owner tile), per density
+    stratum, and the count on blind non-quiet tiles against that rate scaled by their station-years."""
+    out = {}
+    for st in range(len(DENSITY_STRATA) + 1):
+        rows = {tid: r for tid, r in table.items() if r.get("run") and density_stratum(r["stations_counted"]) == st}
+        quiet = {t for t, r in rows.items() if r.get("quiet")}
+        blind = {t for t, r in rows.items() if not r.get("quiet") and not r.get("not_blind")}
+        sy_q = sum(rows[t]["station_years"] for t in quiet)
+        sy_b = sum(rows[t]["station_years"] for t in blind)
+        hq = [d for d in dist if high_support(d) and d["owner"] in quiet]
+        hb = [d for d in dist if high_support(d) and d["owner"] in blind]
+        uq = sum(d.get("cause_v2") == "unexplained" for d in hq)
+        ub = sum(d.get("cause_v2") == "unexplained" for d in hb)
+        rate = (uq / sy_q) if sy_q else None
+        out[str(st)] = {"quiet_tiles": len(quiet), "quiet_sy": round(sy_q, 1), "quiet_U_high": int(uq),
+                        "rate_per_1000_sy": (1000 * rate) if rate is not None else None,
+                        "blind_tiles": len(blind), "blind_sy": round(sy_b, 1), "blind_U_high": int(ub),
+                        "blind_expected": (rate * sy_b) if rate is not None else None}
+    return out
+
+
 def season_check(tile_results, lags=LAGS):
     """T020's combined season statistic per lag over the tiles (owned episodes of unflagged streams)."""
     out = {}
@@ -813,7 +994,7 @@ def lag30_kept(tile_results, c1res):
     return bool(unflagged >= t20.LAG30_MIN_UNFLAGGED_SHARE * len(rows) and c and c["judged"] and c["holds"])
 
 
-def evaluate(tile_results, refs, table=None):
+def evaluate(tile_results, refs, table=None, station_years=None):
     c1res = season_check(tile_results)
     census_lags = [lag for lag in PRIMARY_LAGS if c1res[lag]["holds"]]
     keep30 = lag30_kept(tile_results, c1res)
@@ -821,7 +1002,9 @@ def evaluate(tile_results, refs, table=None):
     eps = [e for r in tile_results.values() for e in r["episodes"]
            if not e["flags"] and counts[(e["tile"], e["lag"])]["covered"]]
     primary = [e for e in eps if e["lag"] in census_lags]
-    dist = attribute(distinct_from(primary, join_episodes(primary)), refs)
+    dist = annotate_v2(attribute(distinct_from(primary, join_episodes(primary)), refs), refs)
+    if station_years is None and table:
+        station_years = sum(r["station_years"] for r in table.values() if r.get("run"))
     per_lag = {}
     for lag in list(PRIMARY_LAGS) + ([30] if keep30 else []):
         sub = [e for e in eps if e["lag"] == lag]
@@ -837,10 +1020,14 @@ def evaluate(tile_results, refs, table=None):
                           "not_blind": (table or {}).get(tid, {}).get("not_blind", []),
                           "census": census(by_tile.get(tid, []))}
     blind = [d for d in dist if not any((table or {}).get(t, {}).get("not_blind") for t in d["tiles"])]
+    sy_blind = (sum(r["station_years"] for r in table.values() if r.get("run") and not r.get("not_blind"))
+                if table else None)
     return {"season_check": c1res, "census_lags": census_lags, "lag30_kept": keep30,
-            "primary": census(dist), "primary_blind_tiles_only": census(blind), "label_rates": label_rates(dist),
+            "census_v2": census_v2(dist, station_years), "census_v2_blind": census_v2(blind, sy_blind),
+            "noise": noise_census(dist, table) if table else None,
+            "moved_span_census": census(dist), "label_rates": label_rates(dist),
             "per_lag": per_lag, "tiles": tiles_out,
-            "catalogue": sorted(dist, key=lambda d: (-d["peak_over_u"], d["first"]))}
+            "catalogue": sorted(dist, key=lambda d: (not high_support(d), -d["peak_over_u"], d["first"]))}
 
 
 # ---------------------------------------------------------------------------
@@ -1048,7 +1235,8 @@ def _run(run_log, resume=False):
                        "seconds": dict(seconds), "evaluation": ev}, indent=1, default=runner._json_default)
     info = {"out": OUT, "results_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
             "summary_sha256": hashlib.sha256(summary.encode("utf-8")).hexdigest(),
-            "primary": {k: ev["primary"][k] for k in ("distinct", "usable", "U", "E")}}
+            "census_v2": {k: ev["census_v2"][k] for k in ("distinct", "high", "testable", "matched", "expected",
+                                                           "U_high")}}
     run_log.append("result", **info)                   # the result line precedes the result files
     lk.write_new(os.path.join(OUT, "T021_results.json"), text)
     lk.write_new(os.path.join(OUT, "T021_summary.txt"), summary)
@@ -1072,6 +1260,17 @@ def _census_line(c):
         " ".join("%s:%d/%d" % (y, b["observed"], b["moved"]) for y, b in c["by_shift"].items()))
 
 
+def _v2_line(c):
+    return ("distinct %d, high %d (no record %d, list saturating %d; tests %s); list precision %s against chance "
+            "%s: excess %s (null sd %s), matched %d expected %s -> contrast %s; earthquake %d expected %s; "
+            "unexplained %d (%s per 1000 SY of %s); causes %s" % (
+                c["distinct"], c["high"], c["no_record"], c["saturating"], c["list_tests"], _f(c["precision"], 3),
+                _f(c["precision_chance"], 3), _f(c["precision_excess"], 3), _f(c["null_sd"], 3), c["matched"],
+                _f(c["expected"], 1), "PRESENT" if c["contrast_present"] else "absent", c["earthquake_observed"],
+                _f(c["earthquake_expected"], 1), c["U_high"], _f(c["U_per_1000_sy"]),
+                _f(c["station_years"], 0), ",".join("%s %d" % kv for kv in sorted(c["causes_high"].items()))))
+
+
 def summary_text(title, seconds, ev):
     L = ["%s; seconds %s" % (title, {k: round(v) for k, v in seconds.items()}),
          "season check per lag: %s" % "; ".join(
@@ -1079,10 +1278,14 @@ def summary_text(title, seconds, ev):
                                              "not testable", _f(c["statistic"], 3), _f(c["limit"], 3), c["n"])
              for lag, c in ev["season_check"].items()),
          "census lags %s; lag 30 %s" % (ev["census_lags"], "kept (described)" if ev["lag30_kept"] else "dropped"),
-         "PRIMARY: " + _census_line(ev["primary"]),
-         "  blind tiles only: " + _census_line(ev["primary_blind_tiles_only"])]
-    for lag, v in ev["per_lag"].items():
-        L.append("  lag %s: %s" % (lag, _census_line(v["census"])))
+         "CENSUS v2 (high-support class): " + _v2_line(ev["census_v2"]),
+         "  blind tiles only: " + _v2_line(ev["census_v2_blind"])]
+    for st, v in (ev.get("noise") or {}).items():
+        L.append("  noise, density stratum %s: quiet tiles %d, SY %.0f, U_high %d, rate/1000 SY %s; blind non-quiet "
+                 "tiles %d, SY %.0f, U_high %d against %s" % (st, v["quiet_tiles"], v["quiet_sy"], v["quiet_U_high"],
+                                                             _f(v["rate_per_1000_sy"]), v["blind_tiles"], v["blind_sy"],
+                                                             v["blind_U_high"], _f(v["blind_expected"], 1)))
+    L.append("moved-span census (described; edge_gap chance): " + _census_line(ev["moved_span_census"]))
     L.append("label rates (all episodes / census episodes / same at moved spans / on listed events):")
     for name, v in ev["label_rates"].items():
         L.append("  %-15s %s / %s / %s / %s (n listed %d)" % (
@@ -1095,11 +1298,11 @@ def summary_text(title, seconds, ev):
     L.append("tiles covered per lag: %s" % " ".join("%s:%d/%d" % (lag, cov[(str(lag), True)],
                                                                   cov[(str(lag), True)] + cov[(str(lag), False)])
                                                      for lag in LAGS))
-    L.append("top 10 unexplained (descriptive; not candidates):")
-    for d in [d for d in ev["catalogue"] if d["cause"] == "unexplained"][:10]:
-        L.append("  %s..%s %7.2f %8.2f sites %d lags %s peak/u %.2f owner %s" % (
+    L.append("top 10 high-support unexplained (descriptive; not candidates):")
+    for d in [d for d in ev["catalogue"] if high_support(d) and d.get("cause_v2") == "unexplained"][:10]:
+        L.append("  %s..%s %7.2f %8.2f sites %d streams %d lags %s peak/u %.2f owner %s" % (
             t2.mjd_to_date(int(d["first"])), t2.mjd_to_date(int(d["last"])), d["centroid"][0], d["centroid"][1],
-            len(d["lat"]), d["lags"], d["peak_over_u"], d["owner"]))
+            len(d["lat"]), d["n_streams"], d["lags"], d["peak_over_u"], d["owner"]))
     return "\n".join(L) + "\n"
 
 
@@ -1107,40 +1310,72 @@ def summary_text(title, seconds, ev):
 # smoke (tuning region, data before 2018-01-01) and estimate
 # ---------------------------------------------------------------------------
 
+SMOKE_STATION_ROOT = os.path.join("D:" + os.sep, "Faultline", "runs", "T018_tier2")
+SMOKE_NETWORK_ROOT = os.path.join("D:" + os.sep, "Faultline", "runs", "T019_rev1", "P")
+SMOKE_CONTROLS = ("central_us_control",)          # T020 quiet control (data before 2019); no list, no confirmation use
+
+
+def smoke_paths(region):
+    """(station d2, network, K, station-years, passes, box, date limit) of a tuning region (data before 2018,
+    T018 station stage and T019 P network stage) or a quiet T020 control (data before 2019, T020 outputs)."""
+    if region in t2.REGIONS:
+        with open(runner.K_FILE, encoding="utf-8") as f:
+            kv = json.load(f)["regions"][region]
+        return (os.path.join(SMOKE_STATION_ROOT, region, "station", "d2"),
+                os.path.join(SMOKE_NETWORK_ROOT, region, "network"), int(kv["K"]),
+                float(kv["station_years"]), tuple(runner.PASSES[region]), t2.REGIONS[region],
+                date_to_mjd(dt.date(2018, 1, 1)))
+    if region in SMOKE_CONTROLS:
+        with open(t20.K_FILE, encoding="utf-8") as f:
+            kv = json.load(f)["regions"][region]
+        return (os.path.join(t20.OUT, region, "station", "d2"), os.path.join(t20.OUT, region, "network"),
+                int(kv["K"]), float(kv["station_years"]), tuple(t20.PASSES[region]), t20.REGIONS[region],
+                lock.LOCK_MJD)
+    raise lk.GateError("smoke runs only on a tuning region (%s) or a quiet control (%s)"
+                       % (", ".join(t2.REGIONS), ", ".join(SMOKE_CONTROLS)))
+
+
 def cmd_smoke(a):
     region = a.region
-    if region not in t2.REGIONS:
-        raise lk.GateError("smoke runs only on a tuning region (%s)" % ", ".join(t2.REGIONS))
-    if t2.CUTOFF_MJD != date_to_mjd(dt.date(2018, 1, 1)):
-        raise lk.GateError("the tier-2 date limit is not 2018-01-01")
-    station_d2 = a.station_d2 or os.path.join(r"D:\Faultline\runs\T018_tier2", region, "station", "d2")
-    network = a.network or os.path.join(r"D:\Faultline\runs\T019_rev1\P", region, "network")
-    for lag in LAGS:
-        g = np.load(os.path.join(station_d2, "lag%d" % lag, "grid.npy"))
-        if len(g) and int(g[-1]) >= t2.CUTOFF_MJD:
-            raise lk.GateError("smoke: grid reaches 2018-01-01")
-    out = a.out or os.path.join(SMOKE_ROOT, "%s_%s" % (region, time.strftime("%Y%m%d_%H%M%S")))
-    if os.path.exists(out):
-        raise lk.GateError("%s exists" % out)
-    os.makedirs(out)
-    with open(runner.K_FILE, encoding="utf-8") as f:
-        k = int(json.load(f)["regions"][region]["K"])
-    box = t2.REGIONS[region]
-    token = lk.GateToken("smoke-tuning-region", {}, {})   # tuning data only; not a registered run
-    t0 = time.time()
-    res = rank_tile(token, region, box, box, k, runner.PASSES[region], station_d2, network)
-    t1 = time.time()
-    refs = Refs.load(t2.CUTOFF_MJD)
-    t2_ = time.time()
-    ev = evaluate({region: res}, refs)
-    t3 = time.time()
+    station_d2, network, k, sy, passes, box, limit = smoke_paths(region)
+    station_d2, network = a.station_d2 or station_d2, a.network or network
+    cm = lock_cutoff() if limit == lock.LOCK_MJD else contextlib.nullcontext()
+    with cm:
+        if t2.CUTOFF_MJD != limit:
+            raise lk.GateError("the tier-2 date limit is not the region's limit")
+        for lag in LAGS:
+            g = np.load(os.path.join(station_d2, "lag%d" % lag, "grid.npy"))
+            if len(g) and int(g[-1]) >= limit:
+                raise lk.GateError("smoke: grid reaches the region's date limit")
+        out = a.out or os.path.join(SMOKE_ROOT, "%s_%s" % (region, time.strftime("%Y%m%d_%H%M%S")))
+        if os.path.exists(out):
+            raise lk.GateError("%s exists" % out)
+        os.makedirs(out)
+        t0 = time.time()
+        if a.from_result:
+            with open(a.from_result, encoding="utf-8") as f:
+                res = json.load(f)["tile_result"]
+            if res["tile"] != region:
+                raise lk.GateError("the stored ranking is of another region")
+        else:
+            token = lk.GateToken("smoke-%s" % region, {}, {})   # tuning or control data only; not a registered run
+            res = json.loads(json.dumps(rank_tile(token, region, box, box, k, passes, station_d2, network),
+                                        default=runner._json_default))
+        t1 = time.time()
+        refs = Refs.load(limit)
+        t2_ = time.time()
+        ev = evaluate({region: res}, refs, station_years=sy)
+        t3 = time.time()
     seconds = {"rank": t1 - t0, "references": t2_ - t1, "evaluate": t3 - t2_}
-    summary = summary_text("T021 SMOKE on tuning region %s (K %d), data before 2018-01-01, station %s, network %s"
-                           % (region, k, station_d2, network), seconds, ev)
+    summary = summary_text("T021 SMOKE on %s (K %d, SY %.0f), data before %s, station %s, network %s%s" % (
+        region, k, sy, t2.mjd_to_date(limit), station_d2, network,
+        ", ranking from %s" % a.from_result if a.from_result else ""), seconds, ev)
     lk.write_new(os.path.join(out, "smoke_summary.txt"), summary)
     lk.write_new(os.path.join(out, "smoke_evaluation.json"),
-                 json.dumps({"region": region, "K": k, "seconds": seconds, "evaluation": ev,
+                 json.dumps({"region": region, "K": k, "station_years": sy, "seconds": seconds, "evaluation": ev,
                              "streams": res["streams"]}, indent=1, default=runner._json_default))
+    if not a.from_result:
+        lk.write_new(os.path.join(out, "tile_result.json"), json.dumps({"tile_result": res}))
     print(summary, end="", flush=True)
 
 
@@ -1184,6 +1419,7 @@ def main(argv=None):
     p.add_argument("--station-d2")
     p.add_argument("--network")
     p.add_argument("--out")
+    p.add_argument("--from-result", help="tile_result.json of an earlier smoke of the same region")
     sub.add_parser("estimate")
     a = ap.parse_args(argv)
     return {"tiles": cmd_tiles, "inputs": cmd_inputs, "run": cmd_run, "smoke": cmd_smoke,

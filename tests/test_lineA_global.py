@@ -156,10 +156,13 @@ class TestLabels(unittest.TestCase):
         v3 = v.copy()
         v3[25:35] = False
         self.assertEqual(G.site_edge(v3, grid, (120, 140)), [False, 10])
-        self.assertTrue(G.edge_rule([[True, 0], [False, 0], [False, 0]], 7))
+        self.assertFalse(G.edge_rule([[True, 0], [False, 0], [False, 0]], 7))       # one site of three
+        self.assertTrue(G.edge_rule([[True, 0], [False, 10], [False, 0]], 7))       # edge and gap count alike
         self.assertTrue(G.edge_rule([[False, 10], [False, 10], [False, 0]], 7))
+        self.assertTrue(G.edge_rule([[True, 0], [False, 0]], 7))                    # half
         self.assertFalse(G.edge_rule([[False, 10], [False, 0], [False, 0]], 7))
         self.assertFalse(G.edge_rule([[False, 7], [False, 7]], 7))
+        self.assertFalse(G.edge_rule([], 7))
 
     def test_known_label(self):
         k = {"start": np.array([100.0, 100.0]), "end": np.array([110.0, 110.0]), "lat": np.array([0.0, 10.0]),
@@ -230,6 +233,111 @@ class TestJoinAndCensus(unittest.TestCase):
         spread = [ep(mjd("%d-%02d-01" % (2000 + i, 1 + i % 12)), mjd("%d-%02d-05" % (2000 + i, 1 + i % 12)),
                      [10.0], [10.0]) for i in range(12)]
         self.assertFalse(any(G.seasonal_flags(G.distinct_from(spread, [[i] for i in range(12)]))))
+
+
+class TestCensusV2(unittest.TestCase):
+    def dist(self, eps, groups=None):
+        for e in eps:
+            e.setdefault("record", [mjd("2005-01-01"), mjd("2015-01-01")])
+        return G.distinct_from(eps, groups or [[i] for i in range(len(eps))])
+
+    def test_high_support_and_record(self):
+        eps = [ep(1000, 1010, [10.0], [10.0], stream="s%d" % i, lag=3 if i < 4 else 7) for i in range(7)]
+        eps[0]["record"], eps[1]["record"] = [900, 2000], [800, 1900]
+        d = G.distinct_from(eps, [list(range(7))])[0]
+        self.assertEqual((d["n_streams"], d["record"]), (7, [800, 2000]))
+        self.assertFalse(G.high_support(d))
+        eps.append(ep(1000, 1010, [10.0], [10.0], stream="s7", lag=7))
+        self.assertTrue(G.high_support(G.distinct_from(eps, [list(range(8))])[0]))
+        three = [ep(1000, 1010, [10.0], [10.0], lag=g) for g in (3, 7, 14)]
+        d3 = G.distinct_from(three, [[0, 1, 2]])[0]
+        self.assertTrue(d3["n_streams"] == 3 and G.high_support(d3))
+        self.assertFalse(G.high_support(G.distinct_from(three[:2], [[0, 1]])[0]))
+
+    def test_known_strict(self):
+        k = {"start": np.array([100.0]), "end": np.array([110.0]), "lat": np.array([0.0]), "lon": np.array([0.0]),
+             "patch": np.array([50.0]), "volcanic": np.array([False]), "ids": ["c:s"]}
+        self.assertEqual(G.known_strict(100, 120, 0.5, 0.0, k), (False, True, ["c:s"]))     # covers 15 of 20
+        self.assertEqual(G.known_strict(100, 140, 0.5, 0.0, k)[:2], (False, False))         # 15 of 40
+        self.assertEqual(G.known_strict(100, 120, 1.0, 0.0, k)[:2], (False, False))         # 111 km > 100 km
+
+    def test_chance_rates(self):
+        e = ep(mjd("2010-01-01"), mjd("2010-01-10"), [10.0], [10.0], lag=3)
+        e["record"] = [mjd("2008-01-01"), mjd("2012-01-01")]
+        d = G.distinct_from([e], [[0]])[0]
+        dur = d["hi"] - d["lo"]
+        k = {"start": np.array([float(mjd("2009-01-01"))]), "end": np.array([float(mjd("2009-12-31"))]),
+             "lat": np.array([10.0]), "lon": np.array([10.0]), "patch": np.array([0.0]),
+             "volcanic": np.array([False]), "ids": ["x"]}
+        c = G.chance_rates(d, empty_refs(known=k), np.random.default_rng(1), draws=20000)
+        span = d["record"][1] - dur - d["record"][0]
+        expect = (k["end"][0] - k["start"][0] + 2 * G.KNOWN_TOL_DAYS + dur) / span
+        self.assertAlmostEqual(c["p_std"], expect, delta=0.015)
+        self.assertLess(c["p_strict"], c["p_std"])
+        self.assertEqual(c["p_quake"], 0.0)
+        q = {"mjd": np.array([float(mjd("2011-01-01"))]), "lat": np.array([10.0]), "lon": np.array([10.0]),
+             "mag": np.array([7.0])}
+        cq = G.chance_rates(d, empty_refs(quakes=q), np.random.default_rng(1), draws=20000)
+        r = G.post_days(np.array([7.0]))[0]
+        self.assertAlmostEqual(cq["p_quake"], (dur + r) / span, delta=0.015)
+        steps2 = {"S0": np.array([mjd("2010-06-01")], dtype=np.int64)}
+        cs = G.chance_rates(d, empty_refs(steps2=steps2), np.random.default_rng(1), draws=20000)
+        self.assertAlmostEqual(cs["p_quake"], (dur + G.STEP_QUAKE_BEFORE_DAYS) / span, delta=0.015)
+        d["record"] = [d["lo"], d["lo"] + dur]
+        self.assertIsNone(G.chance_rates(d, empty_refs(), np.random.default_rng(1)))
+
+    def test_census_v2_contrast_and_saturation(self):
+        t = [mjd("2006-01-01") + 200 * i for i in range(10)]
+        eps = [ep(x, x + 5, [10.0], [10.0], lag=g, stream="s") for x in t for g in (3, 7, 14)]
+        groups = [[3 * i, 3 * i + 1, 3 * i + 2] for i in range(10)]
+        k = {"start": np.array([float(x) for x in t[:6]]), "end": np.array([float(x + 5) for x in t[:6]]),
+             "lat": np.full(6, 10.0), "lon": np.full(6, 10.0), "patch": np.zeros(6),
+             "volcanic": np.zeros(6, bool), "ids": ["k%d" % i for i in range(6)]}
+        refs = empty_refs(known=k)
+        d = G.annotate_v2(G.attribute(self.dist(eps, groups), refs), refs)
+        c = G.census_v2(d, station_years=500.0)
+        self.assertEqual((c["high"], c["testable"], c["matched"], c["saturating"]), (10, 10, 6, 0))
+        self.assertLess(c["expected"], 1.5)
+        self.assertTrue(c["contrast_present"])
+        self.assertEqual(c["U_high"], 4)
+        self.assertAlmostEqual(c["U_per_1000_sy"], 8.0)
+        self.assertEqual(G.census_v2(d)["U_per_1000_sy"], None)
+        # one long list entry over the whole record: the standard match saturates, the strict match decides
+        k2 = {"start": np.array([float(mjd("2004-01-01"))]), "end": np.array([float(mjd("2016-01-01"))]),
+              "lat": np.array([10.0]), "lon": np.array([10.0]), "patch": np.array([0.0]),
+              "volcanic": np.array([False]), "ids": ["long"]}
+        refs2 = empty_refs(known=k2)
+        d2 = G.annotate_v2(G.attribute(self.dist([ep(t[0], t[0] + 5, [10.0], [10.0], lag=g) for g in (3, 7, 14)],
+                                                 [[0, 1, 2]]), refs2), refs2)
+        self.assertEqual(d2[0]["list_test"], "saturating")
+        c2 = G.census_v2(d2)
+        self.assertEqual((c2["saturating"], c2["testable"], c2["contrast_present"]), (1, 0, False))
+        self.assertEqual(d2[0]["cause_v2"], "known_sse")          # the strict match still labels it
+
+    def test_quiet_tile(self):
+        ext = [40.0, 50.0, 0.0, 10.0]
+        none = (np.zeros(0), np.zeros(0))
+        self.assertTrue(G.quiet_tile(ext, none, none))
+        self.assertFalse(G.quiet_tile(ext, (np.array([51.0]), np.array([5.0])), none))       # 111 km
+        self.assertTrue(G.quiet_tile(ext, (np.array([52.0]), np.array([5.0])), none))        # 222 km
+        self.assertFalse(G.quiet_tile(ext, none, (np.array([45.0]), np.array([5.0]))))
+        self.assertFalse(G.quiet_tile([60.0, 70.0, -180.0, 180.0], (np.array([71.0]), np.array([33.0])), none))
+
+    def test_noise_census(self):
+        table = {"q": {"run": True, "quiet": True, "stations_counted": 30, "station_years": 1000.0},
+                 "b": {"run": True, "quiet": False, "stations_counted": 40, "station_years": 3000.0},
+                 "n": {"run": True, "quiet": False, "not_blind": True, "stations_counted": 40,
+                       "station_years": 3000.0}}
+        x = ep(1000, 1010, [10.0], [10.0], lag=3)
+        dist = []
+        for owner, cause in (("q", "unexplained"), ("q", "equipment"), ("b", "unexplained"), ("n", "unexplained")):
+            d = G.distinct_from([dict(x, lag=g) for g in (3, 7, 14)], [[0, 1, 2]])[0]
+            d["owner"], d["cause_v2"] = owner, cause
+            dist.append(d)
+        n = G.noise_census(dist, table)["0"]
+        self.assertEqual((n["quiet_U_high"], n["blind_U_high"]), (1, 1))
+        self.assertAlmostEqual(n["rate_per_1000_sy"], 1.0)
+        self.assertAlmostEqual(n["blind_expected"], 3.0)
 
 
 class TestFlags(unittest.TestCase):
