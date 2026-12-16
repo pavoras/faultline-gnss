@@ -122,6 +122,7 @@ from faultline import sources  # noqa: E402
 from faultline import tier2 as t2  # noqa: E402
 from faultline.io_ngl import Tenv3Series, date_to_mjd, safe_file_name, yymmmdd_to_mjd  # noqa: E402
 import lineA_global as lg  # noqa: E402
+import lineA_cache as cache  # noqa: E402
 import lineA_station_stage as sst  # noqa: E402   (done-list layout of P's station stage; read only)
 import lineA_T020 as t20  # noqa: E402
 import lineA_tier2 as runner  # noqa: E402
@@ -960,6 +961,7 @@ class Context:
         self.end_mjd = date_to_mjd(dt.date.fromisoformat(end_date))
         lock.check_range(None, self.end_mjd)
         self.root, self.token, self.daily_dir, self.smoke = root, token, daily_dir, smoke
+        self.verify, self.verify_seed = cache.VERIFY_PERCENT, cache.VERIFY_SEED
 
     def cutoff(self):
         if self.end_mjd == lock.LOCK_MJD:
@@ -1006,6 +1008,7 @@ def registered_token(design_path=DESIGN_FILE):
     token = lk.git_gate(REPO, [lg.PREREG_MD, lg.PREREG_INPUTS, rel_design], code_commit=reg.get("code_commit"),
                         require_remote=True)
     t20.check_p_frozen(reg["code_commit"])
+    lg.check_execution(reg, token)
     if registered_design_sha(reg) != lk.sha256_file(design_path):
         raise lk.GateError("the inputs file does not register this stage-B design")
     if not lk.RunLog(lg.RUN_LOG).has_result():
@@ -1033,23 +1036,31 @@ def smoke_context(region, root=TMP_ROOT):
     return Context(region, box, box, k, t20.PASSES[region], names, lg.END_DATE, root, token, smoke=True)
 
 
-def tile_context(tid, design, root=RUN_ROOT):
+def tile_context(tid, design, root=RUN_ROOT, design_path=DESIGN_FILE,
+                 verify=cache.VERIFY_PERCENT, seed=cache.VERIFY_SEED):
     """A tile of the stage-B design; only after the registration gate."""
     if tid not in design["tiles"]:
         raise lk.GateError("%s is not a stage-B tile" % tid)
-    token = registered_token()
-    tab, lists = lg.check_tiles()
+    token = registered_token(design_path)
+    audit = cache.Audit(verify, seed, tid)
+    tab, lists = lg.check_tiles(audit)
     row = tab[tid]
     names = [x.split("#", 1)[0].split()[0] for x in lists[tid].splitlines() if x.split("#", 1)[0].split()]
-    return Context(tid, row["core"], row["ext"], row["K"], row["passes"], names, lg.END_DATE, root, token)
+    ctx = Context(tid, row["core"], row["ext"], row["K"], row["passes"], names, lg.END_DATE, root, token)
+    ctx.verify, ctx.verify_seed = verify, seed
+    _progress(ctx, "tile cache " + json.dumps(audit.summary()))
+    return ctx
 
 
 def context_from_args(a, design=None):
     if getattr(a, "smoke", None):
-        return smoke_context(a.smoke, a.root or TMP_ROOT)
+        ctx = smoke_context(a.smoke, a.root or TMP_ROOT)
+        ctx.verify, ctx.verify_seed = a.verify, a.verify_seed
+        return ctx
     if not getattr(a, "tile", None):
         raise SystemExit("--tile or --smoke is required")
-    return tile_context(a.tile, design or load_design(a.design), a.root or RUN_ROOT)
+    return tile_context(a.tile, design or load_design(a.design), a.root or RUN_ROOT, a.design,
+                        a.verify, a.verify_seed)
 
 
 def load_design(path=None):
@@ -1057,13 +1068,18 @@ def load_design(path=None):
         return json.load(f)
 
 
-def commands(ctx, station_out, net_out=None):
+def commands(ctx, station_out, net_out=None, run_id="baseline"):
     """P's station-stage command (on the tile's overlay directory) and network-stage command."""
     st, nw = t20.stage_commands(ctx.tid, out=ctx.root, end=ctx.end_date, station_list=ctx.station_list(),
                                 box=ctx.ext, passes=ctx.passes)
     st = _set_arg(st, "--out", station_out) + ["--daily-dir", ctx.overlay]
     nw = _set_arg(_set_arg(nw, "--run", os.path.join(station_out, "d2")), "--out", net_out or "")
-    return st, nw
+    if ctx.daily_dir != lock.DEFAULT_DAILY_DIR:
+        if not ctx.smoke:
+            raise lk.GateError("registered tiles require the registered daily directory")
+        return st, nw
+    return lg.accelerated_commands(st, nw, ctx.tid + "/" + run_id, ctx.verify, ctx.verify_seed,
+                                   injected=station_out == ctx.work_station)
 
 
 def _run_logged(cmd, logf):
@@ -1305,6 +1321,11 @@ def _progress(ctx, msg):
         f.write("%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg))
 
 
+def _cache_progress(ctx, run_id, station, network):
+    if ctx.daily_dir == lock.DEFAULT_DAILY_DIR:
+        _progress(ctx, run_id + " cache " + json.dumps(lg.cache_summary(station, network)))
+
+
 def rank(ctx, station_d2, net):
     with ctx.cutoff():
         if t2.CUTOFF_MJD != ctx.end_mjd:
@@ -1330,6 +1351,7 @@ def run_baseline(ctx):
     if os.path.exists(ctx.path("network_base")):
         shutil.rmtree(ctx.path("network_base"))
     _run_logged(nw, ctx.path("baseline_network.log"))
+    _cache_progress(ctx, "baseline", os.path.join(ctx.base_station, "d2"), ctx.path("network_base"))
     seconds["network"] = time.time() - t
     t = time.time()
     res = rank(ctx, os.path.join(ctx.base_station, "d2"), ctx.path("network_base"))
@@ -1390,7 +1412,8 @@ def run_injected(ctx, run, positions, mode="inject"):
     touched = sorted(touched & set(ctx.names))
     full = len(touched) == len(ctx.names)
     base_d2, work_d2 = os.path.join(ctx.base_station, "d2"), os.path.join(ctx.work_station, "d2")
-    rows = [station_rows(base_d2)[n] for n in touched]
+    row_by_station = station_rows(base_d2)
+    rows = [row_by_station[n] for n in touched]
     net = ctx.path("network_run")
     write_json(_dirty_path(ctx), {"run": run["run_id"], "stations": touched, "rows": rows, "full": full,
                                   "network": net})
@@ -1408,7 +1431,7 @@ def run_injected(ctx, run, positions, mode="inject"):
         write_station_file(ctx.overlay, name, arrays, meta, run["run_id"])
     seconds["write"] = time.time() - t
     mark_redo(work_d2, touched)
-    st, nw = commands(ctx, ctx.work_station, net)
+    st, nw = commands(ctx, ctx.work_station, net, run["run_id"])
     t = time.time()
     _run_logged(st, ctx.path("run_station.log"))
     seconds["station"] = time.time() - t
@@ -1420,6 +1443,7 @@ def run_injected(ctx, run, positions, mode="inject"):
         shutil.rmtree(net)
     t = time.time()
     _run_logged(nw, ctx.path("run_network.log"))
+    _cache_progress(ctx, run["run_id"], work_d2, net)
     seconds["network"] = time.time() - t
     t = time.time()
     res = rank(ctx, work_d2, net)
@@ -2540,6 +2564,7 @@ def cmd_shifted(a):
             if lg.t19._canonical(row) != plan["table"][tid]:
                 raise lk.GateError("the shifted table changed since the plan")
             ctx = Context(tid, row["core"], row["ext"], row["K"], row["passes"], lists[tid], lg.END_DATE, root, token)
+            ctx.verify, ctx.verify_seed = a.verify, a.verify_seed
             if not os.path.exists(ctx.path("baseline.json")):
                 run_baseline(ctx)
         return
@@ -2562,6 +2587,7 @@ def parse_args(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def where(p):
+        cache.add_options(p)
         g = p.add_mutually_exclusive_group()
         g.add_argument("--tile", help="stage-B tile (refused until the registration gate passes)")
         g.add_argument("--smoke", help="tuning or control region: %s" % ", ".join(SMOKE_REGIONS))
@@ -2605,6 +2631,7 @@ def parse_args(argv=None):
     where(p)
     p.add_argument("--mode", choices=LOADING_MODES, default="alone")
     p = sub.add_parser("shifted")
+    cache.add_options(p)
     p.add_argument("action", choices=("plan", "run", "compare"))
     p.add_argument("--plan-file")
     p.add_argument("--quality", default=runner.QUALITY)

@@ -1,8 +1,8 @@
 """Line A variant P over the whole network, data before 2019-01-01: the global
 census (stage A of plan step 2).
 
-Variant P (decision D025; frozen at P_COMMIT, the run refuses otherwise) is
-applied unchanged to every part of the network, in overlapping tiles. Only the
+Variant P (decision D025, frozen reference at P_COMMIT) is executed by
+separately registered kernels checked against that reference at startup. Only the
 tiling, the ownership of episodes, the attribution to known causes and the
 census are new; they read P's top-K episodes and do not change them.
 
@@ -62,7 +62,8 @@ import datetime as dt
 import hashlib
 import json
 import math
-import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing.pool import ThreadPool
 import os
 import shutil
 import sys
@@ -84,9 +85,13 @@ from faultline.io_ngl import date_to_mjd  # noqa: E402
 import lineA_tier2 as runner  # noqa: E402   (network-run reader, ring configuration, steps and quality paths)
 import lineA_T019 as t19  # noqa: E402   (P's options and network flags)
 import lineA_T020 as t20  # noqa: E402   (stage commands, gate helpers, coverage, season check)
+import lineA_tile_rank as tr  # noqa: E402
+import lineA_cache as cache  # noqa: E402
+import lineA_equivalence as equivalence  # noqa: E402
 
 PREREG_MD = "prereg/T021_global_census.md"
 PREREG_INPUTS = "prereg/T021_inputs.json"
+EXECUTION_MD = "prereg/T021_execution.md"
 P_COMMIT = t20.P_COMMIT
 P_FROZEN_PATHS = t20.P_FROZEN_PATHS
 EXPERIMENT = os.path.join(REPO, "experiments", "T021_global")
@@ -330,15 +335,44 @@ def quiet_refs():
     return (q["lat"], q["lon"]), (k["lat"], k["lon"])
 
 
+def _box_distances(lat, lon, box, limits):
+    """Distances for comparisons at the specified limits, using the same edge samples as km_to_box."""
+    if box[2] == -180.0 and box[3] == 180.0:
+        return _band_distance_km(lat, box)
+    from scipy.spatial import cKDTree
+    a, b, x, y = box
+    width = (y - x) % 360.0 if x > y else y - x
+    step = 0.05
+    xs = x + np.linspace(0.0, width, max(2, int(width / step) + 1))
+    ys = np.linspace(a, b, max(2, int((b - a) / step) + 1))
+    la = np.r_[np.full(len(xs), a), np.full(len(xs), b), ys, ys]
+    lo = np.r_[xs, xs, np.full(len(ys), x), np.full(len(ys), x + width)]
+    lo = (lo + 180.0) % 360.0 - 180.0
+    # Chord and great-circle distance give the same order. Resolve possible
+    # roundoff at any decision boundary by testing the whole sampled edge.
+    tree = cKDTree(ns.unit_vectors(la, lo))
+    _, i = tree.query(ns.unit_vectors(lat, lon), workers=4)
+    d = ns.great_circle_km(lat, lon, la[i], lo[i])
+    d[in_box(lat, lon, box)] = 0.0
+    near = np.zeros(len(d), bool)
+    for limit in limits:
+        near |= np.abs(d - limit) < 1e-5
+    if near.any():
+        d[near] = t2.km_to_box(lat[near], lon[near], box)
+    return d
+
+
 def quiet_tile(ext, quakes, known, km=QUIET_KM):
     """No catalogued earthquake (M >= 5, before 2019) and no compiled-list entry within `km` of the box (the
     core in the tile table)."""
-    def dist(lat, lon):
+    def nearby(lat, lon):
         lat, lon = np.asarray(lat, float), np.asarray(lon, float)
-        if not len(lat):
-            return np.zeros(0)
-        return _band_distance_km(lat, ext) if ext[2] == -180.0 and ext[3] == 180.0 else t2.km_to_box(lat, lon, ext)
-    return bool(not (dist(*quakes) <= km).any() and not (dist(*known) <= km).any())
+        if km >= 0 and in_box(lat, lon, ext).any():
+            return True
+        # A degree of latitude alone costs more than 110 km on this sphere.
+        use = (lat >= ext[0] - km / 110) & (lat <= ext[1] + km / 110)
+        return use.any() and (_box_distances(lat[use], lon[use], ext, (km,)) <= km).any()
+    return bool(not nearby(*quakes) and not nearby(*known))
 
 
 def tile_table(quality, refs=None):
@@ -365,8 +399,7 @@ def tile_table(quality, refs=None):
                 row["run"] = False
                 row["reason"] = "fewer than %d stations with 3 years in the extended box" % MIN_TILE_STATIONS
             else:
-                d = (_band_distance_km(lat, ext) if ext[2] == -180.0 and ext[3] == 180.0
-                     else t2.km_to_box(lat, lon, ext))
+                d = _box_distances(lat, lon, ext, (t2.BUFFER_KM, *t20.RING_KM))
                 st = sorted(names[d <= t2.BUFFER_KM].tolist())
                 ring = int(((d > t20.RING_KM[0]) & (d <= t20.RING_KM[1])).sum())
                 text = list_text(tid, ext, st)
@@ -408,12 +441,31 @@ def cmd_tiles(a):
              sum(r["core_stations"] for r in tab.values() if not r["run"])))
 
 
-def check_tiles():
-    tab, lists = tile_table(runner.QUALITY)
+def check_tiles(audit=None):
+    # Hash only the pre-lock reference coordinates used by the quiet rule.
+    # The registered table itself is checked on every invocation, also on a hit.
+    refs = quiet_refs()
+    quality = lk.sha256_file(runner.QUALITY)
+    key = cache.digest(cache.version(sys.modules[__name__], t2, ns, t20, lock), quality,
+                       TILE_RULE, NOT_BLIND, lock.LOCK_MJD, t2.MIN_YEARS,
+                       *(array for pair in refs for array in pair))
+
+    def build():
+        result = tile_table(runner.QUALITY, refs)
+        if lk.sha256_file(runner.QUALITY) != quality:
+            raise lk.GateError("station quality changed during tile calculation")
+        return result
+
+    audit = audit or cache.Audit()
+    (tab, lists), _ = cache.record("tiles", key, build, audit=audit)
+    print("tile cache", json.dumps(audit.summary()))
     with open(TILE_FILE, encoding="utf-8") as f:
         reg = json.load(f)
     if t19._canonical(tab) != reg["tiles"]:
         raise lk.GateError("the tile table differs from the quality table; rerun `tiles`")
+    if set(lists) != {tid for tid, row in tab.items() if row["run"]} or any(
+            hashlib.sha256(text.encode()).hexdigest() != tab[tid]["list_sha256"] for tid, text in lists.items()):
+        raise lk.GateError("station lists differ from the tile table")
     return tab, lists
 
 
@@ -566,13 +618,21 @@ def quake_label(lo, hi, flat, flon, quakes):
     if i1 <= i0:
         return None
     sl = slice(i0, i1)
+    t, mag = q["mjd"][sl], q["mag"][sl]
+    r = quake_radius_km(mag)
+    co = t >= lo
+    post = (t < lo) & (t >= lo - post_days(mag))
+    # Eliminate impossible dates and latitude differences before forming
+    # the footprint by earthquake distance matrix.
+    pad = np.where(co, r, POST_RADIUS_FACTOR * r) / 110
+    keep = (co | post) & (q["lat"][sl] >= np.min(flat) - pad) & (q["lat"][sl] <= np.max(flat) + pad)
+    if not keep.any():
+        return None
     d = ns.great_circle_km(np.asarray(flat)[:, None], np.asarray(flon)[:, None],
-                           q["lat"][sl][None, :], q["lon"][sl][None, :]).min(axis=0)
-    r = quake_radius_km(q["mag"][sl])
-    t = q["mjd"][sl]
-    if np.any((t >= lo) & (d <= r)):
+                           q["lat"][sl][keep][None, :], q["lon"][sl][keep][None, :]).min(axis=0)
+    if np.any(co[keep] & (d <= r[keep])):
         return "co"
-    if np.any((t < lo) & (t >= lo - post_days(q["mag"][sl])) & (d <= POST_RADIUS_FACTOR * r)):
+    if np.any(post[keep] & (d <= POST_RADIUS_FACTOR * r[keep])):
         return "post"
     return None
 
@@ -666,17 +726,11 @@ def stream_flags(entry_flagged, cover_norm, above_cap, k):
     return flags
 
 
-_RUN_EXTS = None
-
-
 def run_exts():
     """Tile id -> extended box of every tile that runs (from the registered tile table)."""
-    global _RUN_EXTS
-    if _RUN_EXTS is None:
-        with open(TILE_FILE, encoding="utf-8") as f:
-            reg = json.load(f)
-        _RUN_EXTS = {tid: tuple(r["ext"]) for tid, r in reg["tiles"].items() if r.get("run")}
-    return _RUN_EXTS
+    with open(TILE_FILE, encoding="utf-8") as f:
+        reg = json.load(f)
+    return {tid: tuple(r["ext"]) for tid, r in reg["tiles"].items() if r.get("run")}
 
 
 def owns(tid, core, fp_lat, fp_lon, clat, clon, exts=None):
@@ -696,23 +750,44 @@ def owns(tid, core, fp_lat, fp_lon, clat, clon, exts=None):
     return not bool(np.all(in_box(fp_lat, fp_lon, exts[other])))
 
 
+def _rank_group(task):
+    station_d2, network, ext, lag, group, passes, k, end = task
+    lock.check_range(None, end)
+    with lock_cutoff() if end == lock.LOCK_MJD else contextlib.nullcontext():
+        if t2.CUTOFF_MJD != end:
+            raise lk.GateError("ranking worker has a different date limit")
+        load = runner.NetworkRun(station_d2, network, ext)
+        return tr.top_rows(load, lag, group, passes, k, OPTIONS_P, t2.read_steps(runner.STEPS))
+
+
 def rank_tile(token, tid, core, ext, k, passes, station_d2, network):
     """P's tier-2 ranking of one tile at K with the stream flags and the owned episodes (`owns`; the
     tiled-run rule when `tid` is a running tile of the tile table, else the footprint centroid in the core),
     each with the shifted edge-or-gap test. The caller sets the date limit."""
-    exts = run_exts() if tid in run_exts() else None
+    t2.check_token(token)
+    exts = run_exts()
+    if tid not in exts:
+        exts = None
     load = runner.NetworkRun(station_d2, network, tuple(ext))
-    steps1, steps2 = t2.read_steps(runner.STEPS)
-    res = t2.analyse_region(token, tid, LAGS, passes, load, None, steps1, steps2, k, OPTIONS_P)
+    jobs = [(station_d2, network, tuple(ext), lag, group, passes, k, t2.CUTOFF_MJD)
+            for lag in LAGS for group in ns.GROUPS]
+    with ProcessPoolExecutor(max_workers=t20.PROCESSES) as pool:
+        rows = [row for part in pool.map(_rank_group, jobs) for row in part]
+    rows.sort(key=lambda r: (r["lag"], r["pass"], r["stream"]))
+    return tile_result(load, rows, tid, core, exts, k, passes, LAGS)
+
+
+def tile_result(load, rows, tid, core, exts, k, passes, lags, frozen_edges=False):
+    """Assemble the result shared by production and the preflight sample."""
     lat, lon, site_stations, centre_mask = load.sites()
     centres = np.flatnonzero(centre_mask)
     row_of_site = {int(s): i for i, s in enumerate(centres)}
-    grids = {lag: load.grid(lag) for lag in LAGS}
+    grids = {lag: load.grid(lag) for lag in lags}
     vcache = {}
     streams, episodes = [], []
-    for row in res["rows"]:
+    for row in rows:
         lag, pas, name = row["lag"], row["pass"], row["stream"]
-        entry = row["by_k"][str(k)]
+        entry = row
         events = entry.get("events", [])
         grid = grids[lag]
         cover_days, _ = t20.coverage(events, grid)
@@ -723,8 +798,9 @@ def rank_tile(token, tid, core, ext, k, passes, station_d2, network):
         flags = stream_flags(entry.get("flagged"), cover_norm, above, k)
         key = (lag, pas, name[-1])
         if key not in vcache:
-            vcache[key] = load.valid(lag, pas, name[-1], centres)
-        vrows = vcache[key]
+            vrows = load.valid(lag, pas, name[-1], centres)
+            vcache[key] = vrows, None if frozen_edges else tr.edge_index(vrows, grid)
+        vrows, index = vcache[key]
         owned = 0
         for e in events:
             fp = [int(s) for s in e["footprint"]]
@@ -735,15 +811,17 @@ def rank_tile(token, tid, core, ext, k, passes, station_d2, network):
             first, last = t19.ir.mjd(e["first_date"]), t19.ir.mjd(e["last_date"])
             lo, hi = first - t2.SPAN_FACTOR * lag, last + t2.SPAN_FACTOR * lag
             edge_sites = {}
+            fp_rows = np.array([row_of_site[s] for s in fp], dtype=np.intp)
             for y in (0,) + tuple(SHIFT_YEARS):
                 a, b = shift_mjd(lo, y), shift_mjd(hi, y)
                 if not len(grid) or a < grid[0] or b > grid[-1]:
                     edge_sites[str(y)] = None             # moved span outside the grid
-                else:
+                elif frozen_edges:
                     inside = (grid >= a) & (grid <= b)
-                    edge_sites[str(y)] = [site_edge(vrows[row_of_site[s]], grid, (a, b))
-                                          if y == 0 or np.asarray(vrows[row_of_site[s]], dtype=bool)[inside].any()
-                                          else None for s in fp]  # None: no valid grid time of the site in the span
+                    edge_sites[str(y)] = [site_edge(vrows[i], grid, (a, b))
+                                          if not y or vrows[i, inside].any() else None for i in fp_rows]
+                else:
+                    edge_sites[str(y)] = tr.span_edges(vrows, index, fp_rows, grid, a, b, y != 0)
             edge_shift = {str(y): shifted_edge(edge_sites[str(y)], lag) for y in SHIFT_YEARS}
             episodes.append({"tile": tid, "lag": lag, "pass": pas, "stream": name, "flags": flags,
                              "rank": e["rank"], "peak_over_u": e["peak_value"] / entry["u"] if entry["u"] else None,
@@ -1754,14 +1832,36 @@ def tile_list_path(out, tid):
     return os.path.join(out, "tiles", tid, "stations.txt")
 
 
-def tile_commands(tid, row, out=None):
+def accelerated_commands(st, nw, scope, verify, seed, injected=False):
+    st[1] = os.path.join(HERE, "lineA_tile_station.py")
+    nw[1] = os.path.join(HERE, "lineA_tile_network.py")
+    for cmd in (st, nw):
+        cmd.extend(["--verify", str(verify), "--verify-seed", str(seed), "--verify-scope", scope])
+        if injected:
+            cmd.append("--injected")
+    return st, nw
+
+
+def tile_commands(tid, row, out=None, verify=cache.VERIFY_PERCENT, seed=cache.VERIFY_SEED):
     out = OUT if out is None else out
-    return t20.stage_commands(tid, out=os.path.join(out, "tiles"), station_list=tile_list_path(out, tid),
-                              box=tuple(row["ext"]), passes=tuple(row["passes"]))
+    st, nw = t20.stage_commands(tid, out=os.path.join(out, "tiles"), station_list=tile_list_path(out, tid),
+                                box=tuple(row["ext"]), passes=tuple(row["passes"]))
+    return accelerated_commands(st, nw, tid, verify, seed)
+
+
+def cache_summary(station, network):
+    with open(os.path.join(station, "station_stage.json"), encoding="utf-8") as f:
+        stations = json.load(f)["counts"]["last_run"]["cache"]
+    with open(os.path.join(network, "network_stage.json"), encoding="utf-8") as f:
+        seasonal = json.load(f)["cache"]
+    if stations["root"] != str(cache.ROOT) or seasonal["root"] != str(cache.ROOT):
+        raise lk.GateError("worker cache version differs from the run")
+    return dict(stations=stations, seasonal=seasonal)
 
 
 def registered_files():
-    files = {"tiles": TILE_FILE, "quality": runner.QUALITY, "steps": runner.STEPS, "ring_config": runner.RING_CONFIG,
+    files = {"equivalence": str(equivalence.RECORD), "execution": os.path.join(REPO, EXECUTION_MD),
+             "tiles": TILE_FILE, "quality": runner.QUALITY, "steps": runner.STEPS, "ring_config": runner.RING_CONFIG,
              "comcat_csv": COMCAT_CSV, "comcat_meta": COMCAT_META, "confirm_k_values": t20.K_FILE,
              "gcmt_ndk": GCMT_NDK, "stageB_design": os.path.join(EXPERIMENT, "stageB_design.json")}
     for name, p in KNOWN_LISTS.items():
@@ -1884,6 +1984,22 @@ def census_v2_settings():
     }
 
 
+def execution():
+    return {"implementation_sha256": cache.implementation(), "cache_root": str(cache.ROOT),
+            "verify_percent": cache.VERIFY_PERCENT, "verify_seed": cache.VERIFY_SEED,
+            "protocol_sha256": lk.sha256_file(os.path.join(REPO, EXECUTION_MD)),
+            "comparison_sha256": lk.sha256_file(equivalence.RECORD)}
+
+
+def check_execution(reg, token):
+    start = time.perf_counter()
+    if reg.get("execution") != execution() or cache.ROOT != cache.cache_root():
+        raise lk.GateError("registered implementation, comparison or cache version differs")
+    with lock_cutoff():
+        equivalence.check(sys.modules[__name__], token)
+    print("P equivalence passed in %.3f s" % (time.perf_counter() - start), flush=True)
+
+
 def expected_inputs(head):
     with open(TILE_FILE, encoding="utf-8") as f:
         tab = json.load(f)["tiles"]
@@ -1893,6 +2009,7 @@ def expected_inputs(head):
         settings.pop(key)
     cmds = {tid: [runner.portable(c) for c in tile_commands(tid, row)] for tid, row in tab.items() if row["run"]}
     return {"code_commit": head, "p_commit": P_COMMIT, "p_frozen_paths": list(P_FROZEN_PATHS),
+            "execution": execution(),
             "settings": settings, "lags": list(LAGS), "primary_lags": list(PRIMARY_LAGS),
             "seasonal": t19.seasonal_settings(), "network_flags": list(NETWORK_FLAGS_P),
             "tiling": {"rule": TILE_RULE, "core_deg": CORE_DEG, "margin_deg": MARGIN_DEG,
@@ -1917,6 +2034,8 @@ def cmd_inputs(a):
     if not clean:
         raise lk.GateError("src/ or scripts/ differ from HEAD; commit the code first")
     t20.check_p_frozen(head)
+    with lock_cutoff():
+        equivalence.check(sys.modules[__name__], lk.GateToken(head, {}, {}))
     check_tiles()
     out = expected_inputs(head)
     path = a.path if os.path.isabs(a.path) else os.path.join(REPO, a.path)
@@ -1950,10 +2069,9 @@ def check_disk(path=None, need_gb=DISK_MIN_GB):
 
 def _rank_task(args):
     tid, row, token, out = args
-    with lock_cutoff():
-        t0 = time.time()
-        res = rank_tile(token, tid, row["core"], row["ext"], row["K"], tuple(row["passes"]),
-                        os.path.join(out, "tiles", tid, "station", "d2"), os.path.join(out, "tiles", tid, "network"))
+    t0 = time.time()
+    res = rank_tile(token, tid, row["core"], row["ext"], row["K"], tuple(row["passes"]),
+                    os.path.join(out, "tiles", tid, "station", "d2"), os.path.join(out, "tiles", tid, "network"))
     res["seconds_rank"] = round(time.time() - t0, 1)
     return res
 
@@ -1963,7 +2081,7 @@ def cmd_run(a):
     _, head, _ = lk._git(REPO, "rev-parse", "HEAD")
     run_log.append("invoked", head=head, argv=sys.argv[1:])
     try:
-        info = _run(run_log, resume=a.resume)
+        info = _run(run_log, resume=a.resume, verify=a.verify, seed=a.verify_seed)
     except lk.GateError as e:
         run_log.append("refused", head=head, error=str(e), empty_output_removed=lk.release_output(run_log))
         raise
@@ -1974,8 +2092,9 @@ def cmd_run(a):
     return info
 
 
-def done_tiles(run_log, code_commit, out=OUT):
+def done_tiles(run_log, code_commit, out=None):
     """Tiles whose result file exists with the sha256 the run log recorded for this code commit."""
+    out = OUT if out is None else out
     done = {}
     for e in run_log.entries():
         if e.get("event") == "tile_done" and e.get("code_commit") == code_commit:
@@ -1985,7 +2104,7 @@ def done_tiles(run_log, code_commit, out=OUT):
     return done
 
 
-def _run(run_log, resume=False):
+def _run(run_log, resume=False, verify=cache.VERIFY_PERCENT, seed=cache.VERIFY_SEED):
     for rel in (PREREG_MD, PREREG_INPUTS):
         if not os.path.exists(os.path.join(REPO, rel)):
             raise lk.GateError("%s does not exist" % rel)
@@ -1995,11 +2114,21 @@ def _run(run_log, resume=False):
         raise lk.GateError("the inputs file names no code commit")
     token = lk.git_gate(REPO, [PREREG_MD, PREREG_INPUTS], code_commit=reg["code_commit"], require_remote=True)
     t20.check_p_frozen(reg["code_commit"])
-    tab, lists = check_tiles()
+    check_execution(reg, token)
     verify_inputs(reg)
+    audit = cache.Audit(verify, seed, "tiles")
+    tab, lists = check_tiles(audit)
+    run_log.append("cache", tiles=audit.summary())
     if confirmation_result() is None:
         raise lk.GateError("the confirmation (section 19.1) has no recorded result")
     check_disk()
+    done, seconds = run_tiles(run_log, reg, token, tab, lists, resume, verify, seed)
+    return finish_run(run_log, reg, token, tab, done, seconds)
+
+
+def run_tiles(run_log, reg, token, tab, lists, resume, verify, seed):
+    """Run or resume the station, network and ranking steps after preflight."""
+    t2.check_token(token)
     if resume:
         if run_log.has_result():
             raise lk.GateError("the run log already records a result")
@@ -2013,11 +2142,9 @@ def _run(run_log, resume=False):
         os.makedirs(os.path.join(OUT, "tile_results"))
         done = {}
         run_log.append("gate_passed", gate=token.as_dict(), code_commit=reg["code_commit"])
-    progress = open(os.path.join(OUT, "progress.log"), "a", encoding="utf-8")
-
     def log(msg):
-        progress.write("%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg))
-        progress.flush()
+        with open(os.path.join(OUT, "progress.log"), "a", encoding="utf-8") as progress:
+            progress.write("%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg))
 
     todo = [tid for tid, row in tab.items() if row["run"] and tid not in done]
     for tid in todo:
@@ -2036,13 +2163,13 @@ def _run(run_log, resume=False):
         log("ranked %s: %.0f s" % (tid, res["seconds_rank"]))
 
     pending = None
-    with multiprocessing.Pool(1) as pool:
+    with lock_cutoff(), ThreadPool(1) as pool:
         for n, tid in enumerate(todo):
             row = tab[tid]
             os.makedirs(os.path.join(OUT, "tiles", tid))
             with open(tile_list_path(OUT, tid), "w", encoding="utf-8", newline="\n") as f:
                 f.write(lists[tid])
-            st, nw = tile_commands(tid, row)
+            st, nw = tile_commands(tid, row, verify=verify, seed=seed)
             t1 = time.time()
             t20._subprocess(st, os.path.join(OUT, "tiles", tid, "station.log"))
             seconds["station"] += time.time() - t1
@@ -2052,6 +2179,9 @@ def _run(run_log, resume=False):
             check_disk(need_gb=DISK_MIN_GB / 2)
             t1 = time.time()
             t20._subprocess(nw, os.path.join(OUT, "tiles", tid, "network.log"))
+            folder = os.path.join(OUT, "tiles", tid)
+            run_log.append("cache", tile=tid, **cache_summary(os.path.join(folder, "station", "d2"),
+                                                              os.path.join(folder, "network")))
             seconds["network"] += time.time() - t1
             log("tile %d/%d %s (%d input stations): station and network done" % (n + 1, len(todo), tid,
                                                                                  row["input_stations"]))
@@ -2062,6 +2192,10 @@ def _run(run_log, resume=False):
     missing = [tid for tid, row in tab.items() if row["run"] and tid not in done]
     if missing:
         raise RuntimeError("tiles without a result: %s" % ", ".join(missing[:10]))
+    return done, seconds
+
+
+def finish_run(run_log, reg, token, tab, done, seconds):
     results = {}
     for tid in sorted(done):
         with open(done[tid], encoding="utf-8") as f:
@@ -2085,7 +2219,6 @@ def _run(run_log, resume=False):
     run_log.append("result", **info)                   # the result line precedes the result files
     lk.write_new(os.path.join(OUT, "T021_results.json"), text)
     lk.write_new(os.path.join(OUT, "T021_summary.txt"), summary)
-    progress.close()
     print(summary, end="", flush=True)
     return info
 
@@ -2145,6 +2278,7 @@ def _confirm(run_log):
         raise lk.GateError("the inputs file names no code commit")
     token = lk.git_gate(REPO, [PREREG_MD, PREREG_INPUTS], code_commit=reg["code_commit"], require_remote=True)
     t20.check_p_frozen(reg["code_commit"])
+    check_execution(reg, token)
     verify_inputs(reg)
     with open(t20.K_FILE, encoding="utf-8") as f:
         kv = json.load(f)["regions"]
@@ -2402,6 +2536,7 @@ def main(argv=None):
     p = sub.add_parser("inputs")
     p.add_argument("--path", default=PREREG_INPUTS)
     p = sub.add_parser("run")
+    cache.add_options(p)
     p.add_argument("--resume", action="store_true")
     sub.add_parser("confirm")
     p = sub.add_parser("smoke")
