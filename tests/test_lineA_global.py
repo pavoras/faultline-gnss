@@ -165,6 +165,29 @@ class TestLabels(unittest.TestCase):
         self.assertFalse(G.edge_rule([[False, 7], [False, 7]], 7))
         self.assertFalse(G.edge_rule([], 7))
 
+    def test_shifted_edge_counts_absent_sites_as_at_the_true_span(self):
+        # 6 sites, 3 with data and unaffected, 3 without data in the moved span: usable (3 of 6 present) and
+        # the label fires (3 absent count as affected = half), as an absent site does at the true span
+        sites = [[False, 0]] * 3 + [None] * 3
+        self.assertTrue(G.shifted_edge(sites, 7))
+        self.assertIsNone(G.shifted_edge([[False, 0]] * 2 + [None] * 4, 7))    # fewer than half present
+        self.assertFalse(G.shifted_edge([[False, 0]] * 4 + [None] * 2, 7))     # 2 of 6 affected
+        self.assertTrue(G.shifted_edge([[True, 0]] + [[False, 0]] * 3 + [None] * 2, 7))
+
+    def test_list_complete_end_drops_later_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "hikurangi.csv")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("id,start,end,lat,lon,patch_km,kind,tremor,source\n"
+                        "a,2004-01-01,2004-01-31,-38.8,178.3,10,sse,unknown,conf=firm\n"
+                        "b,2010-02-01,2010-02-28,-38.8,178.3,10,sse,unknown,conf=firm\n"
+                        "c,2014-09-01,2014-11-17,-39.3,178.2,0,sse,unknown,conf=firm\n")
+            k = G.read_known({"hikurangi": path})
+            self.assertEqual(k["ids"], ["hikurangi:a", "hikurangi:b"])
+            per = G.list_periods(k)["hikurangi"]
+            self.assertEqual(G.t2.mjd_to_date(int(per[1])).isoformat(), "2010-02-28")
+            self.assertEqual(len(G.read_known({"other": path})["ids"]), 3)
+
     def test_known_label(self):
         k = {"start": np.array([100.0, 100.0]), "end": np.array([110.0, 110.0]), "lat": np.array([0.0, 10.0]),
              "lon": np.array([0.0, 0.0]), "patch": np.array([0.0, 50.0]), "volcanic": np.array([True, False]),
@@ -498,10 +521,12 @@ class TestCensusV2(unittest.TestCase):
         # exposure: quiet 1000 x 1, blind 3000 x 0.5 -> blind share 0.6 of 15
         self.assertAlmostEqual(n["blind_expected"], 9.0)
         self.assertFalse(n["statement"])                              # 1000 quiet core SY < 5 / 1.0 per 1000
-        self.assertEqual(n["verdict"], "no statement (quiet basis below the minimum)")
+        self.assertEqual(n["reading"], "described; quiet basis below the minimum")
+        self.assertNotIn("verdict", n)
+        self.assertEqual((n["quiet"]["U_high_no_quake"], n["blind"]["U_high_no_quake"]), (6, 9))
         n = G.noise_census(dist, table, rate_ref=5.0)["0"]
         self.assertTrue(n["statement"])
-        self.assertEqual(n["verdict"], "no difference")
+        self.assertEqual(n["reading"], "described; blind at or below the exposure expectation")
         self.assertAlmostEqual(n["p_holm"], 1.0, places=6)
         self.assertEqual(G._holm({"a": 0.01, "b": 0.04}), {"a": 0.02, "b": 0.04})
 

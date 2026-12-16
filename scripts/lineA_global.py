@@ -98,8 +98,12 @@ KNOWN_LISTS = {"cascadia": r"D:\Faultline\raw\catalogues\T018\cascadia.csv",
                "hawaii": r"D:\Faultline\raw\catalogues\T018\hawaii.csv",
                "swjapan": r"D:\Faultline\raw\catalogues\T018\swjapan.csv",
                "guerrero_oaxaca": r"D:\Faultline\raw\catalogues\T020\guerrero_oaxaca.csv",
-               "hikurangi": r"D:\Faultline\raw\catalogues\T020\hikurangi.csv",
+               "hikurangi": r"D:\Faultline\raw\catalogues\T021\hikurangi.csv",   # replaceable until the pre-registration commit
                "boso": r"D:\Faultline\raw\catalogues\T020\boso.csv"}
+# A list whose systematic sources end before its last rows: rows starting after this date are left out, so its
+# validity period ends with the systematic part (Hikurangi: Wallace and Beavan 2010, complete for 2002 to 2010;
+# the 2014-15 offshore rows come from a non-systematic source).
+LIST_COMPLETE_END = {"hikurangi": "2010-12-31"}
 VOLCANIC_KINDS = ("eruption", "intrusion", "summit_deflation", "summit_inflation_onset")
 NOT_BLIND = dict(t2.REGIONS, **t20.REGIONS)       # tuning and T020 regions: their tiles are marked, never blind
 
@@ -431,8 +435,10 @@ def read_known(paths=None):
     location-weak entries are left out. Arrays start, end, lat, lon, patch, volcanic, and the ids."""
     rows = []
     for name, p in sorted((paths or KNOWN_LISTS).items()):
+        end = LIST_COMPLETE_END.get(name)
+        end = t2.date_to_mjd(dt.date.fromisoformat(end)) if end else None
         for c in t2.read_catalogue(p):
-            if c["weak"]:
+            if c["weak"] or (end is not None and c["start_mjd"] > end):
                 continue
             rows.append((c["start_mjd"], c["end_mjd"], c["lat"], c["lon"], c["patch_km"],
                          c["kind"] in VOLCANIC_KINDS, "%s:%s" % (name, c["id"])))
@@ -608,13 +614,14 @@ def edge_rule(sites, lag):
 def shifted_edge(sites, lag):
     """edge_gap at a moved span from the footprint sites' (edge, longest invalid run), None for a site without
     data in the moved span; None (shift not usable) if fewer than max(3, SHIFT_MIN_PRESENT of the footprint)
-    sites have data there; else the edge rule over the sites with data."""
+    sites have data there; else the edge rule over all footprint sites, a site without data in the moved span
+    counting as affected, as it does at the true span (its invalid run covers the span)."""
     if sites is None:
         return None
     present = [s for s in sites if s is not None]
     if len(present) < max(3, SHIFT_MIN_PRESENT * len(sites)):
         return None
-    return edge_rule(present, lag)
+    return edge_rule([s if s is not None else [True, 0] for s in sites], lag)
 
 
 def primary_label(labels):
@@ -1275,8 +1282,10 @@ def _holm(pvals):
 def noise_census(dist, table, rate_ref=None):
     """Per density stratum: high-support episodes without a testable dated label on quiet tiles and on blind
     non-quiet tiles (owner tile; core station-years; tiles not blind to a tuning region are left out). Exposure =
-    core SY x mean (1 - p_any) over the class episodes of the tile set. Test (strata with a statement): U_blind
-    out of U_blind + U_quiet against the exposure share of the blind tiles, binomial, two-sided, Holm."""
+    core SY x mean (1 - p_any) over the class episodes of the tile set. Descriptive only, no verdict: U_blind out
+    of U_blind + U_quiet against the exposure share of the blind tiles, with the binomial two-sided p and Holm as
+    figures. U_high_no_quake counts the same episodes without any observed earthquake label (quiet tiles have no
+    M >= 5 by definition, so co- and post-seismic episodes with an untestable earthquake label raise U_blind)."""
     from scipy.stats import binomtest
     min_sy = quiet_min_sy(rate_ref)
     out, pv = {}, {}
@@ -1290,10 +1299,12 @@ def noise_census(dist, table, rate_ref=None):
             sy = sum(rows[t]["core_station_years"] for t in ts)
             h = [d for d in dist if high_support(d) and d["owner"] in ts and d.get("chance")]
             u = sum(d.get("cause_v2") == "unexplained" for d in h)
+            u_nq = sum(d.get("cause_v2") == "unexplained" and not (d.get("labels_v2") or d.get("labels") or {}).get("earthquake")
+                       for d in h)
             keep = float(np.mean([1.0 - d["p_any"] for d in h])) if h else 1.0
             per = [1000.0 * sum(d.get("cause_v2") == "unexplained" for d in h if d["owner"] == t)
                    / rows[t]["core_station_years"] for t in ts if rows[t]["core_station_years"] > 0]
-            o[name] = {"tiles": len(ts), "core_sy": round(sy, 1), "high": len(h), "U_high": int(u),
+            o[name] = {"tiles": len(ts), "core_sy": round(sy, 1), "high": len(h), "U_high": int(u), "U_high_no_quake": int(u_nq),
                        "mean_1_minus_p_any": round(keep, 4), "exposure": sy * keep,
                        "rate_per_1000_core_sy": (1000.0 * u / sy) if sy else None,
                        "tile_rates_q10_q50_q90": ([round(float(x), 2) for x in np.percentile(per, [10, 50, 90])]
@@ -1312,13 +1323,12 @@ def noise_census(dist, table, rate_ref=None):
     for st, o in out.items():
         o["p_holm"] = adj.get(st)
         if not o["statement"]:
-            o["verdict"] = "no statement (quiet basis below the minimum)"
+            o["reading"] = "described; quiet basis below the minimum"
         elif o["p_holm"] is None:
-            o["verdict"] = "no statement (no episodes)"
-        elif o["p_holm"] < NOISE_ALPHA:
-            o["verdict"] = "excess" if o["blind"]["U_high"] > o["blind_expected"] else "deficit"
+            o["reading"] = "described; no episodes"
         else:
-            o["verdict"] = "no difference"
+            o["reading"] = "described; blind %s the exposure expectation" % (
+                "above" if o["blind"]["U_high"] > o["blind_expected"] else "at or below")
     return out
 
 
@@ -1438,6 +1448,9 @@ def census_v2_settings():
                        "of the testable lists with an entry within the standard match distance (validity period, "
                        "list ends capped at the limit); draws restricted to that part of the footprint window"
                        % (LIST_VALID_MARGIN, LIST_VALID_MARGIN),
+        "list_complete_end": dict(LIST_COMPLETE_END),
+        "list_complete_rule": "rows of a list starting after its systematic window's end are left out (before the "
+                              "validity period and the coverage are computed)",
         "list_valid_margin_days": LIST_VALID_MARGIN, "fp_min_present": FP_MIN_PRESENT,
         "fp_min_share": SHIFT_MIN_PRESENT,
         "list_match": "standard match (ATTRIBUTION.known_sse); if its chance > %g the strict match (entry covers %g "
@@ -1451,22 +1464,24 @@ def census_v2_settings():
                                                                           LIST_COVER_MAX),
         "list_cover_span": LIST_COVER_SPAN, "list_cover_km": LIST_COVER_KM, "list_cover_max": LIST_COVER_MAX,
         "contrast": "list label on testable class episodes: M matched, S = sum of chances, sd = sqrt(sum p(1-p)); "
-                    "present if M - S >= max(%g, %g sd)" % (CONTRAST_MIN, CONTRAST_SD),
+                    "present if M - S >= max(%g, %g sd); confirmatory only in the confirmation run, descriptive per "
+                    "region in the global run" % (CONTRAST_MIN, CONTRAST_SD),
         "contrast_min": CONTRAST_MIN, "contrast_sd": CONTRAST_SD,
         "equipment_class": "a listed code-1 step inside the span at no less than %g of the footprint stations"
                            % EQUIP_SHARE, "equip_share": EQUIP_SHARE,
-        "edge_gap_chance": "share of usable whole-year moves at which the edge rule fires; at least %d usable moves"
-                           % SHIFT_MIN_USABLE,
+        "edge_gap_chance": "share of usable whole-year moves at which the edge rule fires, over all footprint "
+                           "sites (a site without data in the moved span counts as affected, as at the true span); "
+                           "at least %d usable moves" % SHIFT_MIN_USABLE,
         "testable_label": "a dated label (earthquake, equipment, edge_gap) whose chance is at most %g; the list "
                           "label if the list test is standard or strict" % SATURATION_P,
         "statistic": "U = class episodes without a testable dated label (common_mode and seasonal reported beside "
                      "it, not explaining)",
         "p_any": "1 - product over the testable labels of (1 - chance)",
-        "noise": "per density stratum %s (stations counted): quiet tiles (no M >= %g and no list entry within %g km "
+        "noise": "descriptive, no verdict: per density stratum %s (stations counted): quiet tiles (no M >= %g and no list entry within %g km "
                  "of the core) against blind non-quiet tiles, tiles not blind to a tuning region left out; "
                  "owner tile; core station-years; exposure = core SY x mean(1 - p_any); U_blind out of U_blind + "
-                 "U_quiet against the blind exposure share, binomial two-sided, Holm over the strata with a "
-                 "statement, alpha %g; statement if the quiet core SY reach %g expected episodes at the reference "
+                 "U_quiet against the blind exposure share, binomial two-sided p and Holm reported as figures "
+                 "(alpha %g not used for a claim); U without any observed earthquake label beside it; figures if the quiet core SY reach %g expected episodes at the reference "
                  "rate %s per 1000 core SY" % (list(DENSITY_STRATA), QUAKE_MIN_MAG, QUIET_KM, NOISE_ALPHA,
                                                QUIET_MIN_EXPECTED, QUIET_RATE_REF),
         "density_strata": list(DENSITY_STRATA), "quiet_km": QUIET_KM, "noise_alpha": NOISE_ALPHA,
@@ -1824,9 +1839,10 @@ def summary_text(title, seconds, ev):
     for st, v in (ev.get("noise") or {}).items():
         q, b = v["quiet"], v["blind"]
         L.append("  noise, density stratum %s: %s; quiet tiles %d, core SY %.0f (minimum %s), U_high %d of %d; blind "
-                 "non-quiet tiles %d, core SY %.0f, U_high %d of %d against %s; p %s, Holm %s; tile rates quiet %s, "
-                 "blind %s" % (st, v["verdict"], q["tiles"], q["core_sy"], _f(v["min_quiet_core_sy"], 0), q["U_high"],
+                 "non-quiet tiles %d, core SY %.0f, U_high %d of %d against %s (without earthquake label: quiet %d, blind %d); descriptive p %s, Holm %s; tile rates quiet %s, "
+                 "blind %s" % (st, v["reading"], q["tiles"], q["core_sy"], _f(v["min_quiet_core_sy"], 0), q["U_high"],
                                q["high"], b["tiles"], b["core_sy"], b["U_high"], b["high"], _f(v["blind_expected"], 1),
+                               q["U_high_no_quake"], b["U_high_no_quake"],
                                _f(v["p_two_sided"], 4), _f(v["p_holm"], 4), q["tile_rates_q10_q50_q90"],
                                b["tile_rates_q10_q50_q90"]))
     qc = ev.get("quake_control")
