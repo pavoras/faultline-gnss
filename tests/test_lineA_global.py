@@ -885,3 +885,14 @@ class TestOwnershipRescue(unittest.TestCase):
         self.assertFalse(G.owns(self.tid, self.core, [10.0, 10.5], [20.0, 20.5], 10.2, 20.2, exts))
         far = ext[2] - 3.0                                  # west of the owner's extended box
         self.assertTrue(G.owns(self.tid, self.core, [10.0, 10.0], [20.0, far], 10.0, 20.0, exts))
+
+
+class TestSurvivorsByTile(unittest.TestCase):
+    def test_every_run_tile_written_with_zeros_and_lost_owners_counted(self):
+        def d(owner, n, cause):
+            return {"owner": owner, "n_streams": n, "lags_by_tile": {owner: [7]}, "cause_v2": cause}
+        dist = [d("a", 9, "unexplained"), d("a", 9, "earthquake"), d("a", 3, "unexplained"),
+                d("c", 9, "unexplained")]
+        out, lost = G.survivors_by_tile(dist, ["a", "b"])
+        self.assertEqual(out, {"a": 1, "b": 0})              # zero written for b
+        self.assertEqual(lost, 1)                            # owner c does not run

@@ -832,6 +832,21 @@ class TestNullBound(unittest.TestCase):
         self.assertAlmostEqual(B.poisson_upper(0), -math.log(0.05), places=6)    # about 3.0
         self.assertAlmostEqual(B.poisson_upper(3), 7.7537, places=3)
 
+    def test_bound_refuses_a_survivors_file_without_an_exposed_tile(self):
+        with self.assertRaises(ValueError):
+            B.null_bound(self.fit(), self.design(), {"m1": 4, "x1": 50})        # m2 missing, not zero
+
+    def test_bound_gate_follows_the_earthquake_control(self):
+        ok = {"quake_control": {"reading": {"verdict": B.BOUND_CONTROL_PASS}}, "survivors_by_tile": {"m1": 0}}
+        self.assertEqual(B.bound_gate(ok), (True, B.BOUND_CONTROL_PASS))
+        for v in ("chain faulty", "chance level invalid"):
+            self.assertFalse(B.bound_gate({"quake_control": {"reading": {"verdict": v}}})[0])
+        with self.assertRaises(ValueError):
+            B.bound_gate({"quake_control": None})
+        self.assertEqual(B.survivors_from(ok), {"m1": 0})
+        with self.assertRaises(ValueError):
+            B.survivors_from({"U_high_by_owner": {}})
+
     def test_bound_in_the_sampled_measure(self):
         r = B.null_bound(self.fit(), self.design(), {"m1": 4, "m2": 2, "x1": 50})
         self.assertTrue(r["computed"])

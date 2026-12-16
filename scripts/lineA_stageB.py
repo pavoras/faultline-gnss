@@ -2002,6 +2002,10 @@ def null_bound(fit, design, survivors, outcome=NULL_OUTCOME, seed=SEED, draws=No
         else:
             L[i] = e["log2_A50"]
     ot = sorted(others)
+    missing = [t for t in measured + ot if t not in survivors]
+    if missing:
+        raise ValueError("survivors file lacks exposed tiles (the census writes every run tile, zeros "
+                         "included): %s" % ", ".join(missing[:10]))
     Lo = np.array([others[t] for t in ot], float)[:, None] + shift[None, :] if ot else np.zeros((0, nd))
 
     def probs(Lm, cell, amp):
@@ -2424,14 +2428,51 @@ def cmd_fit(a):
                       for k, v in out.items() if k != "controls"}, indent=1, default=str))
 
 
+BOUND_CONTROL_PASS = "chain keeps large steps"
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def bound_gate(evaluation):
+    """The registered gate of the bound (pre-registration sections 19.2.1 and 28): the bound is stated only if
+    the earthquake control's reading is that the chain keeps large steps. "chain faulty" (top stratum not
+    above chance) and "chance level invalid" (lowest stratum above chance, so the control is not read)
+    both stop it. Returns (allowed, verdict)."""
+    q = evaluation.get("quake_control") if "quake_control" in evaluation else evaluation
+    verdict = ((q or {}).get("reading") or {}).get("verdict")
+    if verdict is None:
+        raise ValueError("no earthquake-control reading in the evaluation file")
+    return verdict == BOUND_CONTROL_PASS, verdict
+
+
+def survivors_from(evaluation):
+    """{tile: survivors} from the census evaluation (`survivors_by_tile`, every run tile, zeros included)."""
+    s = evaluation.get("survivors_by_tile")
+    if s is None:
+        raise ValueError("no survivors_by_tile in the evaluation file")
+    return {str(k): int(v) for k, v in s.items()}
+
+
 def cmd_bound(a):
-    """Null bound per population from the stage-B fit and the census survivors per owner tile (a JSON
-    {tile: count of surviving high-support distinct episodes})."""
+    """Null bound per population from the stage-B fit and the census evaluation of stage A (its
+    `survivors_by_tile` and the earthquake-control reading, which gates the bound)."""
     d = load_design(a.design)
     root = a.root or RUN_ROOT
     fit = _load(a.fit or os.path.join(root, "stageB_fit.json"))
-    survivors = _load(a.survivors)
-    r = null_bound(fit, d, survivors)
+    ev = _load(a.evaluation)
+    allowed, verdict = bound_gate(ev)
+    if not allowed:
+        r = {"computed": False, "reason": "earthquake control: %s; the bound is not stated" % verdict}
+    else:
+        r = null_bound(fit, d, survivors_from(ev))
+    r["control_verdict"] = verdict
+    r["evaluation_sha256"] = sha256_file(a.evaluation)
     write_json(os.path.join(root, "stageB_bound.json"), r)
     if r.get("computed"):
         print(json.dumps({k: [v["n"], round(v["bound_p50"], 6), round(v["bound_of_record"], 6),
@@ -2556,7 +2597,8 @@ def parse_args(argv=None):
     p.add_argument("--design", default=DESIGN_FILE)
     p.add_argument("--root")
     p.add_argument("--fit", help="stage-B fit (default <root>/stageB_fit.json)")
-    p.add_argument("--survivors", required=True, help="JSON {tile: surviving high-support episodes} (census)")
+    p.add_argument("--evaluation", required=True,
+                   help="stage-A census evaluation JSON (survivors_by_tile and the earthquake-control reading)")
     p = sub.add_parser("response")
     where(p)
     p = sub.add_parser("loading")

@@ -1494,7 +1494,7 @@ def control_reading(by_disp):
     strata = displacement_strata()
     low, top = by_disp[strata[0]], by_disp[strata[len(DISP_EDGES_MM)]]
     if low["above_chance"]:
-        return {"verdict": "chance level invalid", "consequence": "no stratum is read"}
+        return {"verdict": "chance level invalid", "consequence": "no stratum is read and the null bound is not stated"}
     if not top["above_chance"]:
         return {"verdict": "chain faulty", "consequence": "the null bound is not stated"}
     return {"verdict": "chain keeps large steps",
@@ -1685,6 +1685,21 @@ def ownership_counts(dist, table=None):
     return out
 
 
+def survivors_by_tile(dist, run_ids):
+    """Surviving (high-support, unexplained) distinct episodes per owner tile for every run tile, zeros
+    included, so that a missing tile in the null bound is an error and never a silent zero; and the number of
+    survivors whose owner by centroid is a tile that does not run."""
+    out = {t: 0 for t in run_ids}
+    lost = 0
+    for d in dist:
+        if high_support(d) and d.get("cause_v2") == "unexplained":
+            if d["owner"] in out:
+                out[d["owner"]] += 1
+            else:
+                lost += 1
+    return out, lost
+
+
 def evaluate(tile_results, refs, table=None, station_years=None, control=None, equip_events=None):
     c1res = season_check(tile_results)
     census_lags = [lag for lag in PRIMARY_LAGS if c1res[lag]["holds"]]
@@ -1710,6 +1725,8 @@ def evaluate(tile_results, refs, table=None, station_years=None, control=None, e
                           "covered": {str(lag): counts[(tid, lag)] for lag in LAGS},
                           "not_blind": (table or {}).get(tid, {}).get("not_blind", []),
                           "census": census(by_tile.get(tid, []))}
+    survivors, surv_lost = survivors_by_tile(
+        dist, [t for t, r in table.items() if r.get("run")] if table else list(tile_results))
     blind = [d for d in dist if not any((table or {}).get(t, {}).get("not_blind") for t in d["tiles"])]
     sy_blind = (sum(r["station_years"] for r in table.values() if r.get("run") and not r.get("not_blind"))
                 if table else None)
@@ -1719,6 +1736,7 @@ def evaluate(tile_results, refs, table=None, station_years=None, control=None, e
             "quake_control": quake_control(dist, control) if control is not None else None,
             "equipment_control": equipment_control(dist, equip_events) if equip_events is not None else None,
             "list_coverage": refs.list_coverage, "ownership": ownership_counts(dist, table),
+            "survivors_by_tile": survivors, "survivors_owner_not_running": surv_lost,
             "moved_span_census": census(dist), "label_rates": label_rates(dist),
             "per_lag": per_lag, "tiles": tiles_out,
             "catalogue": sorted(dist, key=lambda d: (not high_support(d), -d["peak_over_u"], d["first"]))}
