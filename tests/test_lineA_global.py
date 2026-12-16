@@ -278,6 +278,40 @@ class TestCensusV2(unittest.TestCase):
         self.assertTrue(d3["n_streams"] == 3 and G.high_support(d3))
         self.assertFalse(G.high_support(G.distinct_from(three[:2], [[0, 1]])[0]))
 
+    def test_copies_from_two_tiles_do_not_add_up(self):
+        # the same 4-stream episode kept by two tiles: 8 tile/lag/pass/stream keys, but 4 per tile
+        four = [ep(1000, 1010, [10.0], [10.0], stream="s%d" % i, lag=3 if i < 2 else 7) for i in range(4)]
+        eps = [dict(e, tile=t) for t in ("b00_000", "b00_001") for e in four]
+        d = G.distinct_from(eps, G.join_episodes(eps))
+        self.assertEqual(len(d), 1)
+        d = d[0]
+        self.assertEqual((d["n_streams"], d["n_streams_all"], d["tiles"]), (4, 8, ["b00_000", "b00_001"]))
+        self.assertFalse(G.high_support(d))
+        # the three lags must come from one tile
+        split = [ep(1000, 1010, [10.0], [10.0], lag=3, tile="b00_000"), ep(1000, 1010, [10.0], [10.0], lag=7, tile="b00_000"),
+                 ep(1000, 1010, [10.0], [10.0], lag=14, tile="b00_001")]
+        self.assertFalse(G.high_support(G.distinct_from(split, [[0, 1, 2]])[0]))
+        split.append(ep(1000, 1010, [10.0], [10.0], lag=14, tile="b00_000"))
+        self.assertTrue(G.high_support(G.distinct_from(split, [[0, 1, 2, 3]])[0]))
+        # eight streams within one tile stay high-support when another tile also keeps a copy
+        eight = [ep(1000, 1010, [10.0], [10.0], stream="s%d" % i, lag=3 if i < 4 else 7) for i in range(8)]
+        both = eight + [dict(four[0], tile="b00_001")]
+        self.assertTrue(G.high_support(G.distinct_from(both, [list(range(9))])[0]))
+
+    def test_ownership_counts(self):
+        one = G.distinct_from([ep(1000, 1010, [10.0], [10.0], lag=g) for g in (3, 7, 14)], [[0, 1, 2]])[0]
+        two = G.distinct_from([ep(1000, 1010, [0.0], [0.0], tile=t) for t in ("b00_000", "b00_001")], [[0, 1]])[0]
+        c = G.ownership_counts([one, two])
+        self.assertEqual((c["distinct_multi_tile"], c["high_multi_tile"], c["distinct_owner_not_running"]), (1, 0, None))
+        table = {one["owner"]: {"run": True}}
+        if two["owner"] != one["owner"]:
+            table[two["owner"]] = {"run": False}
+        c = G.ownership_counts([one, two], table)
+        self.assertEqual((c["distinct_owner_not_running"], c["high_owner_not_running"]),
+                         (0 if two["owner"] == one["owner"] else 1, 0))
+        c = G.ownership_counts([one, two], {"elsewhere": {"run": True}})
+        self.assertEqual((c["distinct_owner_not_running"], c["high_owner_not_running"]), (2, 1))
+
     def test_known_strict(self):
         k = {"start": np.array([100.0]), "end": np.array([110.0]), "lat": np.array([0.0]), "lon": np.array([0.0]),
              "patch": np.array([50.0]), "volcanic": np.array([False]), "ids": ["c:s"]}
@@ -334,6 +368,7 @@ class TestCensusV2(unittest.TestCase):
         self.assertLess(c["expected"], 2.0)
         self.assertTrue(c["contrast_present"])
         self.assertEqual(c["U_high"], 4)
+        self.assertEqual(sum(c["U_high_by_owner"].values()), 4)      # survivors per owner tile (null bound input)
         self.assertAlmostEqual(c["U_per_1000_sy"], 8.0)
         self.assertEqual(G.census_v2(d)["U_per_1000_sy"], None)
         line = G._v2_line(c)
@@ -739,9 +774,88 @@ class TestControlDisplacement(unittest.TestCase):
         self.assertEqual(G.registered_files()["gcmt_ndk"], G.GCMT_NDK)
         c = G.census_v2_settings()
         for key in ("quake_control_displacement", "disp_k", "disp_edges_mm", "gcmt_max_dt_s", "gcmt_max_km",
-                    "gcmt_max_dmag", "fault_length_wc94", "fault_width_wc94"):
+                    "gcmt_max_dmag", "fault_length_wc94", "fault_width_wc94", "quake_control_decluster",
+                    "decluster", "quake_control_reading", "ownership_report"):
             self.assertIn(key, c)
         self.assertEqual(c["disp_k"], 3)
+        self.assertEqual((G.WC94_LENGTH, G.WC94_WIDTH), ((-2.44, 0.59), (-1.01, 0.32)))
+        json.dumps(c)
+
+    def test_decluster(self):
+        km = 1.0 / 111.195
+
+        def q(rows):
+            a = np.array(rows, dtype=float)
+            return {"mjd": a[:, 0], "lat": a[:, 1], "lon": a[:, 2], "mag": a[:, 3]}
+
+        t = 5000.0
+        d7, t7 = (float(x) for x in G.lb.gk74_windows(7.0))
+        cases = [
+            ([(t, 0, 0, 6.5), (t - 100, 30 * km, 0, 7.0)], "aftershock"),
+            ([(t, 0, 0, 6.5), (t - t7 + 1, 30 * km, 0, 7.0)], "aftershock"),
+            ([(t, 0, 0, 6.5), (t - t7 - 1, 30 * km, 0, 7.0)], None),              # outside the time window
+            ([(t, 0, 0, 6.5), (t - 100, (d7 + 2) * km, 0, 7.0)], None),            # outside the distance window
+            ([(t, 0, 0, 6.5), (t + 300, 30 * km, 0, 7.0)], "foreshock"),           # window before the larger event
+            ([(t, 0, 0, 6.8), (t - 10, 30 * km, 0, 6.6)], None),                   # the other event is smaller
+            ([(t, 0, 0, 6.6), (t - 10, 30 * km, 0, 6.6)], "aftershock"),           # equal and earlier
+            ([(t, 0, 0, 6.6), (t + 10, 30 * km, 0, 6.6)], None),                   # equal and later
+            ([(t, 0, 0, 6.5), (t - 10, 30 * km, 0, 6.4)], None),                   # below the control magnitude
+        ]
+        for rows, rel in cases:
+            c = G.control_dependence(q(rows)).get(0)
+            self.assertEqual(c["relation"] if c else None, rel, rows)
+        # a dependent event does not make others dependent; the nearest independent dominant event is named
+        c = G.control_dependence(q([(t, 0, 0, 6.5), (t - 300, 0, 0, 7.5), (t - 20, 0, 0, 7.0)]))
+        self.assertEqual(sorted(c), [0, 2])
+        self.assertEqual(c[0]["mag"], 7.5)
+        # 6.8 depends on 7.0 (60 km); 6.6 lies 60 km from 6.8 but 120 km from 7.0 and stays independent
+        c = G.control_dependence(q([(t, 120 * km, 0, 6.6), (t - 50, 60 * km, 0, 6.8), (t - 100, 0, 0, 7.0)]))
+        self.assertEqual(sorted(c), [1])
+        # same result as the Line B rule on the full list
+        rows = q([(t, 0, 0, 6.5), (t - 100, 30 * km, 0, 7.0), (t + 5, 5, 5, 6.9), (t + 6, 5.1, 5, 6.7)])
+        ref = G.lb.decluster_gk74([G._Row(i, rows) for i in range(4)])
+        self.assertEqual(set(G.control_dependence(rows)), ref)
+
+    def test_control_drops_dependent_events_and_reads_strata(self):
+        quakes = {"mjd": np.array([1000.0, 1010.0]), "lat": np.array([0.0, 0.2]), "lon": np.array([0.0, 0.0]),
+                  "mag": np.array([7.0, 6.6])}
+        spans = (np.array(["A%d" % i for i in range(20)]), np.zeros(20), np.zeros(20), np.zeros(20), np.full(20, 5000.0))
+        table = {G.owner_tile(0.0, 0.0): {"run": True}, G.owner_tile(0.2, 0.0): {"run": True}}
+        ev = G.control_events(quakes, spans, table)
+        self.assertEqual([e["cluster"] is None for e in ev], [True, False])
+        self.assertEqual(ev[1]["cluster"]["relation"], "aftershock")
+        d = G.distinct_from([dict(ep(990, 1020, [0.1], [0.0], lag=lag), record=[0, 10000]) for lag in (3, 7, 14)],
+                            [[0, 1, 2]])[0]
+        d["chance"] = {"window": [[0, 9000]]}
+        c = G.quake_control([d], ev)
+        self.assertEqual((c["events"], c["hits"], c["dependent_removed"], c["dependent_hits"]), (1, 1, 1, 1))
+        self.assertEqual(c["dependent_by_relation"], {"aftershock": 1})
+        self.assertEqual([r["stratum"] for r in c["recall_by_displacement"]], G.displacement_strata()[:-1])
+        self.assertEqual(c["recall_by_displacement"][0]["d3_range_mm"], [0.0, 2.0])
+        self.assertEqual(c["recall_by_displacement"][-1]["d3_range_mm"], [20.0, None])
+        self.assertEqual(c["reading"]["verdict"], "chain faulty")             # no event in the top stratum
+
+    def test_reading(self):
+        s = G.displacement_strata()
+
+        def bd(above):
+            return {k: {"above_chance": k in above} for k in s}
+
+        self.assertEqual(G.control_reading(bd({">=20"}))["verdict"], "chain keeps large steps")
+        self.assertEqual(G.control_reading(bd({">=20", "5-20"}))["verdict"], "chain keeps large steps")
+        self.assertEqual(G.control_reading(bd(set()))["verdict"], "chain faulty")
+        self.assertEqual(G.control_reading(bd({"<2", ">=20"}))["verdict"], "chance level invalid")
+        self.assertIn("slow transients", G.control_reading(bd({">=20"}))["consequence"])
+
+    def test_recall_by_displacement(self):
+        rows = [{"stratum": ">=20", "d_k_mm": 30.0, "hit": True, "p": 0.2},
+                {"stratum": ">=20", "d_k_mm": 50.0, "hit": False, "p": 0.2},
+                {"stratum": "<2", "d_k_mm": 1.0, "hit": False, "p": 0.1}]
+        r = {x["stratum"]: x for x in G.recall_by_displacement(rows)}
+        self.assertEqual((r[">=20"]["events"], r[">=20"]["hits"], r[">=20"]["recall"]), (2, 1, 0.5))
+        self.assertAlmostEqual(r[">=20"]["excess_recall"], 0.3)
+        self.assertEqual(r[">=20"]["d3_median_mm"], 40.0)
+        self.assertIsNone(r["2-5"]["recall"])
 
 
 if __name__ == "__main__":

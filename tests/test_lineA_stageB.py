@@ -282,6 +282,38 @@ class TestDesign(unittest.TestCase):
     def test_n_per_run(self):
         self.assertEqual([B.n_per_run(k) for k in (5, 10, 18, 30, 96)], [2, 2, 3, 6, 6])
 
+    def test_every_zero_injection_shares_a_run_with_a_large_one(self):
+        for tid, runs in self.d1["jobs"]["main"].items():
+            n, paired = B.zero_pairing(runs)
+            self.assertEqual(n, B.ZERO_PER_TILE)
+            self.assertEqual(paired, n, tid)
+        self.assertEqual(self.d1["counts"]["main"]["zero_paired_with_8mm_or_more"],
+                         self.d1["counts"]["main"]["zero"])
+
+    def test_pack_pairs_zero_with_anchor(self):
+        injs = [{"id": "z", "t0": 0, "_near": {"a"}, "amplitude_mm": 0.0},
+                {"id": "s", "t0": 1000, "_near": {"b"}, "amplitude_mm": 2.0},
+                {"id": "big", "t0": 2000, "_near": {"c"}, "amplitude_mm": 16.0}]
+        runs = B.pack(injs, 2)
+        run_z = [r for r in runs if any(i["id"] == "z" for i in r)][0]
+        self.assertIn("big", [i["id"] for i in run_z])
+
+    def test_exposure_table_and_placement_measure(self):
+        exp = self.d1["exposure_tiles"]
+        self.assertEqual(set(exp), {t for t, r in self.tab.items() if r.get("run")})
+        for v in exp.values():
+            self.assertGreater(v["window_years"]["10"], 0)
+            self.assertGreaterEqual(v["window_years"]["3"], v["window_years"]["30"])
+        st = B.Stations(["a", "b"], [0.0, 0.0], [0.0, 1.0], [lock.LOCK_MJD - 400, mjd("2008-01-01")],
+                        [lock.LOCK_MJD, lock.LOCK_MJD], [1.1, 11.0])
+        self.assertEqual(B.window_years(st, [0], 10, lock.LOCK_MJD)[0], 0.0)   # too short: never a centre
+        rng = np.random.default_rng(0)
+        picks = {B.place(rng, st, np.array([0, 1]), 10, None, lock.LOCK_MJD)[0] for _ in range(30)}
+        self.assertEqual(picks, {1})
+        null = self.d1["settings"]["null_bound"]
+        self.assertEqual(null["outcome"], "surviving")
+        self.assertEqual(null["bound_of_record_percentile"], 84)
+
     def test_controls(self):
         tid = self.d1["control_tiles"][0]
         injs = [i for r in self.d1["jobs"]["control"][tid] for i in r["injections"]]
@@ -565,7 +597,7 @@ class TestRecovery(unittest.TestCase):
         scores, ret = B.score_run(self.base, result([new, moved]), [inj])
         s = scores[0]
         self.assertTrue(s["recovered"])
-        self.assertFalse(s["high"])
+        self.assertFalse(s["high_own"])
         self.assertFalse(s["occupied"])
         self.assertEqual(s["distinct"], 1)
         self.assertEqual(ret["unrelated"], 1)
@@ -599,7 +631,8 @@ class TestRecovery(unittest.TestCase):
     def test_high_support_and_surviving(self):
         members = [ep(55002, 55008, [35.1], [10.1], lag=lag, stream="local_C1H") for lag in (3, 7, 14)]
         scores, _ = B.score_run(self.base, result([self.quiet] + members), [injection()], refs=empty_refs())
-        self.assertTrue(scores[0]["high"])
+        self.assertTrue(scores[0]["high_own"])
+        self.assertTrue(scores[0]["high_borrowed"])
         self.assertTrue(scores[0]["surviving"])
         self.assertEqual(scores[0]["cause_v2"], "unexplained")
         self.assertEqual(scores[0]["lags"], [3, 7, 14])
@@ -622,6 +655,38 @@ class TestRecovery(unittest.TestCase):
         scores, ret = B.score_run(self.base, result([ep(55002, 55008, [35.2], [10.1])]), [injection()])
         self.assertEqual(ret["kept"], 0)
         self.assertEqual(ret["kept_share"], 0.0)
+        self.assertTrue(ret["disturbed"])                    # kept share below 0.95
+        self.assertEqual(ret["changed_members"], 1)
+        self.assertEqual(ret["changed_unattributed"], 0)
+        _, ret = B.score_run(self.base, result([self.quiet]), [injection()])
+        self.assertFalse(ret["disturbed"])
+
+    def test_background_high_support_episode_is_not_lent_to_a_one_stream_injection(self):
+        # a baseline high-support episode (8 streams) 130 km from the injection's core station: it does not meet
+        # the hit rule itself (not occupied), but the one changed member of the injection joins it (sites 78 km
+        # apart, overlapping spans)
+        bg = [ep(54990, 55080, [36.2], [10.0], stream="s%d" % i) for i in range(8)]
+        base = result([self.quiet] + bg)
+        new = ep(55002, 55008, [35.5], [10.0], stream="s_new")
+        scores, _ = B.score_run(base, result([self.quiet] + [dict(e) for e in bg] + [new]), [injection()],
+                                refs=empty_refs())
+        s = scores[0]
+        self.assertFalse(s["occupied"])
+        self.assertTrue(s["recovered"])
+        self.assertTrue(s["high_borrowed"])                  # the whole distinct episode is high-support
+        self.assertTrue(s["surviving_borrowed"])
+        self.assertFalse(s["high_own"])                      # the injection's own member is one stream
+        self.assertFalse(s["surviving"])
+        self.assertEqual(s["others"], 8)
+        self.assertEqual(s["n_streams_own"], 1)
+        self.assertEqual(s["topk_slots"], 1)
+
+    def test_disturbed_runs_are_not_fitted(self):
+        rows = [{"tile": "a", "amplitude_mm": 4.0, "cell": {"duration": 3}, "occupied": False, "recovered": True,
+                 "disturbed": True},
+                {"tile": "a", "amplitude_mm": 4.0, "cell": {"duration": 3}, "occupied": False, "recovered": True,
+                 "disturbed": False}]
+        self.assertEqual(len(B.fit_rows(rows, "recovered")), 1)
 
 
 # ---------------------------------------------------------------------------
@@ -643,7 +708,7 @@ def simulated_scores(beta, tiles, reps=3, seed=0, tile_shift=None):
                                 eta = x @ beta + (tile_shift or {}).get(t, 0.0)
                                 y = rng.uniform() < 1 / (1 + math.exp(-eta))
                                 out.append({"tile": t, "amplitude_mm": a, "cell": cell, "occupied": False,
-                                            "recovered": bool(y), "high": bool(y), "surviving": bool(y)})
+                                            "recovered": bool(y), "high_own": bool(y), "surviving": bool(y)})
     return out
 
 
@@ -693,6 +758,120 @@ class TestFit(unittest.TestCase):
         self.assertTrue(ex["fitted"])
         self.assertAlmostEqual(ex["coef"][1], -1.6 / self.beta[1], delta=0.35)
         self.assertLess(ex["validation_rmse_log2"], 0.6)
+        lo, hi = ex["validation_rmse_ci"]
+        self.assertLess(lo, ex["validation_rmse_log2"])
+        self.assertGreater(hi, ex["validation_rmse_log2"])
+        self.assertEqual(ex["established"], hi < B.RMSE_LIMIT_LOG2)
+
+    def test_censored_tiles(self):
+        tiles = ["p%d" % i for i in range(12)] + ["v0"]
+        covs = {t: {"density_per_1e4_km2": 10 ** (i / 6 - 1)} for i, t in enumerate(tiles)}
+        sc = simulated_scores(self.beta, tiles, reps=1, seed=11)
+        for r in sc:                       # p0 and p1 recover nothing, p2 everything
+            if r["tile"] in ("p0", "p1"):
+                r["recovered"] = False
+            if r["tile"] == "p2":
+                r["recovered"] = True
+        c = B.curve(sc, "recovered", tiles[:12], boot=5)
+        eff = B.tile_effects(sc, "recovered", tiles, np.array(c["beta"]))
+        self.assertEqual(eff["p0"]["censored"], "above")
+        self.assertIsNone(eff["p0"]["log2_A50"])
+        self.assertEqual(eff["p0"]["statement"], "A50 above 32 mm")
+        self.assertEqual(eff["p2"]["censored"], "below")
+        self.assertIsNotNone(eff["p3"]["log2_A50"])
+        self.assertIn("converged", eff["p3"])
+        ex = B.extrapolation(eff, covs, tiles[:12], ["v0"], names=("density_per_1e4_km2",))
+        self.assertTrue(ex["fitted"])
+        self.assertEqual(ex["n_train"], 9)                  # censored tiles left out of the least squares
+        self.assertEqual(ex["censored_primary"], {"p0": "above", "p1": "above", "p2": "below"})
+        for r in sc:                       # five censored primary tiles: 7 uncensored, fewer than 8
+            if r["tile"] in ("p3", "p4"):
+                r["recovered"] = False
+        eff = B.tile_effects(sc, "recovered", tiles, np.array(c["beta"]))
+        ex = B.extrapolation(eff, covs, tiles[:12], ["v0"], names=("density_per_1e4_km2",))
+        self.assertFalse(ex["fitted"])
+        self.assertFalse(ex["established"])
+        # a censored validation tile is counted apart: predicted on the same side of the ladder or not
+        eff = {t: {"log2_A50": 2.0 + 0.1 * i, "ci90": [1.0, 3.0], "censored": None} for i, t in enumerate(tiles)}
+        eff["v0"] = {"log2_A50": None, "censored": "above"}
+        ex = B.extrapolation(eff, covs, tiles[:12], ["v0"], names=("density_per_1e4_km2",))
+        self.assertEqual(ex["validation_censored"]["v0"]["same_side"], False)
+        self.assertFalse(ex["established"])
+
+    def test_rmse_interval(self):
+        rmse, (lo, hi) = B.rmse_interval([0.5, -0.5, 0.5, -0.5, 0.5])
+        self.assertAlmostEqual(rmse, 0.5)
+        self.assertLess(lo, 0.5)
+        self.assertGreater(hi, 0.8)                         # 5 values: the RMSE is uncertain by a large factor
+        self.assertIsNone(B.rmse_interval([])[0])
+
+
+class TestNullBound(unittest.TestCase):
+    beta = [-6.0, 2.0, 0.5, 1.0, 0.5, 1.0, -0.5, -1.0, 0.2]
+
+    def design(self):
+        tiles = {"m1": {"role": "primary"}, "m2": {"role": "primary"}}
+        exp = {"m1": {"K": 10, "centres": 5, "window_years": {"3": 100.0, "10": 100.0, "30": 90.0},
+                      "covariates": {"density_per_1e4_km2": 1.0}},
+               "m2": {"K": 10, "centres": 5, "window_years": {"3": 50.0, "10": 50.0, "30": 40.0},
+                      "covariates": {"density_per_1e4_km2": 1.0}},
+               "x1": {"K": 30, "centres": 9, "window_years": {"3": 400.0, "10": 400.0, "30": 380.0},
+                      "covariates": {"density_per_1e4_km2": 2.0}}}
+        return {"tiles": tiles, "exposure_tiles": exp}
+
+    def fit(self, established=False):
+        eff = {"m1": {"log2_A50": 2.0, "censored": None, "draws": [2.0] * 10},
+               "m2": {"log2_A50": None, "censored": "above"}}
+        ex = {"fitted": established, "established": established, "covariates": ["density_per_1e4_km2"],
+              "coef": [2.0, 0.0], "validation_rmse_log2": 0.0}
+        vp = {"%s|%g-%g" % ((f,) + b): {"extrapolated": True} for f in B.FOOTPRINTS for b in B.AMPLITUDE_BANDS_MM}
+        return {"surviving": {"fitted": True, "beta": self.beta, "beta_draws": [self.beta] * 7, "tile_effects": eff,
+                              "extrapolation": ex, "validation_populations": vp}}
+
+    def test_poisson_upper_limit(self):
+        self.assertAlmostEqual(B.poisson_upper(0), -math.log(0.05), places=6)    # about 3.0
+        self.assertAlmostEqual(B.poisson_upper(3), 7.7537, places=3)
+
+    def test_bound_in_the_sampled_measure(self):
+        r = B.null_bound(self.fit(), self.design(), {"m1": 4, "m2": 2, "x1": 50})
+        self.assertTrue(r["computed"])
+        pop = r["populations"]["10|medium|thrust|4-8"]      # the reference cell at the 4 mm edge = its A50
+        self.assertEqual(pop["n"], 6)                        # survivors of the exposed (measured) tiles only
+        self.assertFalse(pop["extrapolated"])
+        e = 100.0 * 0.5 + 50.0 * 0.0                         # m2 censored above adds nothing
+        self.assertAlmostEqual(pop["exposure_median"], e, places=6)
+        self.assertAlmostEqual(pop["bound_of_record"], B.poisson_upper(6) / e, places=9)
+        self.assertTrue(pop["beyond_measured_density"])      # 0.24 per station-year x 100 years > 2 per run
+        p8 = r["populations"]["10|medium|thrust|8-16"]
+        self.assertLess(p8["bound_of_record"], pop["bound_of_record"])
+        self.assertEqual(len(r["populations"]), 27 * len(B.AMPLITUDE_BANDS_MM))
+
+    def test_extrapolated_tiles_join_only_when_established_and_validated(self):
+        f = self.fit(established=True)
+        r = B.null_bound(f, self.design(), {"m1": 4, "m2": 2, "x1": 50})
+        pop = r["populations"]["10|medium|thrust|4-8"]
+        self.assertTrue(pop["extrapolated"])
+        self.assertEqual(pop["n"], 56)
+        self.assertAlmostEqual(pop["exposure_median"], 50.0 + 400.0 * 0.5, places=6)
+        f["surviving"]["validation_populations"]["medium|4-8"]["extrapolated"] = False
+        r = B.null_bound(f, self.design(), {"m1": 4, "m2": 2, "x1": 50})
+        self.assertFalse(r["populations"]["10|medium|thrust|4-8"]["extrapolated"])
+        self.assertTrue(r["populations"]["10|medium|thrust|8-16"]["extrapolated"])
+
+    def test_validation_counts_per_population(self):
+        tiles = ["v0", "v1", "v2"]
+        covs = {t: {"density_per_1e4_km2": 1.0} for t in tiles}
+        sc = simulated_scores(np.array(self.beta), tiles, reps=2, seed=4)
+        for r in sc:
+            r["surviving"] = r.pop("high_own")
+        ex = {"fitted": True, "covariates": ["density_per_1e4_km2"], "coef": [2.45, 0.0]}   # the true log2 A50 (reference cell)
+        good = B.validation_populations(sc, self.beta, ex, covs, tiles, "surviving")
+        self.assertGreaterEqual(sum(v["extrapolated"] for v in good.values()), 13)
+        bad = B.validation_populations(sc, self.beta, dict(ex, coef=[0.0, 0.0]), covs, tiles, "surviving")
+        self.assertLess(sum(v["extrapolated"] for v in bad.values()), 10)
+        self.assertEqual(B.band_of(32.0), 4)
+        self.assertEqual(B.band_of(16.0), 4)
+        self.assertEqual(B.band_of(1.0), 0)
 
 
 # ---------------------------------------------------------------------------
@@ -738,10 +917,10 @@ class TestSummaries(unittest.TestCase):
         self.assertIsNone(s["high"]["reproduced"])
 
     def test_response_summary(self):
-        rows = [{"shape": "step", "amplitude_mm": 4.0, "recovered": True, "high": False, "occupied": False,
+        rows = [{"shape": "step", "amplitude_mm": 4.0, "recovered": True, "high_own": False, "occupied": False,
                  "timing_first": -3, "timing_last": 5, "distinct": 2},
-                {"shape": "step", "amplitude_mm": 4.0, "recovered": False, "high": False, "occupied": False},
-                {"shape": "step", "amplitude_mm": 4.0, "recovered": True, "high": True, "occupied": True,
+                {"shape": "step", "amplitude_mm": 4.0, "recovered": False, "high_own": False, "occupied": False},
+                {"shape": "step", "amplitude_mm": 4.0, "recovered": True, "high_own": True, "occupied": True,
                  "timing_first": 0, "timing_last": 0, "distinct": 1}]
         s = B.response_summary(rows)["step@4"]
         self.assertEqual(s["n"], 2)
@@ -763,6 +942,11 @@ class TestGate(unittest.TestCase):
         with mock.patch.object(B, "registered_token", side_effect=AssertionError("gate reached")):
             with self.assertRaises(lk.GateError):
                 B.tile_context("x", {"tiles": {}})              # not a stage-B tile: refused before the gate
+
+    def test_design_sha_is_read_from_the_registered_files(self):
+        self.assertEqual(B.registered_design_sha({"files": {"stageB_design": {"path": "x", "sha256": "ab"}}}), "ab")
+        self.assertIsNone(B.registered_design_sha({"files": {}}))
+        self.assertIsNone(B.registered_design_sha({}))
 
     def test_smoke_only_on_tuning_or_control_regions_under_tmp(self):
         with self.assertRaises(lk.GateError):

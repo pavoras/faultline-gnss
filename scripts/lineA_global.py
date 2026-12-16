@@ -169,15 +169,18 @@ NOISE_ALPHA = 0.05                                # two-sided, Holm over the str
 CONTROL_MIN_MAG = 6.5                             # earthquake positive control: M >= 6.5 ...
 CONTROL_MIN_STATIONS = 15                         # ... with this many stations with data inside r(M) at its time
 GCMT_NDK = r"D:\Faultline\raw\catalogs\gcmt\jan76_dec20.ndk"   # Global CMT, read only up to 2019-01-01
-GCMT_MAX_DT_S = 60.0                              # control event -> Global CMT: |origin time difference| <= 60 s,
+GCMT_MAX_DT_S = 60.0                             # control event -> Global CMT: |origin time difference| <= 60 s,
 GCMT_MAX_KM = 100.0                               # epicentre to reference hypocentre <= 100 km,
 GCMT_MAX_DMAG = 0.7                               # |Mw(GCMT) - M(ComCat)| <= 0.7; nearest in time among those
 DISP_K = 3                                        # displacement read at the k-th largest station (minimum footprint)
 DISP_EDGES_MM = (2.0, 5.0, 20.0)                  # strata: < 2, 2-5, 5-20, >= 20 mm (horizontal, k-th station)
 DISP_FALLBACK = "no_mechanism"                    # control events without a Global CMT match: r(M) only, unstratified
 DISP_MIN_TOP_M = 1000.0                           # model fault lowered so that its top edge is at least 1 km deep
-WC94_LENGTH = (-2.44, 0.59)                       # Wells and Coppersmith (1994), all slip types: log10(km) = a + b Mw
-WC94_WIDTH = (-1.01, 0.32)                        # (subsurface rupture length RLD, down-dip width RW)
+# Wells, D. L., and K. J. Coppersmith (1994), Bull. Seismol. Soc. Am. 84(4), 974-1002, Table 2A (p. 990), all slip
+# types: log(RLD) = -2.44 + 0.59 M (167 events), log(RW) = -1.01 + 0.32 M (153 events), M 4.8 to 8.1; RLD subsurface
+# rupture length (km), RW down-dip rupture width (km).
+WC94_LENGTH = (-2.44, 0.59)
+WC94_WIDTH = (-1.01, 0.32)
 
 ATTRIBUTION = {
     "unit": "distinct episode (owned top-K episodes of unflagged streams joined where their detection spans "
@@ -843,7 +846,16 @@ def distinct_from(eps, groups):
                     "common_mode": bool(not any(e["pass"] == "B" for e in m) and cm_def and all(cm_def)),
                     "streams": sorted({"%s/%d/%s/%s" % (e["tile"], e["lag"], e["pass"], e["stream"]) for e in m}),
                     "record": _record([e.get("record") for e in m])})
-        out[-1]["n_streams"] = len(out[-1]["streams"])
+        # class counts per tile: copies of one episode kept by several tiles must not add up
+        per_tile = collections.defaultdict(set)
+        lags_tile = collections.defaultdict(set)
+        for e in m:
+            per_tile[e["tile"]].add("%d/%s/%s" % (e["lag"], e["pass"], e["stream"]))
+            lags_tile[e["tile"]].add(e["lag"])
+        out[-1]["streams_by_tile"] = {t: len(s) for t, s in sorted(per_tile.items())}
+        out[-1]["lags_by_tile"] = {t: sorted(s) for t, s in sorted(lags_tile.items())}
+        out[-1]["n_streams_all"] = len(out[-1]["streams"])
+        out[-1]["n_streams"] = max(out[-1]["streams_by_tile"].values())
     return out
 
 
@@ -944,7 +956,10 @@ def label_rates(dist):
 
 
 def high_support(d):
-    return bool(d["n_streams"] >= HIGH_MIN_STREAMS or set(HIGH_ALL_LAGS) <= set(d["lags"]))
+    """High-support class, counted within one tile: at least HIGH_MIN_STREAMS distinct streams of a single
+    tile (n_streams = the largest single-tile count), or members at all of HIGH_ALL_LAGS in a single tile."""
+    return bool(d["n_streams"] >= HIGH_MIN_STREAMS
+                or any(set(HIGH_ALL_LAGS) <= set(v) for v in d["lags_by_tile"].values()))
 
 
 def known_strict(lo, hi, clat, clon, known):
@@ -1181,7 +1196,11 @@ def census_v2(dist, station_years=None):
             "contrast_present": bool(n and m - s >= max(CONTRAST_MIN, CONTRAST_SD * sd)),
             "earthquake_observed": int(sum(bool(d["labels"]["earthquake"]) for d in rec)),
             "earthquake_expected": round(sum(d["chance"]["p_quake"] for d in rec), 3),
-            "U_high": int(u), "U_high_all_labels": int(sum(d.get("cause_v2_raw") == "unexplained" for d in high)),
+            "U_high": int(u),
+            "U_high_by_owner": dict(sorted(collections.Counter(d.get("owner") for d in high
+                                                               if d.get("cause_v2") == "unexplained").items(),
+                                           key=lambda kv: str(kv[0]))),
+            "U_high_all_labels": int(sum(d.get("cause_v2_raw") == "unexplained" for d in high)),
             "U_high_cm_season": int(sum(d.get("cause_v2_cm_season") == "unexplained" for d in high)),
             "unexplained_exposure": round(sum(1.0 - d["p_any"] for d in rec), 3),
             "labels": {k: {"observed": int(sum(bool(d.get("labels_v2", {}).get(k)) for d in rec)),
@@ -1197,9 +1216,11 @@ def census_v2(dist, station_years=None):
 def control_events(quakes, spans, table):
     """Earthquake positive control, from the catalogue and station metadata only: M >= CONTROL_MIN_MAG before
     the limit, at least CONTROL_MIN_STATIONS stations with data (first <= t < end) within r(M) of the epicentre,
-    epicentre in a run tile that is blind."""
+    epicentre in a run tile that is blind. Each event carries `cluster` (`control_dependence`): None for an
+    independent event, else the dominant event; dependent events are left out of the control's figures."""
     names, lat, lon, first, end = spans[:5]
     q = quakes
+    dependence = control_dependence(q)
     out = []
     for i in np.flatnonzero(q["mag"] >= CONTROL_MIN_MAG):
         t, r = float(q["mjd"][i]), float(quake_radius_km(q["mag"][i]))
@@ -1209,8 +1230,48 @@ def control_events(quakes, spans, table):
         row = table.get(tid, {})
         if n >= CONTROL_MIN_STATIONS and row.get("run") and not row.get("not_blind"):
             out.append({"mjd": t, "lat": float(q["lat"][i]), "lon": float(q["lon"][i]), "mag": float(q["mag"][i]),
-                        "radius_km": r, "stations": n, "tile": tid})
+                        "radius_km": r, "stations": n, "tile": tid, "cluster": dependence.get(int(i))})
     return out
+
+
+def control_dependence(quakes):
+    """Declustering of the control by Gardner and Knopoff (1974) windows (`lineb_power.decluster_gk74`, the
+    rule of the Line B event set): in decreasing magnitude (earlier first among equal magnitudes), each
+    independent event makes every smaller or equal event within its distance window and within its time window
+    before or after it dependent. Applied to the catalogue rows with M >= CONTROL_MIN_MAG (rows read only up to
+    the limit); smaller rows cannot change the status of these events. Returns {row index: dominant event} for
+    the dependent rows; the dominant event is the independent larger (or equal and earlier) event nearest in
+    time whose windows hold the row, with relation 'aftershock' (dominant earlier) or 'foreshock'."""
+    q = quakes
+    sel = np.flatnonzero(q["mag"] >= CONTROL_MIN_MAG)
+    dep = lb.decluster_gk74([_Row(int(i), q) for i in sel])
+    free = [int(i) for i in sel if int(i) not in dep]
+    out = {}
+    for i in sorted(dep):
+        t, m = float(q["mjd"][i]), float(q["mag"][i])
+        best = None
+        for j in free:
+            mj, tj = float(q["mag"][j]), float(q["mjd"][j])
+            if not (mj > m or (mj == m and tj < t)):
+                continue
+            dwin, twin = (float(x) for x in lb.gk74_windows(mj))
+            if abs(t - tj) > twin or float(ns.great_circle_km(q["lat"][j], q["lon"][j], q["lat"][i],
+                                                               q["lon"][i])) > dwin:
+                continue
+            if best is None or abs(tj - t) < abs(best["mjd"] - t):
+                best = {"mjd": tj, "mag": mj, "lat": float(q["lat"][j]), "lon": float(q["lon"][j]),
+                        "relation": "aftershock" if tj < t else "foreshock"}
+        out[i] = best or {"mjd": None, "mag": None, "lat": None, "lon": None, "relation": "dependent"}
+    return out
+
+
+class _Row:
+    """Catalogue row in the form `lineb_power.decluster_gk74` reads (id, mag, mjd, lat, lon)."""
+    __slots__ = ("id", "mag", "mjd", "lat", "lon")
+
+    def __init__(self, i, q):
+        self.id, self.mag, self.mjd = i, float(q["mag"][i]), float(q["mjd"][i])
+        self.lat, self.lon = float(q["lat"][i]), float(q["lon"][i])
 
 
 CONTROL_MAG_CLASSES = ((6.5, 7.0), (7.0, 7.5), (7.5, 10.0))
@@ -1385,10 +1446,11 @@ def quake_control(dist, events):
     footprint window, footprint and duration kept; analytic). Above chance if hits - expected >= max(3, 2 sd);
     recall with its 95 % interval per magnitude class (description) and per stratum of predicted displacement
     (`control_displacement`; events without the field count as DISP_FALLBACK), each stratum with its own
-    chance and above-chance reading."""
+    chance and above-chance reading, and the registered reading (`control_reading`). Events with a `cluster`
+    (dependent: foreshock or aftershock of a larger event) are left out of every figure and only counted."""
     high = _windowed_high(dist)
     hits = exp = var = 0.0
-    rows = []
+    rows, dep = [], []
     for e in events:
         miss, hit = 1.0, False
         for d in high:
@@ -1397,10 +1459,14 @@ def quake_control(dist, events):
             hit |= d["lo"] <= e["mjd"] <= d["hi"]
             miss *= 1.0 - window_cover(d["chance"]["window"], e["mjd"], d["hi"] - d["lo"])
         p = 1.0 - miss
+        if e.get("cluster"):
+            dep.append(dict(e, hit=bool(hit), p=p))
+            continue
         hits += hit
         exp += p
         var += p * (1.0 - p)
         rows.append(dict(e, hit=bool(hit), p=p))
+    events = rows
     sd = math.sqrt(var)
     by_mag = {}
     for a, b in CONTROL_MAG_CLASSES:
@@ -1413,7 +1479,44 @@ def quake_control(dist, events):
     return {"events": len(events), "hits": int(hits), "expected": round(exp, 3), "null_sd": round(sd, 3),
             "share": (hits / len(events)) if events else None, "share_chance": (exp / len(events)) if events else None,
             "passes": bool(events and hits - exp >= max(CONTRAST_MIN, CONTRAST_SD * sd)), "by_magnitude": by_mag,
-            "by_displacement": by_disp, "rows": rows}
+            "by_displacement": by_disp, "reading": control_reading(by_disp),
+            "recall_by_displacement": recall_by_displacement(rows),
+            "dependent_removed": len(dep), "dependent_hits": int(sum(x["hit"] for x in dep)),
+            "dependent_by_relation": dict(collections.Counter(x["cluster"]["relation"] for x in dep)),
+            "rows": rows, "dependent_rows": dep}
+
+
+def control_reading(by_disp):
+    """Registered reading of the displacement strata: the lowest stratum is the negative control of the chance
+    model (above chance there: the chance level is invalid and no stratum is read); otherwise the top stratum
+    must be above chance (else the chain is faulty and the null bound is not stated); the middle strata are
+    described. A pass shows only that the chain keeps large co-seismic steps at the right time and place."""
+    strata = displacement_strata()
+    low, top = by_disp[strata[0]], by_disp[strata[len(DISP_EDGES_MM)]]
+    if low["above_chance"]:
+        return {"verdict": "chance level invalid", "consequence": "no stratum is read"}
+    if not top["above_chance"]:
+        return {"verdict": "chain faulty", "consequence": "the null bound is not stated"}
+    return {"verdict": "chain keeps large steps",
+            "consequence": "the chain (tiling, quota, ownership, join, class) keeps large co-seismic steps at the "
+                           "right time and place; nothing follows for slow transients of days to weeks"}
+
+
+def recall_by_displacement(rows):
+    """Recall per displacement stratum in the units of the stage-B recovery curves (descriptive): predicted
+    horizontal step at the rank-k station (range and median, mm), events, hits, recall with its 95 % interval,
+    chance share and the excess recall (hits - expected) / events. Events without a mechanism are left out."""
+    out = []
+    edges = [0.0] + list(DISP_EDGES_MM) + [None]
+    for i, s in enumerate(displacement_strata()[:-1]):
+        r = [x for x in rows if x.get("stratum") == s]
+        k, p = sum(x["hit"] for x in r), sum(x["p"] for x in r)
+        out.append({"stratum": s, "d3_range_mm": [edges[i], edges[i + 1]],
+                    "d3_median_mm": round(float(np.median([x["d_k_mm"] for x in r])), 2) if r else None,
+                    "events": len(r), "hits": int(k), "recall": round(k / len(r), 3) if r else None,
+                    "recall_95": _wilson(k, len(r)), "chance_share": round(p / len(r), 3) if r else None,
+                    "excess_recall": round((k - p) / len(r), 3) if r else None})
+    return out
 
 
 def equipment_events(steps1, station_pos, table):
@@ -1569,6 +1672,19 @@ def lag30_kept(tile_results, c1res):
     return bool(unflagged >= t20.LAG30_MIN_UNFLAGGED_SHARE * len(rows) and c and c["judged"] and c["holds"])
 
 
+def ownership_counts(dist, table=None):
+    """Distinct episodes (all and high-support) with members from more than one tile, and (tiled run only)
+    those whose owner by footprint centroid is not a running tile; the latter are in the census, the
+    controls and the catalogue, but in no per-tile census and not in the noise comparison."""
+    multi = [d for d in dist if len(d["tiles"]) > 1]
+    out = {"distinct_multi_tile": len(multi), "high_multi_tile": sum(high_support(d) for d in multi),
+           "distinct_owner_not_running": None, "high_owner_not_running": None}
+    if table:
+        off = [d for d in dist if not table.get(d["owner"], {}).get("run")]
+        out.update(distinct_owner_not_running=len(off), high_owner_not_running=sum(high_support(d) for d in off))
+    return out
+
+
 def evaluate(tile_results, refs, table=None, station_years=None, control=None, equip_events=None):
     c1res = season_check(tile_results)
     census_lags = [lag for lag in PRIMARY_LAGS if c1res[lag]["holds"]]
@@ -1602,7 +1718,7 @@ def evaluate(tile_results, refs, table=None, station_years=None, control=None, e
             "noise": noise_census(dist, table) if table else None,
             "quake_control": quake_control(dist, control) if control is not None else None,
             "equipment_control": equipment_control(dist, equip_events) if equip_events is not None else None,
-            "list_coverage": refs.list_coverage,
+            "list_coverage": refs.list_coverage, "ownership": ownership_counts(dist, table),
             "moved_span_census": census(dist), "label_rates": label_rates(dist),
             "per_lag": per_lag, "tiles": tiles_out,
             "catalogue": sorted(dist, key=lambda d: (not high_support(d), -d["peak_over_u"], d["first"]))}
@@ -1625,7 +1741,7 @@ def tile_commands(tid, row, out=None):
 def registered_files():
     files = {"tiles": TILE_FILE, "quality": runner.QUALITY, "steps": runner.STEPS, "ring_config": runner.RING_CONFIG,
              "comcat_csv": COMCAT_CSV, "comcat_meta": COMCAT_META, "confirm_k_values": t20.K_FILE,
-             "gcmt_ndk": GCMT_NDK}
+             "gcmt_ndk": GCMT_NDK, "stageB_design": os.path.join(EXPERIMENT, "stageB_design.json")}
     for name, p in KNOWN_LISTS.items():
         files["known_" + name] = p
     for region in CONFIRM_REGIONS:
@@ -1637,8 +1753,14 @@ def census_v2_settings():
     """Every setting of the registered census statistic (section 17 of the pre-registration)."""
     return {
         "unit": "distinct episode of the primary list (ATTRIBUTION.unit)",
-        "class": "high-support: at least %d distinct unflagged streams, or members at all of lags %s"
+        "class": "high-support: at least %d distinct unflagged streams (lag, pass, stream) of a single tile, or "
+                 "members at all of lags %s in a single tile; copies of one episode kept by several tiles are "
+                 "joined, and the class counts the tile with the most streams (n_streams = max over tiles)"
                  % (HIGH_MIN_STREAMS, list(HIGH_ALL_LAGS)),
+        "ownership_report": "reported: distinct episodes (all, high-support) with members from more than one "
+                            "tile, and those whose owner by footprint centroid is not a running tile; the latter "
+                            "are in the census, the controls and the catalogue, but leave the per-tile census and "
+                            "the noise comparison",
         "high_min_streams": HIGH_MIN_STREAMS, "high_all_lags": list(HIGH_ALL_LAGS),
         "draws": CHANCE_DRAWS, "seed": CHANCE_SEED,
         "draw_window": "start day uniform over the footprint window: inside the episode's grid record, with at least "
@@ -1688,7 +1810,7 @@ def census_v2_settings():
         "density_strata": list(DENSITY_STRATA), "quiet_km": QUIET_KM, "noise_alpha": NOISE_ALPHA,
         "quiet_min_expected": QUIET_MIN_EXPECTED, "quiet_rate_ref": QUIET_RATE_REF, "quiet_min_core_sy": quiet_min_sy(),
         "quake_control": "ComCat M >= %g before the limit, >= %d stations with data within r(M), epicentre in a "
-                         "blind run tile; hit: class episode with the date in [lo, hi] and a footprint site within "
+                         "blind run tile, independent after declustering (quake_control_decluster); hit: class episode with the date in [lo, hi] and a footprint site within "
                          "r(M); chance analytic over the footprint windows; above chance if H - P >= max(%g, %g sd); "
                          "recall per magnitude class %s" % (CONTROL_MIN_MAG, CONTROL_MIN_STATIONS, CONTRAST_MIN,
                                                             CONTRAST_SD, [list(x) for x in CONTROL_MAG_CLASSES]),
@@ -1711,6 +1833,22 @@ def census_v2_settings():
         "disp_min_top_m": DISP_MIN_TOP_M, "fault_length_wc94": list(WC94_LENGTH),
         "fault_width_wc94": list(WC94_WIDTH), "rigidity_pa": RIGIDITY_PA, "poisson": POISSON,
         "gcmt_max_dt_s": GCMT_MAX_DT_S, "gcmt_max_km": GCMT_MAX_KM, "gcmt_max_dmag": GCMT_MAX_DMAG,
+        "quake_control_decluster": (
+            "before any figure, the control events are declustered by Gardner and Knopoff (1974) windows on the "
+            "catalogue rows with M >= %g dated before the limit (the rule of the Line B event set): in decreasing "
+            "magnitude, earlier first among equal magnitudes, each independent event makes every smaller or equal "
+            "event within 10^(0.1238 M + 0.983) km and within 10^(0.032 M + 2.7389) days (M >= 6.5) before or after "
+            "it dependent; dependent events are left out of every figure and only counted (with their relation to "
+            "the dominant event)" % CONTROL_MIN_MAG),
+        "decluster": "gardner_knopoff_1974", "decluster_min_mag": CONTROL_MIN_MAG,
+        "quake_control_reading": (
+            "per displacement stratum: '%s' is the negative control of the chance model: above chance there, the "
+            "chance level is called invalid and no stratum is read; otherwise '%s' must be above chance, else the "
+            "chain is called faulty and the null bound is not stated; the middle strata are described; a pass "
+            "shows only that the chain (tiling, quota, ownership, join, class) keeps large co-seismic steps at "
+            "the right time and place, nothing about slow transients of days to weeks; recall per stratum is "
+            "also given in the units of the stage-B recovery (predicted step at the rank-k station, mm; "
+            "descriptive)" % (displacement_strata()[0], displacement_strata()[len(DISP_EDGES_MM)])),
         "equipment_control": "code-1 steps at stations in blind run tiles; hit: class episode holding the station "
                              "with the date in [lo, hi]; fails if H > 2 P and H - P >= max(%g, %g sd)"
                              % (CONTRAST_MIN, CONTRAST_SD),
@@ -2077,7 +2215,7 @@ def summary_text(title, seconds, ev):
                                b["tile_rates_q10_q50_q90"]))
     qc = ev.get("quake_control")
     if qc is not None:
-        L.append("earthquake positive control (blind tiles, M >= %g, >= %d stations in r(M)): %d events, covered %d "
+        L.append("earthquake positive control (blind tiles, M >= %g, >= %d stations in r(M), declustered): %d events, covered %d "
                  "against %s at random dates (null sd %s) -> %s" % (
                      CONTROL_MIN_MAG, CONTROL_MIN_STATIONS, qc["events"], qc["hits"], _f(qc["expected"], 1),
                      _f(qc["null_sd"], 2), "PASSES" if qc["passes"] else "fails"))
@@ -2095,6 +2233,17 @@ def summary_text(title, seconds, ev):
                 k, v["hits"], v["events"], v["expected"], v["null_sd"], v["recall_95"],
                 "above chance" if v["above_chance"] else "not above chance")
                 for k, v in (qc.get("by_displacement") or {}).items())))
+        if qc.get("reading"):
+            L.append("  control reading (registered): %s; %s" % (qc["reading"]["verdict"],
+                                                                  qc["reading"]["consequence"]))
+        L.append("  dependent control events left out (foreshocks/aftershocks): %d %s, of them covered %d" % (
+            qc.get("dependent_removed", 0), qc.get("dependent_by_relation", {}), qc.get("dependent_hits", 0)))
+    ow = ev.get("ownership")
+    if ow is not None:
+        L.append("ownership: distinct episodes with members from more than one tile %d (high-support %d); owner "
+                 "not a running tile %s (high-support %s; in no per-tile census)" % (
+                     ow["distinct_multi_tile"], ow["high_multi_tile"], ow["distinct_owner_not_running"],
+                     ow["high_owner_not_running"]))
     if "confirmation" in ev:
         L.append("confirmation (section 19.1): %s" % ev["confirmation"])
     L.append("lists: %s" % "; ".join("%s %d entries %s coverage %.2f %s" % (k, v["entries"], v.get("period"), v["coverage"],

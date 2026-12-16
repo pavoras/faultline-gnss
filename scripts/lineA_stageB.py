@@ -43,11 +43,25 @@ an injection if its span [first - 1.5 lag, last + 1.5 lag] overlaps the
 injection's window [t0, t1] and one of its footprint sites lies within 100 km
 of one of the injection's core stations (|u| >= 0.25 of the largest station
 displacement). An injection is RECOVERED (any) if a distinct episode (joined
-as in the census) holds an attributed member; HIGH if such a distinct episode
-is in the high-support class; SURVIVING if it is high-support and its
-census-v2 cause is "unexplained" (no testable dated label). An injection is
+as in the census) holds an attributed member; HIGH_OWN if the attributed
+members of one such distinct episode alone meet the high-support rule (8
+streams of one tile, or the lags 3, 7 and 14 in one tile), so that unchanged
+baseline members joined into the same distinct episode lend nothing;
+SURVIVING if HIGH_OWN holds for a distinct episode whose census-v2 cause is
+"unexplained" (no testable dated label). The borrowed variants (the class of
+the whole distinct episode) are reported beside them. An injection is
 OCCUPIED if the baseline already holds an eligible episode that meets the same
-time and place rule; occupied injections are reported, not fitted.
+time and place rule; occupied injections are reported, not fitted. A run whose
+unrelated baseline episodes are kept at a share below 0.95 is DISTURBED; its
+injections are reported, not fitted.
+
+Null bound. In the measure the injections sample (sources centred within
+10 km of a core station at least 100 km inside a run core, onsets uniform over
+the station-time of the onset windows), the exposure of population j
+(duration, footprint, geometry, amplitude octave) is E_j = sum over the centre
+stations of the exposed tiles of their onset-window years times p_tj, and the
+bound is the 95 per cent Poisson upper limit of n_j (all surviving episodes
+owned by the exposed tiles) divided by E_j, per station-year.
 
 Station-stage reuse. Per tile one overlay directory of hard links to the daily
 files serves both the baseline and every injected run, so the station stage's
@@ -75,6 +89,7 @@ Subcommands
   score     recovery and retention per injection and run
   fit       logistic curves, 50 and 90 per cent amplitudes with bootstrap,
             extrapolation model and its check on the validation tiles
+  bound     null bound per population from the fit and the census survivors
   response  recall, timing bias and fragmentation of the response shapes
   loading   loading predictions alone through the chain, matched to the baseline
   shifted   shifted tiling: table, subset, run (gated) and comparison
@@ -154,6 +169,20 @@ UNRELATED_DAYS = 90       # baseline episodes this far from every injection wind
 SCORE_LAGS = lg.PRIMARY_LAGS
 BOOT = 1000
 RIDGE = 1e-3
+TILE_BOOT = 200           # bootstrap draws of a tile's own A50
+DISTURBED_KEPT = 0.95     # a run keeping a smaller share of its unrelated baseline episodes is disturbed
+ZERO_ANCHOR_MM = 8.0      # every zero-amplitude injection shares a run with a nonzero one at least this large
+MIN_UNCENSORED_PRIMARY = 8   # an extrapolation needs this many primary tiles with a finite A50
+RMSE_LIMIT_LOG2 = 1.0     # the extrapolation is established if the upper end of the RMSE interval is below this
+RMSE_CI = 0.90
+FIT_OUTCOMES = ("recovered", "high_own", "surviving")           # registered outcomes
+BORROWED_OUTCOMES = ("high_borrowed", "surviving_borrowed")     # reported beside them
+NULL_OUTCOME = "surviving"                                      # p_tj of the null bound
+AMPLITUDE_BANDS_MM = ((1.0, 2.0), (2.0, 4.0), (4.0, 8.0), (8.0, 16.0), (16.0, 32.0))   # p at the lower edge
+NULL_CL = 0.95
+NULL_PERCENTILES = (50, 84)   # the 84th percentile is the bound of record
+VALIDATION_CI = 0.95          # predicted-count interval of the per-population check on the validation tiles
+VALIDATION_SIMS = 4000
 REFERENCE_CELL = {"duration": 10, "footprint": "medium", "geometry": "thrust"}   # season averaged
 
 CONTROL_ISOLATED_MM = (3.0, 10.0, 30.0)
@@ -539,9 +568,24 @@ def tile_roles(sel):
 # placement, packing and the schedule
 # ---------------------------------------------------------------------------
 
+def onset_window(first, end, length, cutoff):
+    """(lo, hi) of the onset days of a station (arrays allowed): from two years after its first day (and after
+    the grid origin) to its last day before the limit minus the length and ONSET_END_MARGIN_D."""
+    lo = np.maximum(np.asarray(first) + ONSET_MIN_RECORD_D, sst.ss.GRID_ORIGIN_MJD + ONSET_MIN_RECORD_D)
+    hi = np.minimum(np.asarray(end), cutoff) - length - ONSET_END_MARGIN_D
+    return lo, hi
+
+
+def window_years(st, idx, length, cutoff):
+    """Onset-window years of stations idx (the station-time the placement samples)."""
+    idx = np.asarray(idx, dtype=int)
+    lo, hi = onset_window(st.first[idx], st.end[idx], length, cutoff)
+    return np.maximum(0.0, (hi - lo).astype(float)) / 365.25
+
+
 def draw_onset(rng, first, end, length, season, lat, cutoff):
-    lo = int(max(first + ONSET_MIN_RECORD_D, sst.ss.GRID_ORIGIN_MJD + ONSET_MIN_RECORD_D))
-    hi = int(min(end, cutoff) - length - ONSET_END_MARGIN_D)
+    lo, hi = onset_window(first, end, length, cutoff)
+    lo, hi = int(lo), int(hi)
     if hi <= lo:
         return None
     days = np.arange(lo, hi)
@@ -553,10 +597,16 @@ def draw_onset(rng, first, end, length, season, lat, cutoff):
 
 
 def place(rng, st, cand, length, season, cutoff, tries=200):
-    """(centre index, onset, lat, lon) of a source: a random candidate core station with an onset in the
-    season, the centre moved by up to PLACE_OFFSET_KM."""
+    """(centre index, onset, lat, lon) of a source: a candidate core station drawn with probability
+    proportional to its onset-window length (so that onsets are uniform over the candidates' station-time, the
+    measure of the null bound), an onset in the season, the centre moved by up to PLACE_OFFSET_KM."""
+    cand = np.asarray(cand, dtype=int)
+    w = window_years(st, cand, length, cutoff)
+    if not len(cand) or w.sum() <= 0:
+        return None
+    w = w / w.sum()
     for _ in range(tries):
-        i = int(cand[rng.integers(len(cand))])
+        i = int(cand[rng.choice(len(cand), p=w)])
         t0 = draw_onset(rng, int(st.first[i]), int(st.end[i]), length, season, float(st.lat[i]), cutoff)
         if t0 is None:
             continue
@@ -714,18 +764,58 @@ def compatible(a, b, sep_days=SEP_DAYS):
     return not (a["_near"] & b["_near"])
 
 
-def pack(injs, n_max, seed=SEED, key="", sep_days=SEP_DAYS):
-    """First-fit packing of injections (in a seeded order) into runs under the sparse rule."""
+def _amp(inj):
+    return float(inj.get("amplitude_mm") or 0.0)
+
+
+def pack(injs, n_max, seed=SEED, key="", sep_days=SEP_DAYS, anchor_mm=ZERO_ANCHOR_MM):
+    """First-fit packing of injections (in a seeded order) into runs under the sparse rule. Zero-amplitude
+    injections (cross-talk checks) are placed first, one per run; then the injections of at least anchor_mm
+    fill those runs first (one anchor per zero run), so that every zero injection shares a run with a large
+    nonzero one where the sparse rule allows; then the rest by plain first fit."""
     order = sorted(range(len(injs)), key=lambda i: _hash_key(seed, "pack", key, injs[i]["id"]))
-    runs = []
-    for i in order:
+    zero = [i for i in order if _amp(injs[i]) == 0.0 and injs[i].get("kind", "source") == "source"]
+    anchors = [i for i in order if _amp(injs[i]) >= anchor_mm and i not in zero]
+    rest = [i for i in order if i not in zero and i not in anchors]
+    runs = [[i] for i in zero]
+    has_anchor = [False] * len(runs)
+
+    def fits(i, r):
+        return len(r) < n_max and all(compatible(injs[i], injs[k], sep_days) for k in r)
+
+    for i in anchors:
+        for j, r in enumerate(runs):
+            if j < len(zero) and not has_anchor[j] and fits(i, r):
+                r.append(i)
+                has_anchor[j] = True
+                break
+        else:
+            for r in runs:
+                if fits(i, r):
+                    r.append(i)
+                    break
+            else:
+                runs.append([i])
+    for i in rest:
         for r in runs:
-            if len(r) < n_max and all(compatible(injs[i], injs[k], sep_days) for k in r):
+            if fits(i, r):
                 r.append(i)
                 break
         else:
             runs.append([i])
     return [[injs[i] for i in r] for r in runs]
+
+
+def zero_pairing(runs, anchor_mm=ZERO_ANCHOR_MM):
+    """(zero-amplitude injections, those sharing their run with a nonzero injection of at least anchor_mm)."""
+    n = paired = 0
+    for r in runs:
+        injs = r["injections"] if isinstance(r, dict) else r
+        z = sum(1 for i in injs if _amp(i) == 0.0)
+        n += z
+        if z and any(_amp(i) >= anchor_mm for i in injs):
+            paired += z
+    return n, paired
 
 
 def check_sparse(run, n_max, sep_days=SEP_DAYS):
@@ -781,7 +871,23 @@ def build_design(tab, st, cutoff=lock.LOCK_MJD, seed=SEED, tiles_only=None):
             loading.append(min(c, key=lambda t: (tab[t]["input_stations"], t)))
     return {"settings": design_settings(seed), "strata_available": available, "tiles": tiles_out,
             "control_tiles": control, "response_tiles": response, "loading_tiles": loading, "jobs": jobs,
-            "counts": design_counts(jobs)}
+            "counts": design_counts(jobs), "exposure_tiles": exposure_table(tab, st, cutoff)}
+
+
+def exposure_table(tab, st, cutoff=lock.LOCK_MJD, edge=PLACE_EDGE_KM):
+    """Per run tile (metadata only): the number of centre stations (the placement's candidates), their
+    onset-window years per ramp duration (the exposure measure of the null bound) and the covariates of the
+    extrapolation model."""
+    out = {}
+    for tid, row in sorted(tab.items()):
+        if not row.get("run"):
+            continue
+        cand = centre_candidates(st, row["core"], edge)
+        out[tid] = {"centres": int(len(cand)), "K": row["K"],
+                    "window_years": {str(d): round(float(window_years(st, cand, d, cutoff).sum()), 3)
+                                     for d in DURATIONS_D},
+                    "covariates": tile_covariates(row, st)}
+    return out
 
 
 def design_settings(seed=SEED):
@@ -795,7 +901,26 @@ def design_settings(seed=SEED):
             "density_strata": list(lg.DENSITY_STRATA), "primary_per_stratum": PRIMARY_PER_STRATUM,
             "validation_per_stratum": VALID_PER_STRATUM, "min_centres": MIN_CENTRES, "match_km": MATCH_KM,
             "change_peak_rel": CHANGE_PEAK_REL, "change_jaccard": CHANGE_JACCARD, "score_lags": list(SCORE_LAGS),
-            "unrelated_days": UNRELATED_DAYS, "boot": BOOT, "reference_cell": REFERENCE_CELL,
+            "unrelated_days": UNRELATED_DAYS, "boot": BOOT, "tile_boot": TILE_BOOT, "ridge": RIDGE,
+            "reference_cell": REFERENCE_CELL, "disturbed_kept_share": DISTURBED_KEPT,
+            "zero_anchor_mm": ZERO_ANCHOR_MM, "fit_outcomes": list(FIT_OUTCOMES),
+            "borrowed_outcomes": list(BORROWED_OUTCOMES),
+            "extrapolation": {"covariates": list(COVARIATES), "log_covariates": list(LOG_COVARIATES),
+                              "min_uncensored_primary": MIN_UNCENSORED_PRIMARY,
+                              "censoring": "no success: A50 above %g mm; all successes: A50 below %g mm"
+                                           % (AMPLITUDES_MM[-1], AMPLITUDES_MM[0]),
+                              "rmse_ci": RMSE_CI, "rmse_limit_log2": RMSE_LIMIT_LOG2,
+                              "amplitude_ladder": "fixed; not extended after results"},
+            "null_bound": {"outcome": NULL_OUTCOME, "amplitude_bands_mm": [list(b) for b in AMPLITUDE_BANDS_MM],
+                           "p_at": "lower band edge", "cl": NULL_CL, "percentiles": list(NULL_PERCENTILES),
+                           "bound_of_record_percentile": NULL_PERCENTILES[-1],
+                           "measure": "sources centred within %g km of a core station at least %g km inside a "
+                                      "run core; onsets uniform over the onset-window station-time; per "
+                                      "station-year; the outer band of the core is excluded"
+                                      % (PLACE_OFFSET_KM, PLACE_EDGE_KM),
+                           "n": "all surviving high-support episodes owned by the exposed tiles",
+                           "extrapolation_error": "one common normal shift per draw with sd = validation RMSE",
+                           "validation_ci": VALIDATION_CI, "validation_sims": VALIDATION_SIMS},
             "control": {"isolated_mm": CONTROL_ISOLATED_MM, "colocated_mm": CONTROL_COLOCATED_MM,
                         "colocated_n": CONTROL_COLOCATED_N, "upgrade_mm": CONTROL_UPGRADE_MM,
                         "upgrade_share": CONTROL_UPGRADE_SHARE, "translation_mm": CONTROL_TRANSLATION_MM,
@@ -811,8 +936,9 @@ def design_counts(jobs):
     for job, by in jobs.items():
         runs = [r for rs in by.values() for r in rs]
         injs = [i for r in runs for i in r["injections"]]
-        out[job] = {"tiles": len(by), "runs": len(runs), "injections": len(injs),
-                    "zero": sum(1 for i in injs if float(i["amplitude_mm"]) == 0.0)}
+        z, paired = zero_pairing(runs)
+        out[job] = {"tiles": len(by), "runs": len(runs), "injections": len(injs), "zero": z,
+                    "zero_paired_with_8mm_or_more": paired}
     return out
 
 
@@ -861,6 +987,12 @@ class Context:
         return self.path("stations.txt")
 
 
+def registered_design_sha(reg):
+    """sha256 of the stage-B design in the inputs file (`files.stageB_design`, written by
+    `lineA_global.registered_files`), else None."""
+    return ((reg.get("files") or {}).get("stageB_design") or {}).get("sha256")
+
+
 def registered_token(design_path=DESIGN_FILE):
     """Gate of a run on tiles of the global tiling: the T021 pre-registration and inputs committed and pushed,
     the stage-B design committed with them, P unchanged, stage A finished. Raises GateError otherwise."""
@@ -874,7 +1006,7 @@ def registered_token(design_path=DESIGN_FILE):
     token = lk.git_gate(REPO, [lg.PREREG_MD, lg.PREREG_INPUTS, rel_design], code_commit=reg.get("code_commit"),
                         require_remote=True)
     t20.check_p_frozen(reg["code_commit"])
-    if reg.get("stageB_design_sha256") != lk.sha256_file(design_path):
+    if registered_design_sha(reg) != lk.sha256_file(design_path):
         raise lk.GateError("the inputs file does not register this stage-B design")
     if not lk.RunLog(lg.RUN_LOG).has_result():
         raise lk.GateError("stage B runs after stage A; the stage-A run log has no result")
@@ -1411,30 +1543,47 @@ def score_run(base_res, run_res, injections, refs=None):
         for m in g:
             group_of[m] = g_i
     out = []
+    hit_any = set()
     for inj in injections:
         hit = [j for j, e in enumerate(rm) if changed[j] and hits(e, inj)]
+        hit_any.update(hit)
         ds = sorted({group_of[j] for j in hit})
         occupied = any(hits(b, inj) for b in bm)
         rec = {"id": inj["id"], "tile": run_res["tile"], "amplitude_mm": inj["amplitude_mm"],
                "cell": inj.get("cell"), "shape": inj.get("shape"), "control": inj.get("control"),
                "t0": inj["t0"], "t1": inj["t1"], "occupied": bool(occupied), "members": len(hit),
-               "distinct": len(ds), "recovered": bool(ds)}
-        high = [k for k in ds if lg.high_support(dist[k])]
-        rec["high"] = bool(high)
-        rec["surviving"] = (bool(any(dist[k].get("cause_v2") == "unexplained" for k in high))
-                            if refs is not None else None)
+               "topk_slots": len(hit), "distinct": len(ds), "recovered": bool(ds)}
+        own = {k: own_class(rm, [j for j in hit if group_of[j] == k]) for k in ds}
+        high_own = [k for k in ds if lg.high_support(own[k])]
+        high_b = [k for k in ds if lg.high_support(dist[k])]
+        rec["high_own"] = bool(high_own)
+        rec["high_borrowed"] = bool(high_b)
+        unexplained = lambda ks: (bool(any(dist[k].get("cause_v2") == "unexplained" for k in ks))  # noqa: E731
+                                  if refs is not None else None)
+        rec["surviving"] = unexplained(high_own)
+        rec["surviving_borrowed"] = unexplained(high_b)
         if ds:
-            best = max(ds, key=lambda k: (lg.high_support(dist[k]), dist[k]["n_streams"], -dist[k]["first"]))
+            best = max(ds, key=lambda k: (lg.high_support(own[k]), own[k]["n_streams"], -dist[k]["first"]))
             d = dist[best]
             rec.update(best_first=d["first"], best_last=d["last"], timing_first=d["first"] - float(inj["t0"]),
-                       timing_last=d["last"] - float(inj["t1"]), n_streams=d["n_streams"], lags=d["lags"],
+                       timing_last=d["last"] - float(inj["t1"]), n_streams_own=own[best]["n_streams"],
+                       lags_own=own[best]["lags"], n_streams=d["n_streams"], lags=d["lags"],
                        best_rank=d["best_rank"], peak_over_u=d["peak_over_u"],
                        others=sum(1 for m in groups[best] if not changed[m]),
                        cause=d.get("cause"), cause_v2=d.get("cause_v2"),
                        labels_v2=({k: bool(v) for k, v in d["labels_v2"].items()} if "labels_v2" in d else None),
                        untestable=d.get("untestable_labels"))
         out.append(rec)
-    return out, retention(bm, bu, rm, ru, changed, injections)
+    ret = retention(bm, bu, rm, ru, changed, injections)
+    ret["changed_members"] = int(sum(changed))
+    ret["changed_unattributed"] = int(sum(1 for j, c in enumerate(changed) if c and j not in hit_any))
+    return out, ret
+
+
+def own_class(members, idx):
+    """Class counts of the injection's own (changed, attributed) members of one distinct episode, computed as
+    for a distinct episode (largest single-tile stream count, lags per tile)."""
+    return lg.distinct_from([members[j] for j in idx], [list(range(len(idx)))])[0]
 
 
 def retention(bm, bu, rm, ru, changed, injections):
@@ -1459,7 +1608,9 @@ def retention(bm, bu, rm, ru, changed, injections):
         shifts.append(shift)
         within += int(abs(shift) <= new_above)
     n = len(unrelated)
-    return {"unrelated": n, "kept": kept, "kept_share": kept / n if n else None,
+    share = kept / n if n else None
+    return {"unrelated": n, "kept": kept, "kept_share": share,
+            "disturbed": bool(share is not None and share < DISTURBED_KEPT),
             "rank_within_new": within, "rank_shift_max": max((abs(s) for s in shifts), default=0)}
 
 
@@ -1525,8 +1676,9 @@ def amplitude_at(beta, cell, p):
 
 
 def fit_rows(scores, outcome, tiles=None):
+    """Nonzero, unoccupied main-job injections of undisturbed runs."""
     rows = [r for r in scores if r.get("cell") and r["amplitude_mm"] > 0 and not r["occupied"]
-            and r.get(outcome) is not None and (tiles is None or r["tile"] in tiles)]
+            and not r.get("disturbed") and r.get(outcome) is not None and (tiles is None or r["tile"] in tiles)]
     return rows
 
 
@@ -1547,9 +1699,11 @@ def curve(scores, outcome, tiles, boot=BOOT, seed=SEED):
     tl = sorted(by_tile)
     rng = _rng(seed, "boot", outcome)
     draws = collections.defaultdict(list)
+    beta_draws = []
     for _ in range(boot):
         idx = np.concatenate([by_tile[tl[k]] for k in rng.integers(len(tl), size=len(tl))])
         b, _ = fit_logistic(X[idx], y[idx])
+        beta_draws.append(b.tolist())
         for c in cells:
             key = json.dumps(c, sort_keys=True)
             draws[key].append((amplitude_at(b, c, 0.5), amplitude_at(b, c, 0.9)))
@@ -1564,14 +1718,17 @@ def curve(scores, outcome, tiles, boot=BOOT, seed=SEED):
         table[key] = {"A50_mm": a50, "A50_ci90": ci([x[0] for x in d]), "A90_mm": a90,
                       "A90_ci90": ci([x[1] for x in d])}
     return {"n": len(rows), "fitted": True, "converged": ok, "columns": column_names(),
-            "beta": beta.tolist(), "tiles": tl, "by_configuration": table,
-            "reference": table[json.dumps(REFERENCE_CELL, sort_keys=True)], "recovered_share": float(y.mean())}
+            "beta": beta.tolist(), "beta_draws": beta_draws, "tiles": tl, "by_configuration": table,
+            "reference": table[json.dumps(REFERENCE_CELL, sort_keys=True)], "recovered_share": float(y.mean()),
+            "label": "design average over the primary tiles (2 per stratum), not a population average",
+            "a90_minus_a50_log2": (float(logit(0.9) / beta[1]) if beta[1] > 0 else None)}
 
 
 def tile_effects(scores, outcome, tiles, beta):
     """Per tile: log2 A50 at the reference cell with slope and configuration effects fixed (offset fit of a
     tile intercept), and a bootstrap over the tile's injections."""
     out = {}
+    lo, hi = math.log2(AMPLITUDES_MM[0]), math.log2(AMPLITUDES_MM[-1])
     for tid in tiles:
         rows = fit_rows(scores, outcome, [tid])
         if len(rows) < 5:
@@ -1579,19 +1736,38 @@ def tile_effects(scores, outcome, tiles, beta):
             continue
         X = design_matrix(rows)
         y = np.array([float(bool(r[outcome])) for r in rows])
+        if y.sum() == 0 or y.sum() == len(y):
+            # censored: the tile intercept diverges; the A50 lies outside the amplitude ladder
+            above = y.sum() == 0
+            out[tid] = {"log2_A50": None, "censored": "above" if above else "below",
+                        "bound_log2_A50": hi if above else lo,
+                        "statement": ("A50 above %g mm" % AMPLITUDES_MM[-1] if above
+                                      else "A50 below %g mm" % AMPLITUDES_MM[0]),
+                        "n": len(rows), "successes": int(y.sum())}
+            continue
         off = X[:, 1:] @ beta[1:]
-        a, _ = fit_logistic(np.ones((len(y), 1)), y, offset=off, ridge=0.0)
+        a, conv = fit_logistic(np.ones((len(y), 1)), y, offset=off, ridge=0.0)
         x0 = np.array([0.0] + cell_vector(REFERENCE_CELL))
         val = lambda a0: float((-(a0 + x0 @ beta[1:]) + 0.0) / beta[1]) if beta[1] > 0 else None  # noqa: E731
         rng = _rng(SEED, "tileboot", tid, outcome)
         bs = []
-        for _ in range(200):
+        for _ in range(TILE_BOOT):
             i = rng.integers(len(y), size=len(y))
-            b, _ = fit_logistic(np.ones((len(y), 1)), y[i], offset=off[i], ridge=0.0)
+            yi = y[i]
+            if yi.sum() == 0:
+                bs.append(np.inf)          # a draw without success: A50 beyond any finite value
+                continue
+            if yi.sum() == len(yi):
+                bs.append(-np.inf)
+                continue
+            b, _ = fit_logistic(np.ones((len(y), 1)), yi, offset=off[i], ridge=0.0)
             bs.append(val(b[0]))
         bs = np.array([np.nan if v is None else v for v in bs], float)
-        out[tid] = {"log2_A50": val(a[0]), "ci90": [float(np.nanpercentile(bs, 5)), float(np.nanpercentile(bs, 95))],
-                    "n": len(rows)}
+        out[tid] = {"log2_A50": val(a[0]), "censored": None, "converged": bool(conv),
+                    "ci90": [float(np.nanpercentile(bs, 5)), float(np.nanpercentile(bs, 95))],
+                    "draws": [None if np.isnan(v) else float(v) if np.isinf(v) else round(float(v), 5)
+                              for v in bs],
+                    "n": len(rows), "successes": int(y.sum())}
     return out
 
 
@@ -1609,22 +1785,40 @@ def covariate_row(cov, names=COVARIATES):
 
 
 def extrapolation(effects, covs, primary, validation, names=COVARIATES):
-    """Least squares of log2 A50 (reference cell) on tile covariates over the primary tiles; prediction and
-    comparison on the validation tiles."""
+    """Least squares of log2 A50 (reference cell) on tile covariates over the uncensored primary tiles;
+    prediction and comparison on the validation tiles. Censored tiles (A50 outside the amplitude ladder) are
+    left out of the least squares and counted apart; at least MIN_UNCENSORED_PRIMARY uncensored primary tiles
+    are needed, else only measured tiles are reported. The validation RMSE carries a chi-square interval;
+    the extrapolation is established only if the interval's upper end is below RMSE_LIMIT_LOG2."""
+    censored = {t: effects[t]["censored"] for t in primary if effects.get(t) and effects[t].get("censored")}
     tr = [t for t in primary if effects.get(t) and effects[t]["log2_A50"] is not None]
+    base = {"covariates": list(names), "censored_primary": censored, "n_uncensored_primary": len(tr),
+            "not_converged": sorted(t for t in tr if effects[t].get("converged") is False)}
+    if len(tr) < MIN_UNCENSORED_PRIMARY:
+        return dict(base, fitted=False, established=False,
+                    reason="%d uncensored primary tiles, fewer than %d: measured tiles only"
+                           % (len(tr), MIN_UNCENSORED_PRIMARY))
     X = np.array([covariate_row(covs[t], names) for t in tr])
     y = np.array([effects[t]["log2_A50"] for t in tr])
     ok = np.isfinite(X).all(axis=1) & np.isfinite(y)
-    if ok.sum() <= X.shape[1]:
-        return {"fitted": False, "n": int(ok.sum())}
+    if ok.sum() <= X.shape[1] or ok.sum() < MIN_UNCENSORED_PRIMARY:
+        return dict(base, fitted=False, established=False, n=int(ok.sum()),
+                    reason="too few tiles with finite covariates: measured tiles only")
     coef, *_ = np.linalg.lstsq(X[ok], y[ok], rcond=None)
     resid = y[ok] - X[ok] @ coef
     s = float(np.sqrt((resid ** 2).sum() / max(1, ok.sum() - X.shape[1])))
-    val = {}
+    lo, hi = math.log2(AMPLITUDES_MM[0]), math.log2(AMPLITUDES_MM[-1])
+    val, cens_val = {}, {}
     for t in validation:
         e = effects.get(t)
         x = np.array(covariate_row(covs[t], names))
         pred = float(x @ coef) if np.isfinite(x).all() else None
+        if e and e.get("censored"):
+            side = e["censored"]
+            cens_val[t] = {"censored": side, "predicted_A50_mm": None if pred is None else 2.0 ** pred,
+                           "same_side": (None if pred is None else bool(pred > hi) if side == "above"
+                                         else bool(pred < lo))}
+            continue
         meas = e["log2_A50"] if e else None
         val[t] = {"predicted_A50_mm": None if pred is None else 2.0 ** pred,
                   "measured_A50_mm": None if meas is None else 2.0 ** meas,
@@ -1633,9 +1827,220 @@ def extrapolation(effects, covs, primary, validation, names=COVARIATES):
                   "within_measured_ci": (None if pred is None or not e else
                                          bool(e["ci90"][0] <= pred <= e["ci90"][1]))}
     errs = [v["log2_error"] for v in val.values() if v["log2_error"] is not None]
-    return {"fitted": True, "covariates": list(names), "coef": coef.tolist(), "residual_sd_log2": s,
-            "n_train": int(ok.sum()), "validation": val,
-            "validation_rmse_log2": float(np.sqrt(np.mean(np.square(errs)))) if errs else None}
+    rmse, ci = rmse_interval(errs)
+    established = bool(ci is not None and ci[1] < RMSE_LIMIT_LOG2
+                       and all(v["same_side"] for v in cens_val.values()))
+    return dict(base, fitted=True, coef=coef.tolist(), residual_sd_log2=s, n_train=int(ok.sum()),
+                validation=val, validation_censored=cens_val, validation_rmse_log2=rmse,
+                validation_rmse_ci=ci, established=established,
+                outcome=("established" if established else
+                         "not established" if ci is None or ci[0] <= RMSE_LIMIT_LOG2 else "unreliable"))
+
+
+def rmse_interval(errs, level=RMSE_CI):
+    """RMSE of the validation errors and its chi-square interval (n degrees of freedom)."""
+    if not errs:
+        return None, None
+    from scipy.stats import chi2
+    n = len(errs)
+    ss = float(np.sum(np.square(errs)))
+    rmse = math.sqrt(ss / n)
+    a = (1.0 - level) / 2.0
+    return rmse, [math.sqrt(ss / chi2.ppf(1 - a, n)), math.sqrt(ss / chi2.ppf(a, n))]
+
+
+def stratum_summary(effects, design_tiles, available):
+    """Per stratum the mean log2 A50 (reference cell) of its uncensored primary tiles, the censored count,
+    and the mean weighted by the number of eligible tiles per stratum (the population weighting the design
+    average lacks)."""
+    by = collections.defaultdict(list)
+    cens = collections.Counter()
+    for t, v in design_tiles.items():
+        if v["role"] != "primary" or not effects.get(t):
+            continue
+        key = "%d_%d" % tuple(v["stratum"])
+        if effects[t].get("censored"):
+            cens[(key, effects[t]["censored"])] += 1
+        else:
+            by[key].append(effects[t]["log2_A50"])
+    out = {}
+    for key in sorted(set(by) | {k for k, _ in cens}):
+        vals = by.get(key, [])
+        out[key] = {"mean_log2_A50": float(np.mean(vals)) if vals else None, "tiles": len(vals),
+                    "censored_above": cens[(key, "above")], "censored_below": cens[(key, "below")],
+                    "eligible_tiles": available.get(key)}
+    w = [(available.get(k) or 0, v["mean_log2_A50"]) for k, v in out.items() if v["mean_log2_A50"] is not None]
+    tot = sum(a for a, _ in w)
+    return {"strata": out, "weighted_mean_log2_A50": (sum(a * m for a, m in w) / tot) if tot else None,
+            "weighted_over": [k for k, v in out.items() if v["mean_log2_A50"] is not None]}
+
+
+# ---------------------------------------------------------------------------
+# null bound (section 28): populations, validation of the extrapolation per population, exposure, bound
+# ---------------------------------------------------------------------------
+
+POPULATION_CELLS = tuple({"duration": d, "footprint": f, "geometry": g} for d in DURATIONS_D for f in FOOTPRINTS
+                         for g in GEOMETRIES)
+
+
+def band_of(amp):
+    """Index of the amplitude band holding amp (lower edge inclusive, the last band closed), else None."""
+    for k, (lo, hi) in enumerate(AMPLITUDE_BANDS_MM):
+        if lo <= amp < hi or (k == len(AMPLITUDE_BANDS_MM) - 1 and amp == hi):
+            return k
+    return None
+
+
+def p_tile(beta, log2_a50_ref, cell, amp):
+    """Detection probability at amplitude amp for a configuration, given a tile's log2 A50 at the reference
+    cell (slope and configuration effects from beta; season 0.5 if the cell has none). +inf: 0; -inf: 1."""
+    beta = np.asarray(beta, float)
+    if beta[1] <= 0 or log2_a50_ref is None:
+        return 0.0
+    if log2_a50_ref == np.inf:
+        return 0.0
+    if log2_a50_ref == -np.inf:
+        return 1.0
+    xc = np.array(cell_vector(cell)) - np.array(cell_vector(REFERENCE_CELL))
+    return float(expit(beta[1] * (math.log2(amp) - log2_a50_ref) + xc @ beta[2:]))
+
+
+def predicted_log2_a50(extrap, cov):
+    if not extrap or not extrap.get("fitted"):
+        return None
+    x = np.array(covariate_row(cov, extrap["covariates"]))
+    return float(x @ np.array(extrap["coef"])) if np.isfinite(x).all() else None
+
+
+def validation_populations(scores, beta, extrap, covs, validation, outcome=NULL_OUTCOME,
+                           sims=VALIDATION_SIMS, level=VALIDATION_CI, seed=SEED):
+    """Review point (4): on the validation tiles, per footprint class and amplitude band, the number of
+    successes predicted by the extrapolated A50 (main-model slope and configuration effects) against the
+    number observed. A group whose observed count lies outside the central `level` interval of the predicted
+    count (Poisson-binomial, simulated), or that has no injection, is "not extrapolated"."""
+    groups = collections.defaultdict(lambda: {"p": [], "obs": 0})
+    for t in validation:
+        pred = predicted_log2_a50(extrap, covs.get(t) or {})
+        if pred is None:
+            continue
+        for r in fit_rows(scores, outcome, [t]):
+            k = band_of(float(r["amplitude_mm"]))
+            if k is None:
+                continue
+            g = groups[(r["cell"]["footprint"], k)]
+            g["p"].append(p_tile(beta, pred, r["cell"], float(r["amplitude_mm"])))
+            g["obs"] += int(bool(r[outcome]))
+    rng = _rng(seed, "validation", outcome)
+    a = (1.0 - level) / 2.0
+    out = {}
+    for f in FOOTPRINTS:
+        for k in range(len(AMPLITUDE_BANDS_MM)):
+            g = groups.get((f, k))
+            key = "%s|%g-%g" % ((f,) + AMPLITUDE_BANDS_MM[k])
+            if not g or not g["p"]:
+                out[key] = {"n": 0, "extrapolated": False}
+                continue
+            p = np.array(g["p"])
+            sim = (rng.uniform(size=(sims, len(p))) < p).sum(axis=1)
+            lo, hi = float(np.percentile(sim, 100 * a)), float(np.percentile(sim, 100 * (1 - a)))
+            out[key] = {"n": len(p), "predicted": float(p.sum()), "interval": [lo, hi], "observed": g["obs"],
+                        "extrapolated": bool(lo <= g["obs"] <= hi)}
+    return out
+
+
+def poisson_upper(n, cl=NULL_CL):
+    """Upper limit of a Poisson mean given n observed counts (exact, chi-square form)."""
+    from scipy.stats import chi2
+    return float(chi2.ppf(cl, 2 * (n + 1)) / 2.0)
+
+
+def null_bound(fit, design, survivors, outcome=NULL_OUTCOME, seed=SEED, draws=None):
+    """Bound per population j = (cell, amplitude band) in the sampled measure (per station-year):
+    UL95(n_j) / E_j with E_j = sum over exposed tiles t of W_t(duration) x p_tj, W_t the onset-window years of
+    the tile's centre stations (design `exposure_tiles`) and p_tj the `outcome` probability at the band's
+    lower edge. Exposed tiles: the measured stage-B tiles (censored above: p = 0; censored below: A50 = 1 mm),
+    and, where the extrapolation is established and the population's footprint class and band passed the
+    validation count check, every other run tile with finite covariates (predicted A50). n_j = all survivors
+    (census, per owner tile) in the exposed tiles. Per draw b: slope and configuration effects from the
+    tile-cluster bootstrap, each measured tile's A50 from its own bootstrap, one common normal shift (sd =
+    validation RMSE) for the extrapolated tiles. Reported: the median and the 84th percentile (bound of
+    record) over the draws, and whether the bound lies beyond the event density at which p was measured
+    (more expected events in a tile's sampled station-time than injections per run)."""
+    f = fit[outcome]
+    if not f.get("fitted"):
+        return {"computed": False, "reason": "no fit of %s" % outcome}
+    eff, ex = f.get("tile_effects") or {}, f.get("extrapolation") or {}
+    vpop = f.get("validation_populations") or {}
+    exp_tiles = design["exposure_tiles"]
+    measured = [t for t in design["tiles"] if eff.get(t)]
+    extrap_ok = bool(ex.get("established"))
+    others = {}
+    if extrap_ok:
+        for t, v in exp_tiles.items():
+            if t in design["tiles"]:
+                continue
+            pred = predicted_log2_a50(ex, v["covariates"])
+            if pred is not None:
+                others[t] = pred
+    betas = np.array(f.get("beta_draws") or [f["beta"]], float)
+    nd = len(betas) if draws is None else draws
+    betas = betas[np.arange(nd) % len(betas)]
+    rng = _rng(seed, "bound", outcome)
+    shift = rng.normal(0.0, ex.get("validation_rmse_log2") or 0.0, nd) if extrap_ok else np.zeros(nd)
+    # per measured tile and draw: log2 A50 at the reference cell
+    L = np.zeros((len(measured), nd))
+    for i, t in enumerate(measured):
+        e = eff[t]
+        if e.get("censored") == "above":
+            L[i] = np.inf
+        elif e.get("censored") == "below":
+            L[i] = 0.0
+        elif e.get("draws"):
+            v = np.array([np.nan if x is None else x for x in e["draws"]], float)
+            L[i] = v[rng.integers(len(v), size=nd)]
+            L[i][np.isnan(L[i])] = e["log2_A50"]
+        else:
+            L[i] = e["log2_A50"]
+    ot = sorted(others)
+    Lo = np.array([others[t] for t in ot], float)[:, None] + shift[None, :] if ot else np.zeros((0, nd))
+
+    def probs(Lm, cell, amp):
+        """p for a (tiles x draws) array of log2 A50 (vectorised `p_tile`)."""
+        xc = np.array(cell_vector(cell)) - np.array(cell_vector(REFERENCE_CELL))
+        slope = betas[:, 1][None, :]
+        with np.errstate(invalid="ignore"):
+            eta = slope * (math.log2(amp) - Lm) + (betas[:, 2:] @ xc)[None, :]
+        p = expit(np.where(np.isfinite(eta), eta, np.where(Lm == -np.inf, 50.0, -50.0)))
+        return np.where(slope > 0, p, 0.0)
+
+    out = {}
+    for cell in POPULATION_CELLS:
+        d = str(cell["duration"])
+        wm = np.array([exp_tiles[t]["window_years"][d] for t in measured], float)
+        wo = np.array([exp_tiles[t]["window_years"][d] for t in ot], float)
+        for k, (lo_mm, hi_mm) in enumerate(AMPLITUDE_BANDS_MM):
+            key = "%s|%s|%s|%g-%g" % (cell["duration"], cell["footprint"], cell["geometry"], lo_mm, hi_mm)
+            vkey = "%s|%g-%g" % (cell["footprint"], lo_mm, hi_mm)
+            use_others = extrap_ok and bool(vpop.get(vkey, {}).get("extrapolated"))
+            tiles_ = measured + (ot if use_others else [])
+            n = int(sum(int(survivors.get(t, 0)) for t in tiles_))
+            ul = poisson_upper(n)
+            E = wm @ probs(L, cell, lo_mm) if len(measured) else np.zeros(nd)
+            if use_others and len(ot):
+                E = E + wo @ probs(Lo, cell, lo_mm)
+            bound = np.where(E > 0, ul / np.maximum(E, 1e-300), np.inf)
+            rec = {"n": n, "ul95": ul, "tiles": len(tiles_), "extrapolated": use_others,
+                   "window_years": float(sum(exp_tiles[t]["window_years"][d] for t in tiles_)),
+                   "exposure_median": float(np.median(E))}
+            for q in NULL_PERCENTILES:
+                rec["bound_p%d" % q] = float(np.percentile(bound, q))
+            rec["bound_of_record"] = rec["bound_p%d" % NULL_PERCENTILES[-1]]
+            rec["beyond_measured_density"] = bool(any(
+                rec["bound_of_record"] * exp_tiles[t]["window_years"][d] > n_per_run(exp_tiles[t]["K"])
+                for t in tiles_))
+            out[key] = rec
+    return {"computed": True, "outcome": outcome, "unit": "per station-year of the sampled measure",
+            "extrapolation_established": extrap_ok, "draws": nd, "populations": out}
 
 
 # ---------------------------------------------------------------------------
@@ -1652,10 +2057,19 @@ def response_summary(scores):
         n = sum(1 for r in rs if not r["occupied"])
         out["%s@%g" % (shape, amp)] = {
             "n": n, "recall_any": len(rec) / n if n else None,
-            "recall_high": sum(1 for r in rs if r["high"] and not r["occupied"]) / n if n else None,
+            "recall_high": sum(1 for r in rs if r["high_own"] and not r["occupied"]) / n if n else None,
             "timing_first_median_d": float(np.median([r["timing_first"] for r in rec])) if rec else None,
             "timing_last_median_d": float(np.median([r["timing_last"] for r in rec])) if rec else None,
             "fragmentation_mean": float(np.mean([r["distinct"] for r in rec])) if rec else None}
+    # 2 replicates per cell: only the recall pooled over amplitudes (per shape) and over all shapes is read
+    pooled = collections.defaultdict(list)
+    for r in scores:
+        if not r["occupied"]:
+            pooled[r["shape"]].append(r)
+            pooled["all"].append(r)
+    for shape, rs in sorted(pooled.items()):
+        out["pooled@" + shape] = {"n": len(rs), "recall_any": sum(r["recovered"] for r in rs) / len(rs),
+                                  "recall_high": sum(r["high_own"] for r in rs) / len(rs)}
     return out
 
 
@@ -1928,6 +2342,7 @@ def score_tile(ctx, job, refs):
         s, rt = score_run(base, res, r["injections"], refs)
         for x in s:
             x["run_id"] = r["run_id"]
+            x["disturbed"] = rt["disturbed"]
         scores += s
         ret[r["run_id"]] = rt
     return scores, ret
@@ -1941,8 +2356,12 @@ def cmd_score(a):
     write_json(ctx.path("scores_%s.json" % a.job), {"scores": scores, "retention": ret})
     n = len(scores)
     print(json.dumps({"injections": n, "recovered": sum(s["recovered"] for s in scores),
-                      "high": sum(s["high"] for s in scores), "occupied": sum(s["occupied"] for s in scores),
-                      "zero_recovered": sum(s["recovered"] for s in scores if s["amplitude_mm"] == 0)}, indent=1))
+                      "high_own": sum(s["high_own"] for s in scores),
+                      "high_borrowed": sum(s["high_borrowed"] for s in scores),
+                      "occupied": sum(s["occupied"] for s in scores),
+                      "disturbed_runs": sum(1 for r in ret.values() if r["disturbed"]),
+                      "cross_talk_recovered": sum(s["recovered"] for s in scores if s["amplitude_mm"] == 0)},
+                     indent=1))
     if a.clean:
         clean_tile(ctx)
 
@@ -1966,27 +2385,60 @@ def cmd_fit(a):
             scores += _load(p)["scores"]
     prim = [t for t, v in d["tiles"].items() if v["role"] == "primary"]
     valid = [t for t, v in d["tiles"].items() if v["role"] == "validation"]
-    out = {"zero_amplitude": {"n": sum(1 for s in scores if s["amplitude_mm"] == 0),
-                              "recovered": sum(1 for s in scores if s["amplitude_mm"] == 0 and s["recovered"])},
-           "occupied": sum(1 for s in scores if s["occupied"])}
+    zero = [s for s in scores if s["amplitude_mm"] == 0]
+    runs = collections.defaultdict(list)
+    for s in scores:
+        runs[s.get("run_id")].append(s)
+    paired = [s for s in zero if any(o["amplitude_mm"] >= ZERO_ANCHOR_MM for o in runs[s.get("run_id")])]
+    rec = [s for s in scores if s["recovered"] and s["amplitude_mm"] > 0]
+    out = {"cross_talk_check": {"zero_injections": len(zero), "paired_with_8mm_or_more": len(paired),
+                                "recovered": sum(1 for s in zero if s["recovered"]),
+                                "recovered_when_paired": sum(1 for s in paired if s["recovered"])},
+           "occupied": sum(1 for s in scores if s["occupied"]),
+           "disturbed_runs": sorted({s["run_id"] for s in scores if s.get("disturbed")}),
+           "disturbed_injections": sum(1 for s in scores if s.get("disturbed") and s["amplitude_mm"] > 0),
+           "topk_slots_per_recovered_injection": ({"mean": float(np.mean([s["topk_slots"] for s in rec])),
+                                                   "median": float(np.median([s["topk_slots"] for s in rec])),
+                                                   "max": int(max(s["topk_slots"] for s in rec))} if rec else None)}
     covs = {t: v["covariates"] for t, v in d["tiles"].items()}
-    for outcome in ("recovered", "high", "surviving"):
+    for outcome in FIT_OUTCOMES + BORROWED_OUTCOMES:
         c = curve(scores, outcome, prim, boot=a.boot)
         out[outcome] = c
         if c.get("fitted"):
-            eff = tile_effects(scores, outcome, prim + valid, np.array(c["beta"]))
+            beta = np.array(c["beta"])
+            eff = tile_effects(scores, outcome, prim + valid, beta)
             out[outcome]["tile_effects"] = eff
-            out[outcome]["extrapolation"] = extrapolation(eff, covs, prim, valid)
+            out[outcome]["extrapolation"] = ex = extrapolation(eff, covs, prim, valid)
+            out[outcome]["strata"] = stratum_summary(eff, d["tiles"], d["strata_available"])
+            out[outcome]["validation_populations"] = validation_populations(scores, beta, ex, covs, valid, outcome)
     controls = []
     for tid in d["control_tiles"]:
         p = os.path.join(root, tid, "scores_control.json")
         if os.path.exists(p):
             controls += _load(p)["scores"]
-    out["controls"] = [{k: s.get(k) for k in ("id", "control", "amplitude_mm", "recovered", "high", "surviving",
-                                              "cause", "cause_v2", "labels_v2")} for s in controls]
+    out["controls"] = [{k: s.get(k) for k in ("id", "control", "amplitude_mm", "recovered", "high_own",
+                                              "high_borrowed", "surviving", "surviving_borrowed", "cause",
+                                              "cause_v2", "labels_v2")} for s in controls]
     write_json(os.path.join(root, "stageB_fit.json"), out)
     print(json.dumps({k: (v if not isinstance(v, dict) or "reference" not in v else v["reference"])
                       for k, v in out.items() if k != "controls"}, indent=1, default=str))
+
+
+def cmd_bound(a):
+    """Null bound per population from the stage-B fit and the census survivors per owner tile (a JSON
+    {tile: count of surviving high-support distinct episodes})."""
+    d = load_design(a.design)
+    root = a.root or RUN_ROOT
+    fit = _load(a.fit or os.path.join(root, "stageB_fit.json"))
+    survivors = _load(a.survivors)
+    r = null_bound(fit, d, survivors)
+    write_json(os.path.join(root, "stageB_bound.json"), r)
+    if r.get("computed"):
+        print(json.dumps({k: [v["n"], round(v["bound_p50"], 6), round(v["bound_of_record"], 6),
+                              v["extrapolated"], v["beyond_measured_density"]]
+                          for k, v in r["populations"].items()}, indent=0))
+    else:
+        print(json.dumps(r))
 
 
 def cmd_response(a):
@@ -2100,6 +2552,11 @@ def parse_args(argv=None):
     p.add_argument("--design", default=DESIGN_FILE)
     p.add_argument("--root")
     p.add_argument("--boot", type=int, default=BOOT)
+    p = sub.add_parser("bound")
+    p.add_argument("--design", default=DESIGN_FILE)
+    p.add_argument("--root")
+    p.add_argument("--fit", help="stage-B fit (default <root>/stageB_fit.json)")
+    p.add_argument("--survivors", required=True, help="JSON {tile: surviving high-support episodes} (census)")
     p = sub.add_parser("response")
     where(p)
     p = sub.add_parser("loading")
@@ -2116,7 +2573,7 @@ def parse_args(argv=None):
 def main(argv=None):
     a = parse_args(argv)
     return {"design": cmd_design, "estimate": cmd_estimate, "baseline": cmd_baseline, "inject": cmd_inject,
-            "score": cmd_score, "fit": cmd_fit, "response": cmd_response, "loading": cmd_loading,
+            "score": cmd_score, "fit": cmd_fit, "bound": cmd_bound, "response": cmd_response, "loading": cmd_loading,
             "shifted": cmd_shifted}[a.cmd](a)
 
 
