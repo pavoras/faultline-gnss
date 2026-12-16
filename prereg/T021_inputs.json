@@ -1,0 +1,390 @@
+{
+ "code_commit": "fe14b78752b499a42f8298874ef3cbc0f0147595",
+ "p_commit": "2a2c17d501a04a30e7b3977f44965bdd126a3ed6",
+ "p_frozen_paths": [
+  "src",
+  "scripts/lineA_station_stage.py",
+  "scripts/lineA_network_stage.py",
+  "scripts/lineA_tier2.py",
+  "scripts/lineA_T019.py",
+  "scripts/lineA_inject_rank.py"
+ ],
+ "execution": {
+  "implementation_sha256": {
+   "lineA_cache.py": "2646ac9322f23656be6d14006b117e100efb15f41b4a5fa2c8cc075d5cf741f0",
+   "lineA_equivalence.py": "196e29842fc2ba208f6a7d205d4d62bc25778b1751af8a658b91f19dcc5f840c",
+   "lineA_global.py": "320f8f64b153e51788f2d966d41183508a4314195585cd307082c1a3488e0ddb",
+   "lineA_stageB.py": "613ff357d271deef6028d06322f1131da2e36c741be9ca668ba591aaeed58ee2",
+   "lineA_tile_network.py": "0ff7650fec5728d0853801e78b2d15932486a783490193f82852c576110f9bd4",
+   "lineA_tile_rank.py": "7c35338076f4dbe99d3e03969e9aaba0cabb78f184316ac8ddbaaa74c2d5babc",
+   "lineA_tile_rings.py": "f46768a5830e0cfe6238a8375c1eca38bd1888c2bb6168408be5b99bb0d2468a",
+   "lineA_tile_station.py": "c4f94edd9b708ee6521bde9cbc05a652562697cd95f9cb871a0ce3bf5e42c31f",
+   "lineA_tile_statistics.py": "88cda9f504c3a6bc1d5bf76b2d1d3c9b704a62acc39fbdfdac2c33275e15c58c"
+  },
+  "cache_root": "D:\\Faultline\\derived\\cache\\T021\\3191f55982ac3e4dc56dad4513d5b3cb46e09db9f200fe10ee2f63c59f52a7cb",
+  "verify_percent": 1.0,
+  "verify_seed": 2101,
+  "protocol_sha256": "ccb709dfc8d10092e3b523ee06882ab5fa4125178d8cca88b187e0d96f708312",
+  "comparison_sha256": "1bc1f31cc27f655d8bd9fbb1136a472b6cb1200de6ada7a7a201f31bf9989c47"
+ },
+ "settings": {
+  "cutoff": "2019-01-01",
+  "buffer_km": 2800.0,
+  "min_years": 3.0,
+  "sy_per_k": 100.0,
+  "k_min": 10,
+  "ladder_step": 0.01,
+  "coarse_every": 16,
+  "match_km": 100.0,
+  "span_factor": 1.5,
+  "catalogue_tol_days": 5,
+  "eligible_min_sites": 3,
+  "shift_years": [
+   -5,
+   -4,
+   -3,
+   -2,
+   -1,
+   1,
+   2,
+   3,
+   4,
+   5
+  ],
+  "earthquake_before_days": 365,
+  "season_days": 30,
+  "season_min_others": 3,
+  "top_print": 10,
+  "options": {
+   "merge_km": 100.0,
+   "min_footprint": 3,
+   "baseline_by_shift": true,
+   "threshold_scan": "fine",
+   "merge_cap": {
+    "span_lags": 2.0,
+    "span_days": 90.0,
+    "extent_km": 600.0
+   }
+  }
+ },
+ "lags": [
+  3,
+  7,
+  14,
+  30
+ ],
+ "primary_lags": [
+  3,
+  7,
+  14
+ ],
+ "seasonal": {
+  "n_bins": 12,
+  "bin_spacing_days": 30.4375,
+  "leave_out_spacings": 7.5,
+  "layer1": {
+   "min_bin_values": 30,
+   "min_bin_years": 3,
+   "factor_limits": [
+    0.5,
+    3.0
+   ],
+   "min_row_years": 4,
+   "rules": "ratio of robust spreads (1.4826 MAD) per site and component at knots every 30.4375 days of season time (bins of two months, circular), leaving out every value within 7.5 spacings of the knot; a knot needs 30 values from 3 occurrences of its bin, else factor 1; factor clipped to [0.5, 3]; log factor interpolated linearly between knots; rows with values in fewer than 4 years unchanged; z / factor clipped at +-8"
+  },
+  "layer2": {
+   "quantile": 0.9,
+   "min_bin_values": 1000,
+   "factor_limits": [
+    0.25,
+    4.0
+   ],
+   "rules": "ratio of the 0.9 quantiles of the statistic pooled over the region's neighbourhoods, per stream, at the knots of the site scale, leaving out every value within 7.5 spacings of the knot; a knot needs 1000 pooled values from 3 occurrences of its bin and positive quantiles, else factor 1; factor clipped to [0.25, 4]; log factor interpolated linearly; statistic / factor"
+  },
+  "z_clip": 8.0,
+  "max_lag": 60
+ },
+ "network_flags": [
+  "--seasonal-scale",
+  "site",
+  "--seasonal-stat",
+  "region"
+ ],
+ "tiling": {
+  "rule": "core tiles: 6-degree latitude bands, each cut into round(360 cos(phi) / 6) equal longitude pieces (phi the band edge nearest the equator); extended box = core widened by 2.5 degrees of latitude and 2.5 / cos(phi') degrees of longitude (phi' the extended edge furthest from the equator); a tile runs if its extended box holds at least 10 stations with a span of 3 years before 2019-01-01 and its core holds a station; K = max(10, round(SY / 100)) of the extended box; input stations within 2800 km of it; pass B if at least 50 stations lie 400 to 1500 km from it; quiet if no ComCat earthquake of M >= 5 (1994 to 2018) and no compiled-list entry lies within 200 km of the core",
+  "core_deg": 6.0,
+  "margin_deg": 2.5,
+  "min_tile_stations": 10,
+  "tiles_run": 352,
+  "ownership": "footprint centroid in the core; a tile also keeps an episode whose centroid lies in the core of a tile that does not run, or of a running tile whose extended box misses one of the episode's detection sites; duplicates are joined into distinct episodes",
+  "input_stations": 986886
+ },
+ "stream_flags": {
+  "cover_norm_max": 0.5,
+  "above_cap_max_share_of_K": 0.1,
+  "tile_flagged_max_share": 0.5
+ },
+ "attribution": {
+  "unit": "distinct episode (owned top-K episodes of unflagged streams joined where their detection spans overlap in time and two footprint sites lie within 100 km); its matching span is the union of its members' [first - 1.5 lag, last + 1.5 lag]",
+  "order": [
+   "known_volcanic",
+   "known_sse",
+   "earthquake",
+   "equipment",
+   "edge_gap",
+   "common_mode",
+   "seasonal"
+  ],
+  "known_volcanic": "an entry of the compiled lists with kind in ['eruption', 'intrusion', 'summit_deflation', 'summit_inflation_onset'] overlaps the span (dates widened by 5 days) and lies within 100 km + patch_km of a footprint site",
+  "known_sse": "the same for every other entry (location-weak entries are not used)",
+  "earthquake": "a ComCat event (M >= 5.0, type earthquake) with origin inside the span within 10^(0.50 M - 0.79) km of a footprint site (co-seismic), or with origin up to D(M) days before the span within 1 times that distance (post-seismic; (minimum M, D) = ((8.0, 365), (7.0, 90), (6.0, 30))), or an NGL code-2 step at a footprint station from 30 days before the span to its end",
+  "equipment": "an NGL code-1 step at a footprint station inside the span",
+  "edge_gap": "a member has at least 0.5 of its footprint sites affected: the site's first or last valid grid time, or a run of invalid grid times longer than the lag, lies inside the member's span",
+  "common_mode": "the episode has no pass-B member and every pass-A member with the label defined carries tier-2's common-mode label (no pass-B detection above u_k within 100 km in the span)",
+  "seasonal": "of the n other distinct episodes of the same list within 300 km that peak in other calendar years, k peak within 30 days of its day of the year, and P(X >= k) < 0.01 for X binomial (n, 61 / 365.25)",
+  "loading": "not checked in stage A (no amplitude in mm is attached to an episode); part of the follow-up",
+  "unexplained": "first census only (described): none of the labels applies; the census statistic is census_v2"
+ },
+ "census_v2": {
+  "unit": "distinct episode of the primary list (ATTRIBUTION.unit)",
+  "class": "high-support: at least 8 distinct unflagged streams (lag, pass, stream) of a single tile, or members at all of lags [3, 7, 14] in a single tile; copies of one episode kept by several tiles are joined, and the class counts the tile with the most streams (n_streams = max over tiles)",
+  "ownership_report": "reported: distinct episodes (all, high-support) with members from more than one tile, and those whose owner by footprint centroid is not a running tile; the latter are in the census, the controls and the catalogue, but leave the per-tile census and the noise comparison",
+  "high_min_streams": 8,
+  "high_all_lags": [
+   3,
+   7,
+   14
+  ],
+  "draws": 1000,
+  "seed": 20261214,
+  "draw_window": "start day uniform over the footprint window: inside the episode's grid record, with at least max(3, 0.5 of) its footprint stations having data (quality table, first to last day before the limit) over the whole moved span; duration and footprint kept",
+  "list_window": "list label only for episodes whose span lies inside [first entry - 30 d, last entry + 30 d] of the testable lists with an entry within the standard match distance (validity period, list ends capped at the limit); draws restricted to that part of the footprint window",
+  "list_complete_end": {
+   "hikurangi": "2010-12-31"
+  },
+  "list_complete_rule": "rows of a list starting after its systematic window's end are left out (before the validity period and the coverage are computed)",
+  "list_valid_margin_days": 30,
+  "fp_min_present": 3,
+  "fp_min_share": 0.5,
+  "list_match": "standard match (ATTRIBUTION.known_sse); if its chance > 0.3 the strict match (entry covers 0.5 of the span, entry within patch_km + 50 km of the footprint centroid); if that chance is also > 0.3 the list is saturating for the episode",
+  "saturation_p": 0.3,
+  "strict_cover": 0.5,
+  "strict_km": 50.0,
+  "list_testable": "median over its entries of the share of 90-day spans starting inside the list's validity period that overlap an entry of the same list within 100 km + patch_km below 0.3; untestable lists neither match nor explain",
+  "list_cover_span": 90,
+  "list_cover_km": 100.0,
+  "list_cover_max": 0.3,
+  "contrast": "list label on testable class episodes: M matched, S = sum of chances, sd = sqrt(sum p(1-p)); present if M - S >= max(3, 2 sd); confirmatory only in the confirmation run, descriptive per region in the global run",
+  "contrast_min": 3.0,
+  "contrast_sd": 2.0,
+  "equipment_class": "a listed code-1 step inside the span at no less than 0.5 of the footprint stations",
+  "equip_share": 0.5,
+  "edge_gap_chance": "share of usable whole-year moves at which the edge rule fires, over all footprint sites (a site without data in the moved span counts as affected, as at the true span); at least 6 usable moves",
+  "testable_label": "a dated label (earthquake, equipment, edge_gap) whose chance is at most 0.3; the list label if the list test is standard or strict",
+  "statistic": "U = class episodes without a testable dated label (common_mode and seasonal reported beside it, not explaining)",
+  "p_any": "1 - product over the testable labels of (1 - chance)",
+  "noise": "descriptive, no verdict: per density stratum [50, 200] (stations counted): quiet tiles (no M >= 5 and no list entry within 200 km of the core) against blind non-quiet tiles, tiles not blind to a tuning region left out; owner tile; core station-years; exposure = core SY x mean(1 - p_any); U_blind out of U_blind + U_quiet against the blind exposure share, binomial two-sided p and Holm reported as figures (alpha 0.05 not used for a claim); U without any observed earthquake label beside it; figures if the quiet core SY reach 5 expected episodes at the reference rate 10.8 per 1000 core SY",
+  "density_strata": [
+   50,
+   200
+  ],
+  "quiet_km": 200.0,
+  "noise_alpha": 0.05,
+  "quiet_min_expected": 5.0,
+  "quiet_rate_ref": 10.8,
+  "quiet_min_core_sy": 462.96296296296293,
+  "quake_control": "ComCat M >= 6.5 before the limit, >= 15 stations with data within r(M), epicentre in a blind run tile, independent after declustering (quake_control_decluster); hit: class episode with the date in [lo, hi] and a footprint site within r(M); chance analytic over the footprint windows; above chance if H - P >= max(3, 2 sd); recall per magnitude class [[6.5, 7.0], [7.0, 7.5], [7.5, 10.0]]",
+  "control_min_mag": 6.5,
+  "control_min_stations": 15,
+  "quake_control_displacement": "control events stratified by the predicted static horizontal displacement at rank k = 3 (largest first) among the stations with data at the event date within r(M) of the epicentre; strata ['<2', '2-5', '5-20', '>=20', 'no_mechanism'] mm (edges [2.0, 5.0, 20.0]); model: uniform-slip rectangular fault in an elastic half-space (Okada 1985), mu 3e+10 Pa, Poisson 0.25, centred on the Global CMT centroid (centroid depth), base nodal plane (shallower plane for dip-slip, else the first plane), length log10(km) = -2.44 + 0.59 Mw and width log10(km) = -1.01 + 0.32 Mw (Wells and Coppersmith 1994, all slip types), slip = M0 / (mu L W), top edge at least 1000 m deep; Global CMT match: nearest in time with |dt| <= 60 s, reference hypocentre within 100 km of the epicentre, |Mw - M| <= 0.7, solutions before 2019-01-01 only; no match: stratum 'no_mechanism' (r(M) rule only, unstratified); per stratum recall with 95 % interval, chance analytic as above, above chance if H - P >= max(3, 2 sd); magnitude classes kept as description",
+  "disp_k": 3,
+  "disp_edges_mm": [
+   2.0,
+   5.0,
+   20.0
+  ],
+  "disp_fallback": "no_mechanism",
+  "disp_min_top_m": 1000.0,
+  "fault_length_wc94": [
+   -2.44,
+   0.59
+  ],
+  "fault_width_wc94": [
+   -1.01,
+   0.32
+  ],
+  "rigidity_pa": 30000000000.0,
+  "poisson": 0.25,
+  "gcmt_max_dt_s": 60.0,
+  "gcmt_max_km": 100.0,
+  "gcmt_max_dmag": 0.7,
+  "quake_control_decluster": "before any figure, the control events are declustered by Gardner and Knopoff (1974) windows on the catalogue rows with M >= 6.5 dated before the limit (the rule of the Line B event set): in decreasing magnitude, earlier first among equal magnitudes, each independent event makes every smaller or equal event within 10^(0.1238 M + 0.983) km and within 10^(0.032 M + 2.7389) days (M >= 6.5) before or after it dependent; dependent events are left out of every figure and only counted (with their relation to the dominant event)",
+  "decluster": "gardner_knopoff_1974",
+  "decluster_min_mag": 6.5,
+  "quake_control_reading": "per displacement stratum: '<2' is the negative control of the chance model: above chance there, the chance level is called invalid and no stratum is read; otherwise '>=20' must be above chance, else the chain is called faulty and the null bound is not stated; the middle strata are described; a pass shows only that the chain (tiling, quota, ownership, join, class) keeps large co-seismic steps at the right time and place, nothing about slow transients of days to weeks; recall per stratum is also given in the units of the stage-B recovery (predicted step at the rank-k station, mm; descriptive)",
+  "equipment_control": "code-1 steps at stations in blind run tiles; hit: class episode holding the station with the date in [lo, hi]; fails if H > 2 P and H - P >= max(3, 2 sd)",
+  "confirmation": {
+   "regions": [
+    "boso",
+    "hikurangi"
+   ],
+   "min_testable": 5,
+   "verdict_region": "boso",
+   "rule": "census of the verdict region (Boso; development evidence, not an independent confirmation); Hikurangi and the pooled census described; fewer than 5 testable: not testable; contrast present: confirmed; else not confirmed; the global run requires a recorded result"
+  }
+ },
+ "moved_span_description": {
+  "primary_list": "distinct episodes joined over lags 3, 7 and 14 (a lag that fails the season check is left out), all unflagged streams of both passes and neighbourhoods, all tiles",
+  "statistic": "U = the number of distinct episodes without a label; E = the sum over the episodes of the share of usable whole-year shifts (-5..+5) at which the dated labels (known_volcanic, known_sse, earthquake, equipment, edge_gap), re-evaluated with the episode's span moved by the shift, leave it without a label (common_mode and seasonal kept as observed); a shift is usable if, for every member, the moved span lies inside the grid and at least max(3, half) of its footprint sites have a valid grid time inside it (edge_gap is then judged on those sites); episodes with fewer than 6 usable shifts are counted but left out of U and E. Reported: U, E, U / E, and per shift the paired counts (observed and moved, same episodes)",
+  "reading": "U / E below 1: the labels attach more often than at chance; U itself is not a count of new phenomena: top K is always filled and there is no false-alarm level",
+  "secondary": "the same per lag (3, 7, 14; lag 30 only if kept) and per owner tile, described only",
+  "status": "described only; not a statistic"
+ },
+ "shift_years": [
+  -5,
+  -4,
+  -3,
+  -2,
+  -1,
+  1,
+  2,
+  3,
+  4,
+  5
+ ],
+ "commands_sha256": "0df849b85a1b83a24332d430ae4cecf8e1db631fbbeb3060b8f4057c5e250b75",
+ "command_example": [
+  [
+   "python.exe",
+   "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\scripts\\lineA_tile_station.py",
+   "--out",
+   "D:\\Faultline\\runs\\T021_global\\tiles\\b00_000\\station",
+   "--kernel",
+   "d2",
+   "--stations",
+   "D:\\Faultline\\runs\\T021_global\\tiles\\b00_000\\stations.txt",
+   "--end",
+   "2019-01-01",
+   "--processes",
+   "4",
+   "--verify",
+   "1.0",
+   "--verify-seed",
+   "2101",
+   "--verify-scope",
+   "b00_000"
+  ],
+  [
+   "python.exe",
+   "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\scripts\\lineA_tile_network.py",
+   "--run",
+   "D:\\Faultline\\runs\\T021_global\\tiles\\b00_000\\station\\d2",
+   "--out",
+   "D:\\Faultline\\runs\\T021_global\\tiles\\b00_000\\network",
+   "--lags",
+   "3,7,14,30",
+   "--passes",
+   "A,B",
+   "--threads",
+   "4",
+   "--processes",
+   "4",
+   "--ring-config",
+   "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T004_cm_scale\\ring_config.json",
+   "--region=-90,-81.5,36.7533,23.2467",
+   "--seasonal-max-lag",
+   "60",
+   "--seasonal-scale",
+   "site",
+   "--seasonal-stat",
+   "region",
+   "--verify",
+   "1.0",
+   "--verify-seed",
+   "2101",
+   "--verify-scope",
+   "b00_000"
+  ]
+ ],
+ "out": "D:\\Faultline\\runs\\T021_global",
+ "run_log": "D:\\Faultline\\runs\\T021_global.runlog.jsonl",
+ "disk_min_gb": 30.0,
+ "files": {
+  "comcat_csv": {
+   "path": "D:\\Faultline\\raw\\catalogs\\comcat\\comcat_M5_19940101_20261212_retr20261212T011518Z.csv",
+   "sha256": "d10f331c1ab22c433d545edd1df43c2c3a1eb10b62abb9c8dd7c1729d0b712e8"
+  },
+  "comcat_meta": {
+   "path": "D:\\Faultline\\raw\\catalogs\\comcat\\comcat_M5_19940101_20261212_retr20261212T011518Z.json",
+   "sha256": "328ded43f2d6a304e3f5c1ca0233dd4dcd553defe74725014e3f4634bb6a3552"
+  },
+  "confirm_k_values": {
+   "path": "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T020_fresh\\k_values.json",
+   "sha256": "19945e5d252d9ac27dc7c129b552ccc593cfd94be91fc346730d6c79442b8aeb"
+  },
+  "confirm_stations_boso": {
+   "path": "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T020_fresh\\stations_boso.txt",
+   "sha256": "18ca3d3aa3413acad2378028b0e6c4bee14781c899c014524784848e074d9e3f"
+  },
+  "confirm_stations_hikurangi": {
+   "path": "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T020_fresh\\stations_hikurangi.txt",
+   "sha256": "5511d5b62e324f1614e0ffee058d716af190f2df9fb35184506dd566b2a34f28"
+  },
+  "equivalence": {
+   "path": "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T021_global\\equivalence.json",
+   "sha256": "1bc1f31cc27f655d8bd9fbb1136a472b6cb1200de6ada7a7a201f31bf9989c47"
+  },
+  "execution": {
+   "path": "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\prereg/T021_execution.md",
+   "sha256": "ccb709dfc8d10092e3b523ee06882ab5fa4125178d8cca88b187e0d96f708312"
+  },
+  "gcmt_ndk": {
+   "path": "D:\\Faultline\\raw\\catalogs\\gcmt\\jan76_dec20.ndk",
+   "sha256": "baed5ad29a69b57344c6025b27769b1012858aa6b5c807f984696d573c0f0eb4"
+  },
+  "known_boso": {
+   "path": "D:\\Faultline\\raw\\catalogues\\T020\\boso.csv",
+   "sha256": "1096a65ef5b32feb3568eec901bfb8b7009dc43d18b63689abe149aee17fca03"
+  },
+  "known_cascadia": {
+   "path": "D:\\Faultline\\raw\\catalogues\\T018\\cascadia.csv",
+   "sha256": "960d98f0a679e82e9626a0ebc7bcd6938079e7d1c25f386c547a0443abbe544e"
+  },
+  "known_guerrero_oaxaca": {
+   "path": "D:\\Faultline\\raw\\catalogues\\T020\\guerrero_oaxaca.csv",
+   "sha256": "a1e9718b7f3ebd24eca3b0871f5bd4003d0acde03c4491dd6680af1bbea8be60"
+  },
+  "known_hawaii": {
+   "path": "D:\\Faultline\\raw\\catalogues\\T018\\hawaii.csv",
+   "sha256": "087c2f0f553ab10abbad4cb41172c2573414f10babd70eb72bb236c07371f2fd"
+  },
+  "known_hikurangi": {
+   "path": "D:\\Faultline\\raw\\catalogues\\T021\\hikurangi.csv",
+   "sha256": "c503fc057c133548f80f18b716ffe0e8aee8cafb1540e23d0e1626cff6946f49"
+  },
+  "known_swjapan": {
+   "path": "D:\\Faultline\\raw\\catalogues\\T018\\swjapan.csv",
+   "sha256": "19be2b98ece9d6d0373cea27e1ca43aca1b4c2007bc88d82d45a9cca3c6090e7"
+  },
+  "quality": {
+   "path": "D:\\Faultline\\derived\\station_quality.csv",
+   "sha256": "2a36119267bc370e4ef1817a805c6eafd8020a240e38c24b42e1759d025e4c89"
+  },
+  "ring_config": {
+   "path": "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T004_cm_scale\\ring_config.json",
+   "sha256": "b14481157e65c7427bc20715122c35ddfb2f2f1f8e7de58a6bd22f200a692caa"
+  },
+  "stageB_design": {
+   "path": "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T021_global\\stageB_design.json",
+   "sha256": "35f5ac7c8b02653753356c7ad3ab416bd3a049655172a2acdfb69687a8036a85"
+  },
+  "steps": {
+   "path": "D:\\Faultline\\raw\\ngl\\meta\\steps.txt",
+   "sha256": "562afb1481ab290224b4b157c182d3e51835cd305493e8ad0c4b135580ecefb5"
+  },
+  "tiles": {
+   "path": "C:\\Users\\Marvin\\Desktop\\Projekte\\Faultline\\experiments\\T021_global\\tiles.json",
+   "sha256": "9cef8448a5917dde77e54db9a88ca9971eba309812741ee8b477a4adbe4bbf03"
+  }
+ }
+}
