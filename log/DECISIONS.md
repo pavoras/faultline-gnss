@@ -311,3 +311,49 @@ The four tuning regions before 2018 are tuning data from here on. The Line B ala
   - attribution labels with a measured mislabel rate.
 - Until these exist, no census result is reported.
 
+## D028 (2026-12-16) Global run of Line A: a descriptive catalogue with a detection-limit map; the census carries no significance statement
+- Changes D027's first condition and PLAN step 2's "counts against chance expectation". The global run (T021) is registered as a catalogue of high-support episodes with dated labels, plus the stage-B detection-limit measurement. Its confirmatory parts are:
+  - a blind earthquake positive control, read per stratum of predicted observable displacement (elastic dislocation from the Global CMT mechanism; the radius rule only where no mechanism matches);
+  - stage B: full-chain injection with paired runs, zero-amplitude injections, contamination controls (equipment-like steps, network-wide disturbances), 50 % and 90 % recovery amplitudes with uncertainty, also for recovery that survives attribution, and an extrapolation validated on withheld tiles;
+  - an equipment negative control.
+- The list contrast is descriptive only. It is run once on Boso before the global run; Boso shaped the T020 result, so its outcome is development evidence, reported with the result of the pre-fixed run and never called an independent confirmation. Hikurangi (power at most 0.06) and the pooled set are described.
+- The comparison of quiet with blind tiles, the detector response to synthetic time functions, a loading contamination check and a shifted-origin repeat are reported as description only.
+- The primary stage-B results are the detection limits and the mislabel rates; they make a null readable. A rate limit per tested population (source geometry, footprint, duration, amplitude) over the effective exposure from stage B is kept only as a secondary, derived figure: it is set by the number of unexplained episodes (hundreds), not by the sensitivity of the search, so it is weak, it is worded as an upper limit and not as evidence that such events are rare, it is not stated where it lies beyond the event density tested by injection or where the earthquake control calls the chain faulty, and it says nothing about populations not tested.
+- Order: the Boso run, then the global run (stage A), then stage B. Nothing from stage A is interpreted before the stage-B measurement exists.
+- Reasons:
+  - **The first contrast was an artefact.** Random dates had been drawn over years without stations or list entries. Under a corrected chance level (draws over each episode's footprint window and, for the list label, the list's validity period), no tuning region shows a list contrast.
+  - **The test is blind by construction.**
+    - The testable lists are short (few listed events per region against a match chance of about 0.16 to 0.27 per episode).
+    - Joined episodes span months, so a match keeps little of the timing information.
+    - The lists with the most events saturate and are excluded.
+    - Such a test gives the same result for a useless detector and for the detector that T018 to T020 describe.
+  - **The noise comparison has a predictable direction.** Quiet tiles have no M >= 5 earthquakes by definition, and on active tiles co- and post-seismic episodes with an untestable earthquake label count as unexplained.
+  - **Power.** Even with Boso's events as T020 suggests, the confirmation has fair power only if those events reach the high-support class. Elsewhere the number of listed events beyond chance is about 2, where power is about 0.1 to 0.2.
+- What may be claimed from the run:
+  - the detection limits where measured, and their extrapolation with its validated error;
+  - as a secondary figure only, the weak rate limits for the populations tested, in their fixed wording;
+  - whether the blind earthquake control is above chance per displacement stratum;
+  - whether equipment steps enter the class above chance;
+  - the Boso list-contrast result, as development evidence.
+- Not claimed: a noise rate, a false-discovery share, "explained by known causes", detections or candidates (D022).
+- The census statistics are in-sample: thirteen disclosed looks at the tuning regions plus one re-score after the window correction. Any contrast found later on those regions remains in-sample.
+- Line A continues. This is not the abandonment of a line: the significance claim of the census is dropped, the run is not.
+- Next uses of the catalogue, each needing its own decision entry:
+  - an injection-equivalent amplitude per tile from stage B, to rank episodes across tiles for the dossiers (D022);
+  - the base rate of months-long reversals (D023);
+  - a Line B alarm test on the frozen catalogue. Any alarm test needs strictly causal processing (no step that uses data after the alarm time); P is not causal, so such a test needs its own causal variant (note to the alarm item of D023).
+
+## D029 (2026-12-16) Global run of Line A: accelerated implementation of variant P, bound by an equivalence gate
+- The T021 runner executes P through separate implementations of the station and network stages, ring medians, seasonal scaling, detection, ranking, edges, box distances and earthquake attribution (`scripts/lineA_tile_*.py`, `scripts/lineA_cache.py`, called from `scripts/lineA_global.py` and `scripts/lineA_stageB.py`). The definition of P is unchanged: `src/` and the frozen scripts are identical to the commit of D025, and the frozen-path check still applies. Because the check on the frozen files no longer covers the code that runs, the executed implementation is registered separately (`prereg/T021_execution.md`).
+- Reason: run time. The frozen code would need about 90 h for stage A and stage B; the accelerated code about 26 to 29 h (stage A about 10 h, stage B about 16 to 18 h, gates about 0.35 h).
+- Equivalence evidence (comparison of the frozen code at 58294ac with the accelerated code, file by file):
+  - stage A on six tiles chosen for their edge cases: one tile with pass A only (b12_005), one with a single core station (b11_004), one across the date line (b02_018), one at the south pole (b00_000), the tile with the largest K (b21_043, K 205, data to 2004) and the tile with the largest station list (b20_013, 8,270 inputs, data to 2006); the four tiles with passes A and B gave 70 to 3,015 episodes;
+  - stage B on one tile with every run kind (baseline, injection, response, equipment-like and network-wide controls), plus the loading and shifted-origin runs, the census files, a cold-against-warm cache comparison and an interrupted-and-resumed tile;
+  - 2,462 file pairs: 2,205 byte-identical; the others differ only in clocks, local path prefixes, worker completion order, cache bookkeeping and diagnostic logs; no scientific field differs;
+  - kernel-level differential tests on synthetic input (ring medians including poles, the date line, ties and sparse data; seasonal factors; detection including a 50-detection cap; ranking, linking and edges; earthquake labels; box distances) found no difference.
+- Preflight gate: before the confirmation run, the global run, each resume and each registered stage-B invocation, and before the inputs file is written, the frozen and the accelerated code are run on a recorded sample (six stations to 2012, an 86-station ring slice, six extended boxes, one pre-2019 earthquake, the production detection limit and a 50-detection stress case, the serialized tile result) and must reproduce the recorded digests byte for byte (`experiments/T021_global/equivalence.json`); otherwise the run is refused. A single changed detection bit is refused (tested). The preflight reads no cache record.
+- Cache gate: results are cached under a directory keyed by the implementation files, the frozen scripts, every source module and the Python, numpy, scipy and zlib versions. Every hit is checksummed; a seeded 1 % sample of hits (seed 2101) is recomputed and compared byte for byte; hits, misses and checks are logged per tile. Injected records are never cached. The cache was emptied before registration.
+- Validity on one machine: the BLAS library and the CPU are not part of the cache key, so stage A, stage B and every resume run on the same machine with the same libraries, and a cache is never reused elsewhere.
+- Line endings: the comparison record lists file hashes taken on a working copy in which `lineA_global.py`, `lineA_stageB.py` and one line of `lineA_tile_station.py` had Windows line endings. The committed files are identical to the compared files after line-ending normalisation (checked); the inputs file registers the hashes of the committed files.
+- Any later change to one of the nine executed files requires the comparison to be repeated and the inputs to be registered again.
+
