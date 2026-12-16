@@ -1241,7 +1241,11 @@ def control_dependence(quakes):
     before or after it dependent. Applied to the catalogue rows with M >= CONTROL_MIN_MAG (rows read only up to
     the limit); smaller rows cannot change the status of these events. Returns {row index: dominant event} for
     the dependent rows; the dominant event is the independent larger (or equal and earlier) event nearest in
-    time whose windows hold the row, with relation 'aftershock' (dominant earlier) or 'foreshock'."""
+    time whose windows hold the row, with relation 'aftershock' (dominant earlier) or 'foreshock'.
+    Window formulas (`lineb_power.gk74_windows`, frozen with P): the regression fitted to the Gardner-Knopoff
+    table as given by van Stiphout, Zhuang and Marsan (2012, CORSSA, doi:10.5078/corssa-52382934); the
+    coefficients were checked against the GardnerKnopoffWindow of the OpenQuake hazard toolkit
+    (openquake.hmtk.seismicity.declusterer.distance_time_windows): same three formulas, same M 6.5 switch."""
     q = quakes
     sel = np.flatnonzero(q["mag"] >= CONTROL_MIN_MAG)
     dep = lb.decluster_gk74([_Row(int(i), q) for i in sel])

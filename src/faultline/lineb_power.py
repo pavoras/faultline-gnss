@@ -372,11 +372,7 @@ def match_gcmt(events, gcmt, settings):
 
 
 def gk74_windows(mag):
-    """Gardner and Knopoff (1974) space (km) and time (days) windows, as the
-    regression fitted to their table (van Stiphout, Zhuang and Marsan 2012, CORSSA, doi:10.5078/corssa-52382934);
-    coefficients checked against the GardnerKnopoffWindow of the OpenQuake hazard toolkit
-    (openquake.hmtk.seismicity.declusterer.distance_time_windows), which uses the same three formulas and the
-    same M 6.5 switch (there in years, days / 364.75)."""
+    """Gardner and Knopoff (1974) space (km) and time (days) windows."""
     m = np.asarray(mag, float)
     d = 10.0 ** (0.1238 * m + 0.983)
     t = np.where(m >= 6.5, 10.0 ** (0.032 * m + 2.7389), 10.0 ** (0.5409 * m - 0.547))
