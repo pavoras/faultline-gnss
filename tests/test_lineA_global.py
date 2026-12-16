@@ -592,5 +592,182 @@ class TestGateAndSmoke(unittest.TestCase):
         self.assertEqual(t2.CUTOFF_MJD, mjd("2018-01-01"))
 
 
+def ndk_block(date, time="01:29:39.6", lat=-28.61, lon=-177.64, clat=-29.25, clon=-176.96, cdepth=47.8, expo=26,
+              mant=1.0, p1=(202, 30, 93), p2=(18, 60, 88)):
+    l1 = "PDE  %s %s %6.2f %7.2f %5.1f 6.2 0.0 SOME REGION\n" % (date, time, lat, lon, 30.0)
+    l2 = "C%s A         B:  0    0   0 S:  0    0   0 M: 12   30 135 CMT: 1 BOXHD:  9.4\n" % date.replace("/", "")
+    l3 = "CENTROID:     13.8 0.2 %6.2f 0.02 %7.2f 0.01 %5.1f  0.6 FREE O-00000000000000\n" % (clat, clon, cdepth)
+    l4 = "%2d  7.680 0.090  0.090 0.060 -7.770 0.070  1.390 0.160  4.520 0.160 -3.260 0.060\n" % expo
+    l5 = "V10   8.940 75 283   1.260  2  19 -10.190 15 110 %7.3f %3d %2d %4d %3d %2d %4d\n" % ((mant,) + tuple(p1)
+                                                                                         + tuple(p2))
+    return l1 + l2 + l3 + l4 + l5
+
+
+def gcmt_row(t, lat=0.0, lon=0.0, mw=7.0, depth=15.0, p1=(0.0, 90.0, 0.0), p2=(90.0, 90.0, 180.0), gid="g"):
+    return {"id": gid, "mjd": t, "lat": lat, "lon": lon, "clat": lat, "clon": lon, "cdepth_km": depth,
+            "m0": 10.0 ** (1.5 * mw + 9.1), "mw": mw, "plane1": p1, "plane2": p2}
+
+
+class TestControlDisplacement(unittest.TestCase):
+    def write_ndk(self, text):
+        f = tempfile.NamedTemporaryFile("w", suffix=".ndk", delete=False, encoding="ascii")
+        f.write(text)
+        f.close()
+        self.addCleanup(os.remove, f.name)
+        return f.name
+
+    def test_gcmt_reader_stops_at_the_lock(self):
+        # the 2019 block is truncated and malformed: it would raise if it were parsed
+        text = (ndk_block("2018/06/01", mant=2.0, expo=26) + ndk_block("2018/12/31", time="23:59:59.0")
+                + "PDE  2019/01/01 00:00:01.0 garbage\nnot a block\n" + ndk_block("2017/01/01"))
+        rows = G.read_gcmt_centroids(self.write_ndk(text))
+        self.assertEqual(len(rows), 2)
+        r = rows[0]
+        self.assertAlmostEqual(r["m0"], 2.0e26 * 1e-7)
+        self.assertAlmostEqual(r["mw"], (math.log10(2.0e19) - 9.1) / 1.5)
+        self.assertEqual((r["clat"], r["clon"], r["cdepth_km"]), (-29.25, -176.96, 47.8))
+        self.assertEqual((r["lat"], r["lon"]), (-28.61, -177.64))
+        self.assertEqual((r["plane1"], r["plane2"]), ((202.0, 30.0, 93.0), (18.0, 60.0, 88.0)))
+        self.assertAlmostEqual(r["mjd"], mjd("2018-06-01") + (3600 + 29 * 60 + 39.6) / 86400.0)
+        self.assertLess(max(x["mjd"] for x in rows), lock.LOCK_MJD)
+        # an earlier caller limit drops later solutions
+        self.assertEqual(len(G.read_gcmt_centroids(self.write_ndk(text), mjd("2018-12-01"))), 1)
+        with self.assertRaises(lk.GateError):
+            G.read_gcmt_centroids(self.write_ndk(text), lock.LOCK_MJD + 1)
+        with self.assertRaises(ValueError):                               # out of order before the lock
+            G.read_gcmt_centroids(self.write_ndk(ndk_block("2018/06/01") + ndk_block("2017/06/01")))
+
+    def test_match_rule(self):
+        t = 1000.0
+        e = {"mjd": t, "lat": 0.0, "lon": 0.0, "mag": 7.0}
+        s = 1.0 / 86400.0
+        cases = [([gcmt_row(t + 59 * s)], True), ([gcmt_row(t + 61 * s)], False),
+                 ([gcmt_row(t, lat=1.0)], False),                          # 111 km
+                 ([gcmt_row(t, lat=0.8)], True),                           # 89 km
+                 ([gcmt_row(t, mw=7.8)], False), ([gcmt_row(t, mw=6.35)], True), ([], False)]
+        for gc, ok in cases:
+            self.assertEqual(G.match_gcmt([e], gc)[0] is not None, ok, gc)
+        best = G.match_gcmt([e], [gcmt_row(t + 30 * s, gid="a"), gcmt_row(t - 5 * s, gid="b")])[0]
+        self.assertEqual(best["id"], "b")
+
+    def test_fault_size_and_moment(self):
+        length, width = G.fault_size_m(7.0)
+        self.assertAlmostEqual(length / 1e3, 10 ** (-2.44 + 0.59 * 7), places=6)
+        self.assertAlmostEqual(width / 1e3, 10 ** (-1.01 + 0.32 * 7), places=6)
+        g = gcmt_row(0.0, mw=7.0, depth=2.0, p1=(30.0, 20.0, 90.0))
+        f = G.control_fault(g, g["plane1"])
+        self.assertAlmostEqual(f.moment / g["m0"], 1.0, places=9)
+        top = f.depth - 0.5 * f.width * math.sin(math.radians(f.dip))
+        self.assertAlmostEqual(top, G.DISP_MIN_TOP_M, places=3)          # shallow centroid lowered
+        deep = G.control_fault(dict(g, cdepth_km=40.0), g["plane1"])
+        self.assertAlmostEqual(deep.depth, 40e3)
+
+    def test_far_field_decay_and_symmetry(self):
+        g = gcmt_row(0.0, mw=6.0, depth=10.0, p1=(0.0, 90.0, 0.0))       # vertical strike-slip, strike north
+        f = G.control_fault(g, g["plane1"])
+        km = 1.0 / 111.195
+        # far field (r >> L ~ 13 km): horizontal displacement falls as 1 / r^2 along a fixed azimuth
+        d1 = G.kth_horizontal_mm(f, [100 * km * 0.6], [100 * km * 0.8], k=1)
+        d2 = G.kth_horizontal_mm(f, [200 * km * 0.6], [200 * km * 0.8], k=1)
+        self.assertAlmostEqual(d1 / d2, 4.0, delta=0.25)
+        # and is close to the point-source scale M0 / (4 pi mu r^2) times an angular factor of order one
+        scale = g["m0"] / (4 * math.pi * G.RIGIDITY_PA * (100e3) ** 2) * 1e3
+        self.assertTrue(0.1 * scale < d1 < 3.0 * scale, (d1, scale))
+        # point symmetry of a vertical strike-slip fault about its centre (equator: no projection asymmetry)
+        a = G.kth_horizontal_mm(f, [0.3], [0.2], k=1)
+        b = G.kth_horizontal_mm(f, [-0.3], [-0.2], k=1)
+        self.assertAlmostEqual(a / b, 1.0, places=4)
+        # mirror symmetry across the vertical fault plane
+        c = G.kth_horizontal_mm(f, [0.3], [-0.2], k=1)
+        self.assertAlmostEqual(a / c, 1.0, places=3)
+        # the two nodal planes of a point-like source agree in the far field
+        f2 = G.control_fault(g, (90.0, 90.0, 180.0))
+        d1b = G.kth_horizontal_mm(f2, [100 * km * 0.6], [100 * km * 0.8], k=1)
+        self.assertAlmostEqual(d1 / d1b, 1.0, delta=0.1)
+
+    def test_kth_station(self):
+        g = gcmt_row(0.0, mw=6.5, depth=10.0, p1=(0.0, 90.0, 0.0))
+        f = G.control_fault(g, g["plane1"])
+        lat, lon = np.array([0.1, 0.3, 0.6, 1.0, 2.0]), np.array([0.1, 0.3, 0.6, 1.0, 2.0])
+        each = [G.kth_horizontal_mm(f, [a], [b], k=1) for a, b in zip(lat, lon)]
+        self.assertAlmostEqual(G.kth_horizontal_mm(f, lat, lon, k=3), sorted(each)[-3])
+        self.assertIsNone(G.kth_horizontal_mm(f, lat[:2], lon[:2], k=3))
+
+    def test_stratum(self):
+        cases = [(0.0, "<2"), (1.99, "<2"), (2.0, "2-5"), (4.99, "2-5"), (5.0, "5-20"), (19.9, "5-20"),
+                 (20.0, ">=20"), (5000.0, ">=20"), (None, G.DISP_FALLBACK)]
+        for d, s in cases:
+            self.assertEqual(G.displacement_stratum(d), s)
+        self.assertEqual(G.displacement_strata(), ["<2", "2-5", "5-20", ">=20", G.DISP_FALLBACK])
+
+    def test_control_displacement_and_fallback(self):
+        t = 1000.0
+        events = [{"mjd": t, "lat": 0.0, "lon": 0.0, "mag": 7.0, "radius_km": 500.0, "stations": 4, "tile": "x"},
+                  {"mjd": 2000.0, "lat": 0.0, "lon": 0.0, "mag": 7.0, "radius_km": 500.0, "stations": 4, "tile": "x"}]
+        # station N0 is closest but has no data at t; N4 is outside r(M)
+        names = np.array(["N0", "N1", "N2", "N3", "N4"])
+        lat = np.array([0.05, 0.5, 1.0, 2.0, 6.0])
+        lon = np.zeros(5)
+        first = np.array([1500, 0, 0, 0, 0])
+        end = np.full(5, 5000)
+        spans = (names, lat, lon, first, end)
+        g = gcmt_row(t, mw=7.0, depth=15.0, p1=(0.0, 90.0, 0.0), p2=(90.0, 90.0, 180.0))
+        out = G.control_displacement(events, spans, [g])
+        self.assertEqual(out[0]["gcmt"], "g")
+        base, _ = G.lb.base_plane(g["plane1"], g["plane2"])
+        f = G.control_fault(g, base)
+        self.assertAlmostEqual(out[0]["d_k_mm"], G.kth_horizontal_mm(f, lat[1:4], lon[1:4], k=3))
+        self.assertEqual(out[0]["stratum"], G.displacement_stratum(out[0]["d_k_mm"]))
+        self.assertIsNone(out[1]["gcmt"])                                  # no solution near 2000: fallback
+        self.assertEqual(out[1]["stratum"], G.DISP_FALLBACK)
+        self.assertNotIn("stratum", events[0])                             # inputs not modified
+        # the control reads recall per stratum; events without the field are in the fallback stratum
+        d = G.distinct_from([dict(ep(990, 1010, [0.5], [0.0], lag=lag), record=[0, 10000]) for lag in (3, 7, 14)],
+                            [[0, 1, 2]])[0]
+        d["chance"] = {"window": [[0, 9000]]}
+        c = G.quake_control([d], out)
+        bd = c["by_displacement"]
+        self.assertEqual(list(bd), G.displacement_strata())
+        self.assertEqual(bd[out[0]["stratum"]]["hits"], 1)
+        self.assertEqual(bd[G.DISP_FALLBACK]["events"], 1)
+        self.assertEqual(sum(v["events"] for v in bd.values()), 2)
+        self.assertFalse(any(v["above_chance"] for v in bd.values()))
+        plain = G.quake_control([d], [dict(e) for e in events])
+        self.assertEqual(plain["by_displacement"][G.DISP_FALLBACK]["events"], 2)
+
+    def test_registered(self):
+        self.assertEqual(G.registered_files()["gcmt_ndk"], G.GCMT_NDK)
+        c = G.census_v2_settings()
+        for key in ("quake_control_displacement", "disp_k", "disp_edges_mm", "gcmt_max_dt_s", "gcmt_max_km",
+                    "gcmt_max_dmag", "fault_length_wc94", "fault_width_wc94"):
+            self.assertIn(key, c)
+        self.assertEqual(c["disp_k"], 3)
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestOwnershipRescue(unittest.TestCase):
+    def setUp(self):
+        self.tid = G.owner_tile(10.0, 10.0)
+        self.core = G.tiles()[self.tid]["core"]
+        self.other = G.owner_tile(10.0, 20.0)
+        assert self.other != self.tid
+
+    def test_centroid_in_core_is_owned_in_both_modes(self):
+        self.assertTrue(G.owns(self.tid, self.core, [10.0], [10.0], 10.0, 10.0))
+        self.assertTrue(G.owns(self.tid, self.core, [10.0], [10.0], 10.0, 10.0, {}))
+
+    def test_region_mode_drops_foreign_centroid(self):
+        self.assertFalse(G.owns(self.tid, self.core, [10.0], [20.0], 10.0, 20.0))
+
+    def test_owner_not_running_keeps(self):
+        self.assertTrue(G.owns(self.tid, self.core, [10.0], [20.0], 10.0, 20.0, {}))
+
+    def test_owner_seeing_all_sites_drops_and_missing_site_keeps(self):
+        ext = G.tiles()[self.other]["ext"]
+        exts = {self.other: ext}
+        self.assertFalse(G.owns(self.tid, self.core, [10.0, 10.5], [20.0, 20.5], 10.2, 20.2, exts))
+        far = ext[2] - 3.0                                  # west of the owner's extended box
+        self.assertTrue(G.owns(self.tid, self.core, [10.0, 10.0], [20.0, far], 10.0, 20.0, exts))

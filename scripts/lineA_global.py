@@ -17,8 +17,11 @@ Tiling
   extended box's K (K = max(10, round(SY / 100))). A tile runs if its
   extended box holds at least MIN_TILE_STATIONS stations with three or more
   years of data and its core holds at least one station. An episode belongs to
-  the tile whose core holds the mean position of its footprint sites; the
-  others are dropped. Episodes of neighbouring tiles that describe the same
+  the tile whose core holds the mean position of its footprint sites. In a
+  tiled run a tile also keeps an episode whose centroid lies in another core
+  when that core's tile does not run, or when one of the episode's detection
+  sites lies outside that tile's extended box (that tile cannot see the
+  episode whole); the others are dropped. Episodes of neighbouring tiles that describe the same
   movement are joined in the census (distinct episodes).
 
 Subcommands
@@ -72,9 +75,11 @@ REPO = os.path.normpath(os.path.join(HERE, ".."))
 sys.path.insert(0, os.path.join(REPO, "src"))
 sys.path.insert(0, HERE)
 from faultline import lineb_look as lk  # noqa: E402
+from faultline import lineb_power as lb  # noqa: E402   (Global CMT nodal-plane convention)
 from faultline import lock  # noqa: E402
 from faultline import network_stage as ns  # noqa: E402
 from faultline import tier2 as t2  # noqa: E402
+from faultline.sources import POISSON, RIGIDITY_PA, RectangularFault  # noqa: E402
 from faultline.io_ngl import date_to_mjd  # noqa: E402
 import lineA_tier2 as runner  # noqa: E402   (network-run reader, ring configuration, steps and quality paths)
 import lineA_T019 as t19  # noqa: E402   (P's options and network flags)
@@ -163,6 +168,16 @@ QUIET_RATE_REF = 10.8                             # expect this many at the refe
 NOISE_ALPHA = 0.05                                # two-sided, Holm over the strata with a statement
 CONTROL_MIN_MAG = 6.5                             # earthquake positive control: M >= 6.5 ...
 CONTROL_MIN_STATIONS = 15                         # ... with this many stations with data inside r(M) at its time
+GCMT_NDK = r"D:\Faultline\raw\catalogs\gcmt\jan76_dec20.ndk"   # Global CMT, read only up to 2019-01-01
+GCMT_MAX_DT_S = 60.0                              # control event -> Global CMT: |origin time difference| <= 60 s,
+GCMT_MAX_KM = 100.0                               # epicentre to reference hypocentre <= 100 km,
+GCMT_MAX_DMAG = 0.7                               # |Mw(GCMT) - M(ComCat)| <= 0.7; nearest in time among those
+DISP_K = 3                                        # displacement read at the k-th largest station (minimum footprint)
+DISP_EDGES_MM = (2.0, 5.0, 20.0)                  # strata: < 2, 2-5, 5-20, >= 20 mm (horizontal, k-th station)
+DISP_FALLBACK = "no_mechanism"                    # control events without a Global CMT match: r(M) only, unstratified
+DISP_MIN_TOP_M = 1000.0                           # model fault lowered so that its top edge is at least 1 km deep
+WC94_LENGTH = (-2.44, 0.59)                       # Wells and Coppersmith (1994), all slip types: log10(km) = a + b Mw
+WC94_WIDTH = (-1.01, 0.32)                        # (subsurface rupture length RLD, down-dip width RW)
 
 ATTRIBUTION = {
     "unit": "distinct episode (owned top-K episodes of unflagged streams joined where their detection spans "
@@ -648,9 +663,41 @@ def stream_flags(entry_flagged, cover_norm, above_cap, k):
     return flags
 
 
+_RUN_EXTS = None
+
+
+def run_exts():
+    """Tile id -> extended box of every tile that runs (from the registered tile table)."""
+    global _RUN_EXTS
+    if _RUN_EXTS is None:
+        with open(TILE_FILE, encoding="utf-8") as f:
+            reg = json.load(f)
+        _RUN_EXTS = {tid: tuple(r["ext"]) for tid, r in reg["tiles"].items() if r.get("run")}
+    return _RUN_EXTS
+
+
+def owns(tid, core, fp_lat, fp_lon, clat, clon, exts=None):
+    """Ownership of an episode by tile `tid`. Always: the footprint centroid lies in the core. With `exts`
+    (tile id -> extended box of the running tiles; a tiled run): also when the centroid's core tile does
+    not run, or when a detection site of the episode lies outside that tile's extended box, so the owner
+    by centroid cannot see the episode whole. Episodes kept twice are joined in the census."""
+    if in_box([clat], [clon], core)[0]:
+        return True
+    if exts is None:
+        return False
+    other = owner_tile(clat, clon)
+    if other == tid:
+        return False
+    if other not in exts:
+        return True
+    return not bool(np.all(in_box(fp_lat, fp_lon, exts[other])))
+
+
 def rank_tile(token, tid, core, ext, k, passes, station_d2, network):
-    """P's tier-2 ranking of one tile at K with the stream flags and the owned episodes (footprint centroid in
-    the core), each with the shifted edge-or-gap test. The caller sets the date limit."""
+    """P's tier-2 ranking of one tile at K with the stream flags and the owned episodes (`owns`; the
+    tiled-run rule when `tid` is a running tile of the tile table, else the footprint centroid in the core),
+    each with the shifted edge-or-gap test. The caller sets the date limit."""
+    exts = run_exts() if tid in run_exts() else None
     load = runner.NetworkRun(station_d2, network, tuple(ext))
     steps1, steps2 = t2.read_steps(runner.STEPS)
     res = t2.analyse_region(token, tid, LAGS, passes, load, None, steps1, steps2, k, OPTIONS_P)
@@ -679,7 +726,7 @@ def rank_tile(token, tid, core, ext, k, passes, station_d2, network):
         for e in events:
             fp = [int(s) for s in e["footprint"]]
             clat, clon = centroid(lat[fp], lon[fp])
-            if not in_box([clat], [clon], core)[0]:
+            if not owns(tid, core, lat[fp], lon[fp], clat, clon, exts):
                 continue
             owned += 1
             first, last = t19.ir.mjd(e["first_date"]), t19.ir.mjd(e["last_date"])
@@ -1169,6 +1216,155 @@ def control_events(quakes, spans, table):
 CONTROL_MAG_CLASSES = ((6.5, 7.0), (7.0, 7.5), (7.5, 10.0))
 
 
+# ---------------------------------------------------------------------------
+# earthquake control: predicted observable displacement (pure, except the reader)
+# ---------------------------------------------------------------------------
+
+def read_gcmt_centroids(ndk_path, cutoff_mjd=lock.LOCK_MJD):
+    """Global CMT solutions (NDK format, five lines per event) with reference origin date before the lock and
+    origin time before `cutoff_mjd`. Reading stops at the first block whose origin date (first line, columns
+    6-15) is on or after 2019-01-01; the rest of that block and everything after it are never parsed. The part
+    read must be in ascending date order. Returns dicts: id, mjd (reference origin time), lat, lon (reference
+    hypocentre), clat, clon, cdepth_km (centroid), m0 (N m), mw, plane1, plane2 (strike, dip, rake)."""
+    if cutoff_mjd > lock.LOCK_MJD:
+        raise lk.GateError("Global CMT limit after the data lock")
+    stop = lock.LOCK_ISO_DAY.replace("-", "/")
+    out, last = [], ""
+    with open(ndk_path, encoding="ascii", errors="replace") as f:
+        while True:
+            l1 = f.readline()
+            if not l1:
+                break
+            if not l1.strip():
+                continue
+            date = l1[5:15]
+            if date >= stop:
+                break  # hold-out part starts here; nothing after this is parsed
+            if date < last:
+                raise ValueError("Global CMT file not in ascending date order (%s after %s)" % (date, last))
+            last = date
+            block = [f.readline() for _ in range(4)]
+            if any(not x for x in block):
+                raise ValueError("truncated NDK block at %s" % date)
+            l2, l3, l4, l5 = block
+            c = l3.split()
+            if len(c) < 8 or c[0] != "CENTROID:":
+                raise ValueError("unexpected centroid line at %s" % date)
+            h, m, sec = l1[16:26].strip().split(":")
+            y, mo, d = (int(x) for x in date.split("/"))
+            t = date_to_mjd(dt.date(y, mo, d)) + (int(h) * 3600 + int(m) * 60 + float(sec)) / 86400.0
+            if t >= cutoff_mjd:
+                continue
+            tok = l5.split()
+            m0 = float(tok[-7]) * 10.0 ** int(l4[0:2]) * 1e-7   # dyne cm -> N m
+            out.append({"id": l2[0:16].strip(), "mjd": t, "lat": float(l1[27:33]), "lon": _wrap(float(l1[34:41])),
+                        "clat": float(c[3]), "clon": _wrap(float(c[5])), "cdepth_km": float(c[7]), "m0": m0,
+                        "mw": (math.log10(m0) - 9.1) / 1.5,
+                        "plane1": tuple(float(x) for x in tok[-6:-3]), "plane2": tuple(float(x) for x in tok[-3:])})
+    return out
+
+
+def match_gcmt(events, gcmt, max_dt_s=GCMT_MAX_DT_S, max_km=GCMT_MAX_KM, max_dmag=GCMT_MAX_DMAG):
+    """Per control event the Global CMT solution nearest in time with |dt| <= max_dt_s, reference hypocentre
+    within max_km of the epicentre and |Mw - M| <= max_dmag; None if there is none."""
+    t = np.array([g["mjd"] for g in gcmt]) if gcmt else np.zeros(0)
+    order = np.argsort(t)
+    ts = t[order]
+    tol = max_dt_s / 86400.0
+    out = []
+    for e in events:
+        a, b = np.searchsorted(ts, [e["mjd"] - tol, e["mjd"] + tol + 1e-12])
+        best = None
+        for j in order[a:b]:
+            g = gcmt[j]
+            if abs(g["mjd"] - e["mjd"]) > tol or abs(g["mw"] - e["mag"]) > max_dmag:
+                continue
+            if float(ns.great_circle_km(e["lat"], e["lon"], g["lat"], g["lon"])) > max_km:
+                continue
+            if best is None or abs(g["mjd"] - e["mjd"]) < abs(best["mjd"] - e["mjd"]):
+                best = g
+        out.append(best)
+    return out
+
+
+def fault_size_m(mw):
+    """Rupture length and down-dip width (m) from Wells and Coppersmith (1994), all slip types: subsurface
+    rupture length log10(RLD / km) = -2.44 + 0.59 Mw, width log10(RW / km) = -1.01 + 0.32 Mw."""
+    length = 10.0 ** (WC94_LENGTH[0] + WC94_LENGTH[1] * mw) * 1e3
+    width = 10.0 ** (WC94_WIDTH[0] + WC94_WIDTH[1] * mw) * 1e3
+    return length, width
+
+
+def control_fault(g, plane):
+    """Uniform-slip rectangular fault (Okada 1985) of a Global CMT solution on one nodal plane: centred on the
+    centroid, size from `fault_size_m`, slip = M0 / (mu L W), mu = 30 GPa, Poisson ratio 0.25; lowered where
+    needed so that the top edge is at least DISP_MIN_TOP_M deep."""
+    strike, dip, rake = plane
+    dip = min(max(float(dip), 1.0), 90.0)
+    length, width = fault_size_m(g["mw"])
+    depth = max(g["cdepth_km"] * 1e3, DISP_MIN_TOP_M + 0.5 * width * math.sin(math.radians(dip)))
+    slip = g["m0"] / (RIGIDITY_PA * length * width)
+    return RectangularFault(lat=g["clat"], lon=g["clon"], depth=depth, strike=float(strike), dip=dip,
+                            rake=float(rake), length=length, width=width, slip=slip, nu=POISSON, mu=RIGIDITY_PA)
+
+
+def kth_horizontal_mm(fault, lat, lon, k=DISP_K):
+    """Predicted static horizontal displacement (mm) at the k-th largest of the stations (lat, lon); None if
+    fewer than k stations. The flat half-space is used at every distance (no validity warning)."""
+    lat, lon = np.atleast_1d(np.asarray(lat, float)), np.atleast_1d(np.asarray(lon, float))
+    if len(lat) < k:
+        return None
+    u = fault.displacement_at(lat, lon, max_distance_m=None)
+    h = np.hypot(u[:, 0], u[:, 1]) * 1e3
+    h = np.where(np.isfinite(h), h, 0.0)
+    return float(np.sort(h)[-k])
+
+
+def displacement_stratum(d_mm, edges=DISP_EDGES_MM):
+    """Stratum label of a predicted displacement: '<2', '2-5', '5-20', '>=20' (mm, edges DISP_EDGES_MM);
+    DISP_FALLBACK when there is no prediction."""
+    if d_mm is None:
+        return DISP_FALLBACK
+    for i, b in enumerate(edges):
+        if d_mm < b:
+            return ("<%g" % b) if i == 0 else "%g-%g" % (edges[i - 1], b)
+    return ">=%g" % edges[-1]
+
+
+def displacement_strata(edges=DISP_EDGES_MM):
+    return [displacement_stratum(x, edges) for x in [0.0] + list(edges)] + [DISP_FALLBACK]
+
+
+def control_displacement(events, spans, gcmt, k=DISP_K):
+    """Adds to each control event the matched Global CMT solution, the predicted horizontal displacement at
+    the k-th largest station among the stations with data at the event date (first <= t < end) within r(M)
+    of the epicentre, on the base nodal plane (`lineb_power.base_plane`; the other plane's value is kept as
+    a description) and the displacement stratum. Events without a match get DISP_FALLBACK."""
+    names, lat, lon, first, end = spans[:5]
+    out = []
+    for e, g in zip(events, match_gcmt(events, gcmt)):
+        e = dict(e, gcmt=None, d_k_mm=None, d_k_other_mm=None)
+        if g is not None:
+            d = ns.great_circle_km(e["lat"], e["lon"], lat, lon)
+            sel = (d <= e["radius_km"]) & (first <= e["mjd"]) & (end > e["mjd"])
+            base, other = lb.base_plane(g["plane1"], g["plane2"])
+            e.update(gcmt=g["id"], gcmt_mw=round(g["mw"], 2), gcmt_depth_km=g["cdepth_km"],
+                     d_k_mm=kth_horizontal_mm(control_fault(g, base), lat[sel], lon[sel], k),
+                     d_k_other_mm=kth_horizontal_mm(control_fault(g, other), lat[sel], lon[sel], k))
+        e["stratum"] = displacement_stratum(e["d_k_mm"])
+        out.append(e)
+    return out
+
+
+def _control_block(rows):
+    k = sum(x["hit"] for x in rows)
+    p = sum(x["p"] for x in rows)
+    sd = math.sqrt(sum(x["p"] * (1.0 - x["p"]) for x in rows))
+    return {"events": len(rows), "hits": int(k), "expected": round(p, 2), "null_sd": round(sd, 2),
+            "recall_95": _wilson(k, len(rows)), "chance_share": round(p / len(rows), 3) if rows else None,
+            "above_chance": bool(rows and k - p >= max(CONTRAST_MIN, CONTRAST_SD * sd))}
+
+
 def _wilson(k, n, z=1.96):
     if not n:
         return None
@@ -1187,7 +1383,9 @@ def quake_control(dist, events):
     """Share of control earthquakes covered by a high-support episode (event time inside [lo, hi], a footprint
     site within r(M)) against the share expected at random dates (each episode's start uniform over its
     footprint window, footprint and duration kept; analytic). Above chance if hits - expected >= max(3, 2 sd);
-    recall with its 95 % interval per magnitude class."""
+    recall with its 95 % interval per magnitude class (description) and per stratum of predicted displacement
+    (`control_displacement`; events without the field count as DISP_FALLBACK), each stratum with its own
+    chance and above-chance reading."""
     high = _windowed_high(dist)
     hits = exp = var = 0.0
     rows = []
@@ -1210,10 +1408,12 @@ def quake_control(dist, events):
         k = sum(x["hit"] for x in r)
         by_mag["%g-%g" % (a, b)] = {"events": len(r), "hits": int(k), "expected": round(sum(x["p"] for x in r), 2),
                                     "recall_95": _wilson(k, len(r))}
+    by_disp = {s: _control_block([x for x in rows if x.get("stratum", DISP_FALLBACK) == s])
+               for s in displacement_strata()}
     return {"events": len(events), "hits": int(hits), "expected": round(exp, 3), "null_sd": round(sd, 3),
             "share": (hits / len(events)) if events else None, "share_chance": (exp / len(events)) if events else None,
             "passes": bool(events and hits - exp >= max(CONTRAST_MIN, CONTRAST_SD * sd)), "by_magnitude": by_mag,
-            "rows": rows}
+            "by_displacement": by_disp, "rows": rows}
 
 
 def equipment_events(steps1, station_pos, table):
@@ -1424,7 +1624,8 @@ def tile_commands(tid, row, out=None):
 
 def registered_files():
     files = {"tiles": TILE_FILE, "quality": runner.QUALITY, "steps": runner.STEPS, "ring_config": runner.RING_CONFIG,
-             "comcat_csv": COMCAT_CSV, "comcat_meta": COMCAT_META, "confirm_k_values": t20.K_FILE}
+             "comcat_csv": COMCAT_CSV, "comcat_meta": COMCAT_META, "confirm_k_values": t20.K_FILE,
+             "gcmt_ndk": GCMT_NDK}
     for name, p in KNOWN_LISTS.items():
         files["known_" + name] = p
     for region in CONFIRM_REGIONS:
@@ -1492,11 +1693,32 @@ def census_v2_settings():
                          "recall per magnitude class %s" % (CONTROL_MIN_MAG, CONTROL_MIN_STATIONS, CONTRAST_MIN,
                                                             CONTRAST_SD, [list(x) for x in CONTROL_MAG_CLASSES]),
         "control_min_mag": CONTROL_MIN_MAG, "control_min_stations": CONTROL_MIN_STATIONS,
+        "quake_control_displacement": (
+            "control events stratified by the predicted static horizontal displacement at rank k = %d (largest "
+            "first) among the stations with data at the event date within r(M) of the epicentre; strata %s mm (edges %s); "
+            "model: uniform-slip rectangular fault in an elastic half-space (Okada 1985), mu %g Pa, Poisson %g, "
+            "centred on the Global CMT centroid (centroid depth), base nodal plane (shallower plane for dip-slip, "
+            "else the first plane), length log10(km) = %g + %g Mw and width log10(km) = %g + %g Mw (Wells and "
+            "Coppersmith 1994, all slip types), slip = M0 / (mu L W), top edge at least %g m deep; Global CMT "
+            "match: nearest in time with |dt| <= %g s, reference hypocentre within %g km of the epicentre, "
+            "|Mw - M| <= %g, solutions before 2019-01-01 only; no match: stratum '%s' (r(M) rule only, "
+            "unstratified); per stratum recall with 95 %% interval, chance analytic as above, above chance if "
+            "H - P >= max(%g, %g sd); magnitude classes kept as description"
+            % (DISP_K, displacement_strata(), list(DISP_EDGES_MM), RIGIDITY_PA, POISSON, WC94_LENGTH[0],
+               WC94_LENGTH[1], WC94_WIDTH[0], WC94_WIDTH[1], DISP_MIN_TOP_M, GCMT_MAX_DT_S, GCMT_MAX_KM,
+               GCMT_MAX_DMAG, DISP_FALLBACK, CONTRAST_MIN, CONTRAST_SD)),
+        "disp_k": DISP_K, "disp_edges_mm": list(DISP_EDGES_MM), "disp_fallback": DISP_FALLBACK,
+        "disp_min_top_m": DISP_MIN_TOP_M, "fault_length_wc94": list(WC94_LENGTH),
+        "fault_width_wc94": list(WC94_WIDTH), "rigidity_pa": RIGIDITY_PA, "poisson": POISSON,
+        "gcmt_max_dt_s": GCMT_MAX_DT_S, "gcmt_max_km": GCMT_MAX_KM, "gcmt_max_dmag": GCMT_MAX_DMAG,
         "equipment_control": "code-1 steps at stations in blind run tiles; hit: class episode holding the station "
                              "with the date in [lo, hi]; fails if H > 2 P and H - P >= max(%g, %g sd)"
                              % (CONTRAST_MIN, CONTRAST_SD),
         "confirmation": {"regions": list(CONFIRM_REGIONS), "min_testable": CONFIRM_MIN_TESTABLE,
-                         "rule": "pooled census; fewer than %d testable: not testable; contrast present: confirmed; "
+                         "verdict_region": CONFIRM_VERDICT_REGION,
+                         "rule": "census of the verdict region (Boso; development evidence, not an independent "
+                                 "confirmation); Hikurangi and the pooled census described; fewer than %d testable: "
+                                 "not testable; contrast present: confirmed; "
                                  "else not confirmed; the global run requires a recorded result"
                                  % CONFIRM_MIN_TESTABLE},
     }
@@ -1515,6 +1737,10 @@ def expected_inputs(head):
             "seasonal": t19.seasonal_settings(), "network_flags": list(NETWORK_FLAGS_P),
             "tiling": {"rule": TILE_RULE, "core_deg": CORE_DEG, "margin_deg": MARGIN_DEG,
                        "min_tile_stations": MIN_TILE_STATIONS, "tiles_run": len(cmds),
+                       "ownership": "footprint centroid in the core; a tile also keeps an episode whose centroid "
+                                    "lies in the core of a tile that does not run, or of a running tile whose "
+                                    "extended box misses one of the episode's detection sites; duplicates are "
+                                    "joined into distinct episodes",
                        "input_stations": sum(r["input_stations"] for r in tab.values() if r["run"])},
             "stream_flags": {"cover_norm_max": COVER_NORM_MAX, "above_cap_max_share_of_K": ABOVE_CAP_MAX,
                              "tile_flagged_max_share": TILE_FLAGGED_MAX_SHARE},
@@ -1683,8 +1909,9 @@ def _run(run_log, resume=False):
     with lock_cutoff():
         refs = Refs.load(lock.LOCK_MJD)
         spans = t2.read_station_spans(runner.QUALITY)
-        control = control_events(refs.quakes, spans, tab)
-        pos = {str(n): (float(a), float(b)) for n, a, b in zip(*spans[:3])}
+        control = control_displacement(control_events(refs.quakes, spans, tab), spans,
+                                       read_gcmt_centroids(GCMT_NDK, lock.LOCK_MJD))
+        pos ={str(n): (float(a), float(b)) for n, a, b in zip(*spans[:3])}
         ev = evaluate(results, refs, tab, control=control, equip_events=equipment_events(refs.steps1, pos, tab))
         ev["confirmation"] = confirmation_result()
     summary = summary_text("T021 Line A variant P, global census (stage A); gate HEAD %s, code %s, P %s" % (
@@ -1709,7 +1936,9 @@ def _run(run_log, resume=False):
 
 CONFIRM_OUT = os.path.join("D:" + os.sep, "Faultline", "runs", "T021_confirm")
 CONFIRM_LOG = os.path.join("D:" + os.sep, "Faultline", "runs", "T021_confirm.runlog.jsonl")
-CONFIRM_REGIONS = ("boso", "hikurangi")             # pooled; out-of-sample for the census settings, not blind for P
+CONFIRM_REGIONS = ("boso", "hikurangi")             # run once before stage A; not blind for P
+CONFIRM_VERDICT_REGION = "boso"                     # verdict on Boso alone, reported as development evidence (Boso
+                                                    # shaped the T020 result); Hikurangi and the pooled set described
 CONFIRM_MIN_TESTABLE = 5
 
 
@@ -1780,8 +2009,9 @@ def _confirm(run_log):
             cats += ev["catalogue"]
             seconds[region] = round(time.time() - t0, 1)
     pooled = census_v2(cats)
-    verdict = confirm_verdict(pooled)
-    lines = ["T021 confirmation (Boso and Hikurangi pooled, data before 2019); gate HEAD %s, code %s; seconds %s"
+    verdict = confirm_verdict(per[CONFIRM_VERDICT_REGION]["census_v2"])
+    lines = ["T021 list-contrast check before the global run (verdict on Boso, development evidence; Hikurangi and "
+             "the pooled set described; data before 2019); gate HEAD %s, code %s; seconds %s"
              % (token.head, reg["code_commit"], seconds), "VERDICT: %s" % verdict, "pooled: " + _v2_line(pooled)]
     lines += ["%s: %s" % (r, _v2_line(per[r]["census_v2"])) for r in CONFIRM_REGIONS]
     summary = "\n".join(lines) + "\n"
@@ -1860,6 +2090,11 @@ def summary_text(title, seconds, ev):
         L.append("  control recall by magnitude: %s" % "; ".join(
             "M %s: %d/%d (chance %s, 95%% %s)" % (k, v["hits"], v["events"], v["expected"], v["recall_95"])
             for k, v in qc["by_magnitude"].items()))
+        L.append("  control recall by predicted horizontal displacement (mm, station of rank k = %d): %s" % (
+            DISP_K, "; ".join("%s: %d/%d (chance %s, null sd %s, 95%% %s) %s" % (
+                k, v["hits"], v["events"], v["expected"], v["null_sd"], v["recall_95"],
+                "above chance" if v["above_chance"] else "not above chance")
+                for k, v in (qc.get("by_displacement") or {}).items())))
     if "confirmation" in ev:
         L.append("confirmation (section 19.1): %s" % ev["confirmation"])
     L.append("lists: %s" % "; ".join("%s %d entries %s coverage %.2f %s" % (k, v["entries"], v.get("period"), v["coverage"],
