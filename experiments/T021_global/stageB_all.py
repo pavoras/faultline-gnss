@@ -120,8 +120,9 @@ def plan(design, evaluation=None):
                       lambda: _exists(os.path.join(ROOT, "stageB_bound.json")),
                       ready=lambda: ((bool(evaluation) and os.path.exists(evaluation)
                                       and _exists(os.path.join(ROOT, "stageB_fit.json"))),
-                                     "held: needs --evaluation (a file with survivors_by_tile and quake_control at "
-                                     "its top level) and stageB_fit.json")))
+                                     "held: needs --evaluation (the stage-A results file T021_results.json, "
+                                     "which holds survivors_by_tile and quake_control under evaluation) and "
+                                     "stageB_fit.json")))
     return steps
 
 

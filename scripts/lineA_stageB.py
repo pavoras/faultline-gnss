@@ -170,6 +170,7 @@ UNRELATED_DAYS = 90       # baseline episodes this far from every injection wind
 SCORE_LAGS = lg.PRIMARY_LAGS
 BOOT = 1000
 RIDGE = 1e-3
+HALVINGS = 60             # step halvings per Newton step of the per-tile offset fit (amendment 1)
 TILE_BOOT = 200           # bootstrap draws of a tile's own A50
 DISTURBED_KEPT = 0.95     # a run keeping a smaller share of its unrelated baseline episodes is disturbed
 ZERO_ANCHOR_MM = 8.0      # every zero-amplitude injection shares a run with a nonzero one at least this large
@@ -1650,23 +1651,41 @@ def logit(p):
     return math.log(p / (1.0 - p))
 
 
-def fit_logistic(X, y, offset=None, ridge=RIDGE, iters=100):
+def _penalised_loglik(X, y, off, pen, beta):
+    z = X @ beta + off
+    return float(np.sum(y * z - np.logaddexp(0.0, z)) - 0.5 * np.sum(pen * beta ** 2))
+
+
+def fit_logistic(X, y, offset=None, ridge=RIDGE, iters=100, halving=False):
     """Penalised (ridge on all but the first column) maximum likelihood by Newton steps. Returns (beta,
-    converged)."""
+    converged). With `halving` (used by the per-tile offset fit, amendment 1 of T021), a Newton step that
+    lowers the penalised log-likelihood is halved until it does not; the maximum is the same, but the
+    iteration cannot run away when the start lies where the fitted probabilities are all near 0 or 1.
+    Convergence is judged on the full Newton step."""
     X, y = np.asarray(X, float), np.asarray(y, float)
     off = np.zeros(len(y)) if offset is None else np.asarray(offset, float)
     beta = np.zeros(X.shape[1])
     pen = np.full(X.shape[1], ridge)
     pen[0] = 0.0
+    ll = _penalised_loglik(X, y, off, pen, beta) if halving else None
     for _ in range(iters):
         p = expit(X @ beta + off)
         w = p * (1 - p)
         h = X.T @ (X * w[:, None]) + np.diag(pen) + 1e-10 * np.eye(X.shape[1])
         g = X.T @ (y - p) - pen * beta
         step = np.linalg.solve(h, g)
-        beta = beta + step
         if np.max(np.abs(step)) < 1e-9:
-            return beta, True
+            return beta + step, True
+        if halving:
+            for _ in range(HALVINGS):
+                new = _penalised_loglik(X, y, off, pen, beta + step)
+                if new >= ll - 1e-12 * (1.0 + abs(ll)):     # ascent, up to rounding
+                    break
+                step = step / 2.0
+            else:
+                return beta, False                 # no ascent along the Newton direction
+            ll = new
+        beta = beta + step
     return beta, False
 
 
@@ -1748,6 +1767,37 @@ def curve(scores, outcome, tiles, boot=BOOT, seed=SEED):
             "a90_minus_a50_log2": (float(logit(0.9) / beta[1]) if beta[1] > 0 else None)}
 
 
+def percentile_inf(v, q):
+    """Percentile q (numpy's linear rule) of values that may hold +-inf (draws beyond the ladder); NaN is
+    left out. Where the rule interpolates towards an infinite order statistic with a positive weight, the
+    result is that infinity (numpy returns NaN there, from inf - inf): the interval is unbounded on that
+    side (amendment 1 of T021). Between -inf and +inf the wider side is taken: -inf below the median, +inf
+    from the median up. None if no value is left."""
+    v = np.sort(np.asarray(v, float)[~np.isnan(np.asarray(v, float))])
+    if not len(v):
+        return None
+    h = (len(v) - 1) * q / 100.0
+    lo, hi = int(math.floor(h)), int(math.ceil(h))
+    a, b, frac = float(v[lo]), float(v[hi]), h - math.floor(h)
+    if frac == 0.0 or a == b:
+        return a
+    if np.isinf(a) and np.isinf(b):
+        return a if q < 50 else b
+    if np.isinf(a):
+        return a
+    if np.isinf(b):
+        return b
+    return float(np.percentile(v, q))
+
+
+def mm_of_log2(x):
+    """2**x in mm for a log2 amplitude; None stays None, +inf gives inf and -inf gives 0 (no overflow)."""
+    if x is None or (isinstance(x, float) and math.isnan(x)):
+        return None
+    with np.errstate(over="ignore"):
+        return float(np.exp2(x))
+
+
 def tile_effects(scores, outcome, tiles, beta):
     """Per tile: log2 A50 at the reference cell with slope and configuration effects fixed (offset fit of a
     tile intercept), and a bootstrap over the tile's injections."""
@@ -1770,11 +1820,15 @@ def tile_effects(scores, outcome, tiles, beta):
                         "n": len(rows), "successes": int(y.sum())}
             continue
         off = X[:, 1:] @ beta[1:]
-        a, conv = fit_logistic(np.ones((len(y), 1)), y, offset=off, ridge=0.0)
+        a, conv = fit_logistic(np.ones((len(y), 1)), y, offset=off, ridge=0.0, halving=True)
+        if not conv:
+            # amendment 1: with successes and failures the offset fit has a finite maximum; a fit that still
+            # does not converge gives no number, and the run stops for a decision
+            raise RuntimeError("offset fit of tile %s (%s) did not converge" % (tid, outcome))
         x0 = np.array([0.0] + cell_vector(REFERENCE_CELL))
         val = lambda a0: float((-(a0 + x0 @ beta[1:]) + 0.0) / beta[1]) if beta[1] > 0 else None  # noqa: E731
         rng = _rng(SEED, "tileboot", tid, outcome)
-        bs = []
+        bs, not_conv = [], 0
         for _ in range(TILE_BOOT):
             i = rng.integers(len(y), size=len(y))
             yi = y[i]
@@ -1784,11 +1838,17 @@ def tile_effects(scores, outcome, tiles, beta):
             if yi.sum() == len(yi):
                 bs.append(-np.inf)
                 continue
-            b, _ = fit_logistic(np.ones((len(y), 1)), yi, offset=off[i], ridge=0.0)
+            b, ok = fit_logistic(np.ones((len(y), 1)), yi, offset=off[i], ridge=0.0, halving=True)
+            if not ok:
+                # amendment 1 (open choice, conservative): a draw whose fit does not converge counts as A50
+                # beyond the ladder above, as a draw without success does
+                not_conv += 1
+                bs.append(np.inf)
+                continue
             bs.append(val(b[0]))
         bs = np.array([np.nan if v is None else v for v in bs], float)
         out[tid] = {"log2_A50": val(a[0]), "censored": None, "converged": bool(conv),
-                    "ci90": [float(np.nanpercentile(bs, 5)), float(np.nanpercentile(bs, 95))],
+                    "ci90": [percentile_inf(bs, 5), percentile_inf(bs, 95)], "draws_not_converged": not_conv,
                     "draws": [None if np.isnan(v) else float(v) if np.isinf(v) else round(float(v), 5)
                               for v in bs],
                     "n": len(rows), "successes": int(y.sum())}
@@ -1839,17 +1899,18 @@ def extrapolation(effects, covs, primary, validation, names=COVARIATES):
         pred = float(x @ coef) if np.isfinite(x).all() else None
         if e and e.get("censored"):
             side = e["censored"]
-            cens_val[t] = {"censored": side, "predicted_A50_mm": None if pred is None else 2.0 ** pred,
+            cens_val[t] = {"censored": side, "predicted_A50_mm": mm_of_log2(pred),
                            "same_side": (None if pred is None else bool(pred > hi) if side == "above"
                                          else bool(pred < lo))}
             continue
         meas = e["log2_A50"] if e else None
-        val[t] = {"predicted_A50_mm": None if pred is None else 2.0 ** pred,
-                  "measured_A50_mm": None if meas is None else 2.0 ** meas,
-                  "measured_ci90_mm": None if not e else [2.0 ** e["ci90"][0], 2.0 ** e["ci90"][1]],
+        ci = (e or {}).get("ci90") or [None, None]
+        val[t] = {"predicted_A50_mm": mm_of_log2(pred),
+                  "measured_A50_mm": mm_of_log2(meas),
+                  "measured_ci90_mm": None if not e else [mm_of_log2(ci[0]), mm_of_log2(ci[1])],
                   "log2_error": None if pred is None or meas is None else meas - pred,
-                  "within_measured_ci": (None if pred is None or not e else
-                                         bool(e["ci90"][0] <= pred <= e["ci90"][1]))}
+                  "within_measured_ci": (None if pred is None or not e or None in ci else
+                                         bool(ci[0] <= pred <= ci[1]))}
     errs = [v["log2_error"] for v in val.values() if v["log2_error"] is not None]
     rmse, ci = rmse_interval(errs)
     established = bool(ci is not None and ci[1] < RMSE_LIMIT_LOG2
@@ -2483,13 +2544,25 @@ def survivors_from(evaluation):
     return {str(k): int(v) for k, v in s.items()}
 
 
+def evaluation_of(doc):
+    """The census evaluation inside the stage-A results file: `T021_results.json` holds it under
+    `evaluation` (beside `gate`, `code_commit`, `p_commit` and `seconds`); a bare evaluation (with
+    `survivors_by_tile` at its top level) is taken as it is. Raises if neither layout is found."""
+    if isinstance(doc, dict) and isinstance(doc.get("evaluation"), dict):
+        return doc["evaluation"]
+    if isinstance(doc, dict) and "survivors_by_tile" in doc:
+        return doc
+    raise ValueError("no census evaluation in the evaluation file (neither `evaluation` nor `survivors_by_tile` "
+                     "at its top level)")
+
+
 def cmd_bound(a):
     """Null bound per population from the stage-B fit and the census evaluation of stage A (its
     `survivors_by_tile` and the earthquake-control reading, which gates the bound)."""
     d = load_design(a.design)
     root = a.root or RUN_ROOT
     fit = _load(a.fit or os.path.join(root, "stageB_fit.json"))
-    ev = _load(a.evaluation)
+    ev = evaluation_of(_load(a.evaluation))
     allowed, verdict = bound_gate(ev)
     if not allowed:
         r = {"computed": False, "reason": "earthquake control: %s; the bound is not stated" % verdict}
@@ -2624,7 +2697,8 @@ def parse_args(argv=None):
     p.add_argument("--root")
     p.add_argument("--fit", help="stage-B fit (default <root>/stageB_fit.json)")
     p.add_argument("--evaluation", required=True,
-                   help="stage-A census evaluation JSON (survivors_by_tile and the earthquake-control reading)")
+                   help="stage-A results file T021_results.json (its evaluation: survivors_by_tile and the "
+                        "earthquake-control reading)")
     p = sub.add_parser("response")
     where(p)
     p = sub.add_parser("loading")

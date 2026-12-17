@@ -806,6 +806,109 @@ class TestFit(unittest.TestCase):
         self.assertIsNone(B.rmse_interval([])[0])
 
 
+class TestAmendment1(unittest.TestCase):
+    """T021 amendment 1: the per-tile offset fit no longer runs away, intervals that reach past the ladder are
+    unbounded (inf) rather than NaN, no amplitude overflows, and `bound` reads the stage-A results layout."""
+    beta = np.array([-6.02, 0.76, -0.14, -0.58, -0.23, 0.48, 0.63, 0.46, 0.36])
+
+    def runaway_tile(self, tid="t", successes=2):
+        """Few successes, all at the largest offsets: undamped Newton from 0 overshoots and diverges."""
+        cells = [{"duration": d, "footprint": f, "geometry": "thrust", "season": "winter"}
+                 for d in B.DURATIONS_D for f in B.FOOTPRINTS]
+        rows = [{"tile": tid, "amplitude_mm": a, "cell": c, "occupied": False, "recovered": False}
+                for c in cells for a in (4.0, 8.0, 16.0, 32.0)]
+        off = B.design_matrix(rows)[:, 1:] @ self.beta[1:]
+        for i in np.argsort(off)[-successes:]:
+            rows[i]["recovered"] = True
+        return rows, off
+
+    def test_offset_fit_reaches_the_maximum_where_plain_newton_runs_away(self):
+        rows, off = self.runaway_tile()
+        y = np.array([float(r["recovered"]) for r in rows])
+        one = np.ones((len(y), 1))
+        a_plain, ok_plain = B.fit_logistic(one, y, offset=off, ridge=0.0)
+        self.assertFalse(ok_plain)                              # the failure seen in the T021 fit
+        self.assertGreater(abs(a_plain[0]), 1e6)
+        a, ok = B.fit_logistic(one, y, offset=off, ridge=0.0, halving=True)
+        self.assertTrue(ok)
+        self.assertAlmostEqual(float(np.sum(y - B.expit(a[0] + off))), 0.0, places=8)   # score equation
+        X = B.design_matrix(rows)                                # unchanged where plain Newton converges
+        yy = np.array([float(i % 3 == 0) for i in range(len(rows))])
+        b0, ok0 = B.fit_logistic(X, yy)
+        b1, ok1 = B.fit_logistic(X, yy, halving=True)
+        self.assertTrue(ok0 and ok1)
+        np.testing.assert_allclose(b0, b1, atol=1e-8)
+
+    def test_tile_effects_and_extrapolation_do_not_overflow(self):
+        import warnings
+        rows, _ = self.runaway_tile("v")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")                       # no "invalid value" from inf - inf
+            eff = B.tile_effects(rows, "recovered", ["v"], self.beta)
+        e = eff["v"]
+        self.assertTrue(e["converged"])
+        self.assertEqual(e["draws_not_converged"], 0)
+        self.assertTrue(math.isfinite(e["log2_A50"]) and abs(e["log2_A50"]) < 20)
+        self.assertTrue(math.isfinite(e["ci90"][0]))
+        self.assertEqual(e["ci90"][1], math.inf)                 # many draws without success: unbounded above
+        finite = [d for d in e["draws"] if d is not None and math.isfinite(d)]
+        self.assertLess(max(abs(d) for d in finite), 20)
+        # extrapolation with such a validation tile, and with an interval end far past any float exponent
+        prim = ["p%d" % i for i in range(9)]
+        covs = {t: {"density_per_1e4_km2": 1.0 + i} for i, t in enumerate(prim + ["v", "w"])}
+        effects = {t: {"log2_A50": 3.0 + 0.1 * i, "censored": None, "converged": True, "ci90": [2.0, 4.0]}
+                   for i, t in enumerate(prim)}
+        effects["v"] = e
+        effects["w"] = {"log2_A50": 3.0, "censored": None, "converged": True, "ci90": [-2000.0, 2000.0]}
+        ex = B.extrapolation(effects, covs, prim, ["v", "w"], names=("density_per_1e4_km2",))
+        self.assertEqual(ex["validation"]["v"]["measured_ci90_mm"][1], math.inf)
+        self.assertEqual(ex["validation"]["w"]["measured_ci90_mm"], [0.0, math.inf])
+        self.assertTrue(ex["validation"]["w"]["within_measured_ci"])
+
+    def test_percentile_with_infinite_draws(self):
+        v = [1.0, 2.0, 3.0, 4.0] + [math.inf] * 6 + [float("nan")]
+        self.assertEqual(B.percentile_inf(v, 95), math.inf)
+        self.assertEqual(B.percentile_inf(v, 5), float(np.percentile([1.0, 2.0, 3.0, 4.0], 5 * 9 / 3)))
+        self.assertEqual(B.percentile_inf([-math.inf] * 3 + [1.0, 2.0], 5), -math.inf)
+        self.assertEqual(B.percentile_inf([-math.inf, math.inf], 5), -math.inf)
+        self.assertEqual(B.percentile_inf([-math.inf, math.inf], 95), math.inf)
+        x = np.random.default_rng(1).normal(size=50)
+        for q in (5, 50, 95):
+            self.assertEqual(B.percentile_inf(x, q), float(np.percentile(x, q)))
+        self.assertIsNone(B.percentile_inf([float("nan")], 5))
+        self.assertIsNone(B.mm_of_log2(None))
+        self.assertEqual(B.mm_of_log2(3.0), 8.0)
+        self.assertEqual(B.mm_of_log2(-math.inf), 0.0)
+
+    def test_bound_reads_the_stage_A_results_layout(self):
+        nb = TestNullBound()
+        ev = {"quake_control": {"reading": {"verdict": B.BOUND_CONTROL_PASS}},
+              "survivors_by_tile": {"m1": 4, "m2": 2, "x1": 50}}
+        doc = {"gate": {}, "code_commit": "c", "p_commit": "p", "seconds": {}, "evaluation": ev}
+        self.assertIs(B.evaluation_of(doc), ev)
+        self.assertIs(B.evaluation_of(ev), ev)
+        with self.assertRaises(ValueError):
+            B.evaluation_of({"gate": {}, "seconds": {}})
+        tmp = tempfile.mkdtemp()
+        try:
+            paths = {}
+            for name, obj in (("design", nb.design()), ("fit", nb.fit()), ("results", doc)):
+                paths[name] = os.path.join(tmp, name + ".json")
+                with open(paths[name], "w", encoding="utf-8") as f:
+                    json.dump(obj, f, default=lambda o: o.tolist())
+            with open(os.devnull, "w") as dn, contextlib.redirect_stdout(dn):
+                B.main(["bound", "--design", paths["design"], "--root", tmp, "--fit", paths["fit"],
+                        "--evaluation", paths["results"]])
+            with open(os.path.join(tmp, "stageB_bound.json"), encoding="utf-8") as f:
+                r = json.load(f)
+            self.assertTrue(r["computed"])
+            self.assertEqual(r["control_verdict"], B.BOUND_CONTROL_PASS)
+            self.assertEqual(r["populations"]["10|medium|thrust|4-8"]["n"], 6)
+            self.assertEqual(r["evaluation_sha256"], B.sha256_file(paths["results"]))
+        finally:
+            shutil.rmtree(tmp)
+
+
 class TestNullBound(unittest.TestCase):
     beta = [-6.0, 2.0, 0.5, 1.0, 0.5, 1.0, -0.5, -1.0, 0.2]
 
