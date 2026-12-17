@@ -1,0 +1,175 @@
+{
+ "rule": "band edges moved by 3 degrees, longitude pieces by 0.5 of their width; per density stratum the 2 run tiles first in sha256(seed, id) order",
+ "seed": 20261216,
+ "subset": [
+  "s27_002",
+  "s12_019",
+  "s19_041",
+  "s19_015",
+  "s20_046",
+  "s23_019"
+ ],
+ "table": {
+  "s27_002": {
+   "core": [
+    69.0,
+    75.0,
+    -139.090909,
+    -122.727273
+   ],
+   "ext": [
+    66.5,
+    77.5,
+    -150.641475,
+    -111.176707
+   ],
+   "core_stations": 3,
+   "stations_counted": 16,
+   "station_years": 146.557,
+   "K": 10,
+   "not_blind": [],
+   "run": true,
+   "input_stations": 2259,
+   "passes": [
+    "A",
+    "B"
+   ]
+  },
+  "s12_019": {
+   "core": [
+    -21.0,
+    -15.0,
+    -58.965517,
+    -52.758621
+   ],
+   "ext": [
+    -23.5,
+    -12.5,
+    -61.69162,
+    -50.032518
+   ],
+   "core_stations": 10,
+   "stations_counted": 18,
+   "station_years": 149.881,
+   "K": 10,
+   "not_blind": [],
+   "run": true,
+   "input_stations": 768,
+   "passes": [
+    "A",
+    "B"
+   ]
+  },
+  "s19_041": {
+   "core": [
+    21.0,
+    27.0,
+    86.785714,
+    93.214286
+   ],
+   "ext": [
+    18.5,
+    29.5,
+    83.913325,
+    96.086675
+   ],
+   "core_stations": 59,
+   "stations_counted": 75,
+   "station_years": 311.981,
+   "K": 10,
+   "not_blind": [],
+   "run": true,
+   "input_stations": 961,
+   "passes": [
+    "A",
+    "B"
+   ]
+  },
+  "s19_015": {
+   "core": [
+    21.0,
+    27.0,
+    -80.357143,
+    -73.928571
+   ],
+   "ext": [
+    18.5,
+    29.5,
+    -83.229532,
+    -71.056183
+   ],
+   "core_stations": 20,
+   "stations_counted": 65,
+   "station_years": 536.819,
+   "K": 10,
+   "not_blind": [],
+   "run": true,
+   "input_stations": 5339,
+   "passes": [
+    "A",
+    "B"
+   ]
+  },
+  "s20_046": {
+   "core": [
+    27.0,
+    33.0,
+    135.849057,
+    142.641509
+   ],
+   "ext": [
+    24.5,
+    35.5,
+    132.778239,
+    145.712327
+   ],
+   "core_stations": 6,
+   "stations_counted": 498,
+   "station_years": 8970.467,
+   "K": 90,
+   "not_blind": [
+    "boso",
+    "swjapan"
+   ],
+   "run": true,
+   "input_stations": 2128,
+   "passes": [
+    "A",
+    "B"
+   ]
+  },
+  "s23_019": {
+   "core": [
+    45.0,
+    51.0,
+    -12.857143,
+    -4.285714
+   ],
+   "ext": [
+    42.5,
+    53.5,
+    -17.060075,
+    -0.082782
+   ],
+   "core_stations": 11,
+   "stations_counted": 272,
+   "station_years": 2432.479,
+   "K": 24,
+   "not_blind": [],
+   "run": true,
+   "input_stations": 5134,
+   "passes": [
+    "A",
+    "B"
+   ]
+  }
+ },
+ "lists_sha256": {
+  "s27_002": "8596c951a5042433e6117f78e0902e2d579182e01ef7183411972c3d1a659952",
+  "s12_019": "553bea3ca7335bd5dc54719149bba94162f8960d203a8f13a28fb245cb150c49",
+  "s19_041": "d2025d61bd16beace952c20cc71fd876d1e33b0d5791ef3e9de9f3d7fa37abde",
+  "s19_015": "8c4a121c042543516fb4468067b7dceb94bdb4d6e7c8ad150bf85a88b253de1e",
+  "s20_046": "03e082f707885eda947e3134ffff8643d5e7513a4730c4fa0dee5114738dd932",
+  "s23_019": "50ed89b6e10cf3947f5793a4b853d13db783368ad77cf9aaeef27ee65f0cc67f"
+ }
+}
