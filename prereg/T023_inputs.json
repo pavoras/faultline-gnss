@@ -1,0 +1,472 @@
+{
+ "test": "T023",
+ "written_at_commit": "5081658ba69013fea0e2c7dbf865e45a45e2acd0",
+ "prereg": "prereg/T023_census_followup.md",
+ "prereg_sha256": "ae8b948d20f8fb3e2a5cce36b97e07b4d20fa2592a8da5f67b96bf3b82d6ee08",
+ "code_sha256": {
+  "scripts/lineA_T023.py": "ea1a085685ccf1f783462754646cc24bdb47c269807f99c69b868b26e2b93891",
+  "src/faultline/offsets.py": "c7271a44ea40de4a6908a14ac7277fdce968faa99eb8ba04129d46d217d9e74f"
+ },
+ "module_sha256": {
+  "scripts/lineA_T019.py": "b6ba1b9fa006b36c4db4a78aa6836ea954cfcfad3b0e5df024e7da91da2794d1",
+  "scripts/lineA_T020.py": "f1c8086c0a1920ea10f73f106889820320fd1a8997cf36256d1fd89a2cb0a8d6",
+  "scripts/lineA_T022.py": "bfdfd44e6ec319edecd653cd81e0498c1284166136a9c935a74d6fb726d6a4dd",
+  "scripts/lineA_T023.py": "ea1a085685ccf1f783462754646cc24bdb47c269807f99c69b868b26e2b93891",
+  "scripts/lineA_cache.py": "2646ac9322f23656be6d14006b117e100efb15f41b4a5fa2c8cc075d5cf741f0",
+  "scripts/lineA_equivalence.py": "196e29842fc2ba208f6a7d205d4d62bc25778b1751af8a658b91f19dcc5f840c",
+  "scripts/lineA_global.py": "320f8f64b153e51788f2d966d41183508a4314195585cd307082c1a3488e0ddb",
+  "scripts/lineA_inject_rank.py": "302589636a29b7d8f6d0f43ce4a437e54fbd281084585b8510a4ad1bce38e8e6",
+  "scripts/lineA_network_stage.py": "8946996d65fb8a8224d0bad027255c1792d4fd2d2faa0dacf9db5041ea1b6b21",
+  "scripts/lineA_stageB.py": "9e0a547993b6331c4f014f10064aa79f3bb258122b8b2e82a8c0c183884cc291",
+  "scripts/lineA_station_stage.py": "d0767a1c5ca7feb847f570304103e7dbf9690d6d34e280d4dd896156e851a6c2",
+  "scripts/lineA_tier2.py": "736a02641eed8c9fe3a9700d7fdbbb77cf0d3160b16ec1210245b7ddf6526c8e",
+  "scripts/lineA_tile_network.py": "0ff7650fec5728d0853801e78b2d15932486a783490193f82852c576110f9bd4",
+  "scripts/lineA_tile_rank.py": "7c35338076f4dbe99d3e03969e9aaba0cabb78f184316ac8ddbaaa74c2d5babc",
+  "scripts/lineA_tile_rings.py": "f46768a5830e0cfe6238a8375c1eca38bd1888c2bb6168408be5b99bb0d2468a",
+  "scripts/lineA_tile_station.py": "c4f94edd9b708ee6521bde9cbc05a652562697cd95f9cb871a0ce3bf5e42c31f",
+  "scripts/lineA_tile_statistics.py": "88cda9f504c3a6bc1d5bf76b2d1d3c9b704a62acc39fbdfdac2c33275e15c58c",
+  "src/faultline/__init__.py": "db53ddec8bb272b04653dbf45c2fcb4f37601d7ca94712e85b48b26f716fdb2d",
+  "src/faultline/field_inject.py": "35c964cf62bb03fa19af7424a51801555ab7a6e46dd1a6f0afe69c095e7471bf",
+  "src/faultline/inject.py": "2502d5442601b4147a019ab28b5a92a1874b51aadc34632a2dcd90a2e123900f",
+  "src/faultline/io_ngl.py": "5f3ca379257eaf4792136167f7a6c14d9dd99dbf9e5a82f4c9a754f57958ce6a",
+  "src/faultline/lineb_look.py": "5f572b9a0f938b706afbff31fcb3207e51f518e583d244885a0696b0a1e51e5d",
+  "src/faultline/lineb_power.py": "161d6ff554f008b98d0aa78e3e9a2f6bab507d066ecb9cfc2965f465e5f71d5b",
+  "src/faultline/lock.py": "7f3c433e15a0cb7ba4c546427c1b34dd6bc4d66fe02b207cd13498ae9685f29d",
+  "src/faultline/network_stage.py": "b9180aea4fdd009373bd6768a85e0c0098102590dd03207604302d056432d2ca",
+  "src/faultline/offsets.py": "c7271a44ea40de4a6908a14ac7277fdce968faa99eb8ba04129d46d217d9e74f",
+  "src/faultline/reference.py": "5dbb593b585aa585f7084b20c36bea05b541b2b13df7a52b1c17226ce2168305",
+  "src/faultline/scores.py": "3834fc404a3c3c05f9bd81cc744c70e00237e7a68e707935e10cf54e8431ca9a",
+  "src/faultline/seasonal.py": "f4503270f206bb298773991fbf1b36745ff3bcd87173d1b54353765bd51ae3dd",
+  "src/faultline/sources.py": "f09882924a24f8712c544a9e52502cd9b6526fb92efdc3ac100f0b53d17b06fb",
+  "src/faultline/station_stage.py": "b0602dcf957188b7167b4bad374b1e7b24432cfdc4db04871586b49752c3bf47",
+  "src/faultline/tier2.py": "147ab49178daef38f528ff79fbc97eff04915e4374c5bd21983fe793e6c8b252"
+ },
+ "settings": {
+  "CAMPAIGN_MIN": 3,
+  "CAMPAIGN_Q": 95.0,
+  "CAMPAIGN_SHARE": 0.3,
+  "COMBO_SHARE": 0.5,
+  "EXPLAIN_SHARE": 0.5,
+  "FIT_REACH_D": 365,
+  "GATE_DENSITY": 0.1,
+  "GATE_EFFICIENCY": 0.5,
+  "GATE_INCOHERENCE": 0.1,
+  "GATE_RECURRENCE": 0.1,
+  "HUBER_C": 1.345,
+  "HUBER_MAX_ITER": 50,
+  "HUBER_TOL_MM": 0.0001,
+  "INCOHERENCE_DEG": 90.0,
+  "INCOHERENCE_KM": 50.0,
+  "LOCAL_MIN_DAYS": 10,
+  "LOCAL_SHARE": 0.5,
+  "LOCAL_WINDOW_D": 30,
+  "MAD_SCALE": 1.4826,
+  "MASK_PAD_D": 30,
+  "MIN_SIDE": 90,
+  "MIN_SIDE_SEASONAL": 250,
+  "MIN_SIG_SITES": 3,
+  "NULL_DATES": 100,
+  "NULL_MIN_USABLE_D": 365,
+  "NULL_MIN_VALID": 50,
+  "OUTCOMES": [
+   "explained_strong",
+   "explained_strong_combination",
+   "explained_weak",
+   "not_localised",
+   "not_significant",
+   "below_threshold_after_removals",
+   "untestable",
+   "unexplained"
+  ],
+  "PAIR_EXCEED": 0.95,
+  "PAIR_MIN_SHARE": 0.5,
+  "PAIR_MIN_SITES": 3,
+  "SHIFT_MIN_USABLE": 3,
+  "SHIFT_SHARE": 0.5,
+  "SIGMA_MIN_DATES": 30,
+  "STEP_WIDEN_D": 30,
+  "STRONG_OUTCOMES": [
+   "explained_strong",
+   "explained_strong_combination"
+  ],
+  "X_PRIMARY_MM": 20.0,
+  "X_SECONDARY_MM": 40.0,
+  "YEAR_D": 365.25,
+  "Z_SIG": 3.0,
+  "RING_KM": [
+   1500.0,
+   3000.0
+  ],
+  "RING_MIN": 20,
+  "RING_FALLBACK": 200,
+  "RING_MAX": 50,
+  "SHIFT_MAX_YEARS": 30,
+  "VOLCANO_KM": 30.0,
+  "VOLCANIC_CHECK": true,
+  "EXPOSURE_DRAWS": 2000,
+  "EXPOSURE_MIN_PER_YEAR": 20,
+  "BOOT": 1000,
+  "ARTEFACT_GATE": 0.2,
+  "ARTEFACT_MIN": 5,
+  "STRATA": [
+   "S2",
+   "S3",
+   "S4"
+  ],
+  "PRIMARY_DURATIONS": [
+   3,
+   7
+  ],
+  "X_MM": 20.0,
+  "X2_MM": 40.0,
+  "CUTOFF": 58484,
+  "SECONDARY_DURATIONS": [
+   3,
+   7,
+   14
+  ],
+  "STRICT_CELLS": [
+   [
+    "S3",
+    7
+   ],
+   [
+    "S4",
+    3
+   ],
+   [
+    "S4",
+    14
+   ]
+  ],
+  "COVARIATE_FLAG": 0.05,
+  "EXCLUDED_TILE": "b22_009",
+  "GEOMETRIES": [
+   "thrust",
+   "strike_slip"
+  ],
+  "TASK_TIMEOUT_S": 3600
+ },
+ "files": {
+  "T021_results": {
+   "path": "D:/Faultline/runs/T021_global/T021_results.json",
+   "sha256": "66f3e79ee802bd9454a09170800d465ecd5ff1b6d60de8c0e8443da85ae0eec0"
+  },
+  "T022_fit": {
+   "path": "D:/Faultline/runs/T022/T022_fit.json",
+   "sha256": "5bfec568225f8d50e0d1f6b5f5b9d9353b7a7d2002b4d3db15b644304e810e0e"
+  },
+  "T022_design": {
+   "path": "experiments/T022/design.json",
+   "sha256": "ce4ddf7e222cb681568f2e2a6cdc58ccba87b2d2827281926b8639fe905b6f7b"
+  },
+  "tiles": {
+   "path": "experiments/T021_global/tiles.json",
+   "sha256": "9cef8448a5917dde77e54db9a88ca9971eba309812741ee8b477a4adbe4bbf03"
+  },
+  "quality": {
+   "path": "D:/Faultline/derived/station_quality.csv",
+   "sha256": "2a36119267bc370e4ef1817a805c6eafd8020a240e38c24b42e1759d025e4c89"
+  },
+  "steps": {
+   "path": "D:/Faultline/raw/ngl/meta/steps.txt",
+   "sha256": "562afb1481ab290224b4b157c182d3e51835cd305493e8ad0c4b135580ecefb5"
+  },
+  "comcat": {
+   "path": "D:/Faultline/raw/catalogs/comcat/comcat_M5_19940101_20261212_retr20261212T011518Z.csv",
+   "sha256": "d10f331c1ab22c433d545edd1df43c2c3a1eb10b62abb9c8dd7c1729d0b712e8"
+  },
+  "comcat_meta": {
+   "path": "D:/Faultline/raw/catalogs/comcat/comcat_M5_19940101_20261212_retr20261212T011518Z.json",
+   "sha256": "328ded43f2d6a304e3f5c1ca0233dd4dcd553defe74725014e3f4634bb6a3552"
+  },
+  "gcmt": {
+   "path": "D:/Faultline/raw/catalogs/gcmt/jan76_dec20.ndk",
+   "sha256": "baed5ad29a69b57344c6025b27769b1012858aa6b5c807f984696d573c0f0eb4"
+  },
+  "gvp_volcanoes_pre2019": {
+   "path": "D:/Faultline/raw/gvp/volcanoes_pre2019.csv",
+   "sha256": "3d9776271a454ef931b5476c3846802974b5c93488b091603f022e790944cbc4"
+  },
+  "gvp_eruptions_pre2019": {
+   "path": "D:/Faultline/raw/gvp/eruptions_pre2019.csv",
+   "sha256": "e018c7eca77187c9face53e302529e25a7ea298cad02b4417fd3bba4d6bbf61e"
+  },
+  "gvp_manifest": {
+   "path": "D:/Faultline/raw/gvp/manifest.json",
+   "sha256": "c93a13c96f46f09522bf8de09765f11456b906f3cae3439fbaac96a0d3267cca"
+  },
+  "ngl_manifest": {
+   "path": "D:/Faultline/raw/ngl/manifest.csv",
+   "sha256": "4a7ada165ff7a925b2c097091d85a33290d6a40133087eee293e0cf15ef98296"
+  },
+  "dry_count": {
+   "path": "D:/Faultline/runs/T023/count_r6/count_by_stratum.json",
+   "sha256": "2552076360f205fb6df09fdbb73784cab41b6079a8a75695760abef91fb2f553"
+  },
+  "run_config": {
+   "path": "experiments/T023/config.json",
+   "sha256": "8ef6e19017084d9f08be808c29042146866962fe403b7dae4a74ad079072463f"
+  },
+  "known_boso": {
+   "path": "D:/Faultline/raw/catalogues/T020/boso.csv",
+   "sha256": "1096a65ef5b32feb3568eec901bfb8b7009dc43d18b63689abe149aee17fca03"
+  },
+  "known_cascadia": {
+   "path": "D:/Faultline/raw/catalogues/T018/cascadia.csv",
+   "sha256": "960d98f0a679e82e9626a0ebc7bcd6938079e7d1c25f386c547a0443abbe544e"
+  },
+  "known_guerrero_oaxaca": {
+   "path": "D:/Faultline/raw/catalogues/T020/guerrero_oaxaca.csv",
+   "sha256": "a1e9718b7f3ebd24eca3b0871f5bd4003d0acde03c4491dd6680af1bbea8be60"
+  },
+  "known_hawaii": {
+   "path": "D:/Faultline/raw/catalogues/T018/hawaii.csv",
+   "sha256": "087c2f0f553ab10abbad4cb41172c2573414f10babd70eb72bb236c07371f2fd"
+  },
+  "known_hikurangi": {
+   "path": "D:/Faultline/raw/catalogues/T021/hikurangi.csv",
+   "sha256": "c503fc057c133548f80f18b716ffe0e8aee8cafb1540e23d0e1626cff6946f49"
+  },
+  "known_swjapan": {
+   "path": "D:/Faultline/raw/catalogues/T018/swjapan.csv",
+   "sha256": "19be2b98ece9d6d0373cea27e1ca43aca1b4c2007bc88d82d45a9cca3c6090e7"
+  },
+  "T022_schedule_b04_009": {
+   "path": "D:/Faultline/runs/T022/b04_009/schedule.json",
+   "sha256": "cea91ce66b7c6541d61e2d1027a75453e707b6c4b391bb823e115465617a5f69"
+  },
+  "T022_scores_b04_009": {
+   "path": "D:/Faultline/runs/T022/b04_009/scores.json",
+   "sha256": "36b5d80117514a8ade876925916bbedad4160a10b80f598fb9df2d0221bf52b1"
+  },
+  "T022_schedule_b08_043": {
+   "path": "D:/Faultline/runs/T022/b08_043/schedule.json",
+   "sha256": "606b3d44d1fde721bf4b26c260fefe35010312874ed738413a762ca714a70cd2"
+  },
+  "T022_scores_b08_043": {
+   "path": "D:/Faultline/runs/T022/b08_043/scores.json",
+   "sha256": "d148431ec9cf7bd90edee39343c8524c576d65e70ce201f85dc4906a17d24997"
+  },
+  "T022_schedule_b09_028": {
+   "path": "D:/Faultline/runs/T022/b09_028/schedule.json",
+   "sha256": "ee21c258738b7a016c1aab0815b0b64d57aa50a95fb892a86c86edcb4313ed34"
+  },
+  "T022_scores_b09_028": {
+   "path": "D:/Faultline/runs/T022/b09_028/scores.json",
+   "sha256": "c00e8ca2d853bb0d99bcf886c423dc7aa9f1dd126b6af3d29998ed04ca91ad69"
+  },
+  "T022_schedule_b09_029": {
+   "path": "D:/Faultline/runs/T022/b09_029/schedule.json",
+   "sha256": "18a1c814a620785e19d88604acbbbe3ffa86166cd51a441ced266647682a935a"
+  },
+  "T022_scores_b09_029": {
+   "path": "D:/Faultline/runs/T022/b09_029/scores.json",
+   "sha256": "39efba84f83d7abe00bc0c107cac4070a79b2622de3eb31052f9808eb3874fa9"
+  },
+  "T022_schedule_b09_043": {
+   "path": "D:/Faultline/runs/T022/b09_043/schedule.json",
+   "sha256": "cf6a2089b74bc523b6895839953383ee91e93ff985bbdb9c808676518f0c0175"
+  },
+  "T022_scores_b09_043": {
+   "path": "D:/Faultline/runs/T022/b09_043/scores.json",
+   "sha256": "edc7d51079aab8ea4f600557c0a0756d0da0010f4c0f21ea3252a1bbb2030cad"
+  },
+  "T022_schedule_b11_050": {
+   "path": "D:/Faultline/runs/T022/b11_050/schedule.json",
+   "sha256": "c259cb8308d1e5dde70f3c8978d9829da9aecd4fa1f7bf84caedaa615c090f96"
+  },
+  "T022_scores_b11_050": {
+   "path": "D:/Faultline/runs/T022/b11_050/scores.json",
+   "sha256": "abdf6883542d498d175b7072dec439e4ea63c8bf63e92e774606f6b6d2a4de61"
+  },
+  "T022_schedule_b16_030": {
+   "path": "D:/Faultline/runs/T022/b16_030/schedule.json",
+   "sha256": "cccb90650e1282c9fbf6d49c9a4dbe679157dce795a8cdd41d6f83f5062fc4c9"
+  },
+  "T022_scores_b16_030": {
+   "path": "D:/Faultline/runs/T022/b16_030/scores.json",
+   "sha256": "72957c2e6585f19ee1f798b10e7c9bde371f44025361221af78293114aa6e2ec"
+  },
+  "T022_schedule_b16_036": {
+   "path": "D:/Faultline/runs/T022/b16_036/schedule.json",
+   "sha256": "b0cc0141ac0c1de0450178af00be45f71d851398acd431476b39a1830cddcfb6"
+  },
+  "T022_scores_b16_036": {
+   "path": "D:/Faultline/runs/T022/b16_036/scores.json",
+   "sha256": "f9c3d297cb5deea137602f13a280d6c7064e625220b2330b87cef5cf3cd1b901"
+  },
+  "T022_schedule_b17_019": {
+   "path": "D:/Faultline/runs/T022/b17_019/schedule.json",
+   "sha256": "8ff86888584de90bc9d170066d9f100bed27cf7f7c8a29fc26d004f94997a9a7"
+  },
+  "T022_scores_b17_019": {
+   "path": "D:/Faultline/runs/T022/b17_019/scores.json",
+   "sha256": "ed85b7fae80f1d86831a9b5514cf5c71848e54f1a32165ceee324bee3f6c09eb"
+  },
+  "T022_schedule_b18_012": {
+   "path": "D:/Faultline/runs/T022/b18_012/schedule.json",
+   "sha256": "8458a2c4e2818cf41d04adc0edaada000a50162ebeefa61d906183ef97aed118"
+  },
+  "T022_scores_b18_012": {
+   "path": "D:/Faultline/runs/T022/b18_012/scores.json",
+   "sha256": "8e9abdc339d2fd70fd9bf38aebd3a4321a8be147294eff419b274dc7c03281d4"
+  },
+  "T022_schedule_b18_046": {
+   "path": "D:/Faultline/runs/T022/b18_046/schedule.json",
+   "sha256": "b73a79e17e800a9bff9567b3100fc842ed82c7f27b0591bf59217f0bd2b06945"
+  },
+  "T022_scores_b18_046": {
+   "path": "D:/Faultline/runs/T022/b18_046/scores.json",
+   "sha256": "3db224c196c68ad13bb2da76a7b1689591c565b6c64e413b05480fbdb1765502"
+  },
+  "T022_schedule_b19_025": {
+   "path": "D:/Faultline/runs/T022/b19_025/schedule.json",
+   "sha256": "8d5df9c1bb3544871f73574b4e966068131f495ccfd662e724fc28c52c48522e"
+  },
+  "T022_scores_b19_025": {
+   "path": "D:/Faultline/runs/T022/b19_025/scores.json",
+   "sha256": "618e167de8cfed1ac1f86a2987a54d236e6812e9dbbd3fa64f1a5709af659bf3"
+  },
+  "T022_schedule_b19_041": {
+   "path": "D:/Faultline/runs/T022/b19_041/schedule.json",
+   "sha256": "918c1a0170d0dda36b5771f94423403f693e0c5eded332ae34644cc3052afcb0"
+  },
+  "T022_scores_b19_041": {
+   "path": "D:/Faultline/runs/T022/b19_041/scores.json",
+   "sha256": "f1ab8eec38a29887a747512d7fd2825cc2c4a15a7a40c73608fa3285f4970cf7"
+  },
+  "T022_schedule_b20_010": {
+   "path": "D:/Faultline/runs/T022/b20_010/schedule.json",
+   "sha256": "d99ddb7ac0b7f8f5484d9a67ce3896fced056368f0536de6c342a4fcfc410559"
+  },
+  "T022_scores_b20_010": {
+   "path": "D:/Faultline/runs/T022/b20_010/scores.json",
+   "sha256": "c08e8d69f6b04353e4ba8d525fbaa1b243f4d98e582a7c024861ca9d2c615abf"
+  },
+  "T022_schedule_b20_012": {
+   "path": "D:/Faultline/runs/T022/b20_012/schedule.json",
+   "sha256": "d4b1e43524ad91a39f27f7d2cc7f70c1048fe5c01bbbcd6b45da6b80ae3f363a"
+  },
+  "T022_scores_b20_012": {
+   "path": "D:/Faultline/runs/T022/b20_012/scores.json",
+   "sha256": "592aeb57534db39cc40a5a8b4ab82eb68433f969e26dcb00c340af002af01622"
+  },
+  "T022_schedule_b20_013": {
+   "path": "D:/Faultline/runs/T022/b20_013/schedule.json",
+   "sha256": "c8c97320ada4320b6f20644ff5efe5979677597713bfc49de48da11b40a550b9"
+  },
+  "T022_scores_b20_013": {
+   "path": "D:/Faultline/runs/T022/b20_013/scores.json",
+   "sha256": "7adfd6526922b3abadc7b2c4dda4cd1cd5c6641a4940c0017c85ce3b55064e4e"
+  },
+  "T022_schedule_b21_009": {
+   "path": "D:/Faultline/runs/T022/b21_009/schedule.json",
+   "sha256": "f4cc0c56a3f2cdf346c24093aa47188e13076c692b93628ebffa0d97884f03bb"
+  },
+  "T022_scores_b21_009": {
+   "path": "D:/Faultline/runs/T022/b21_009/scores.json",
+   "sha256": "b0ae0d48aa731808cc7c4a4016ed27d88a7c8fe0cc7aefba681b68c64b26bb9a"
+  },
+  "T022_schedule_b22_008": {
+   "path": "D:/Faultline/runs/T022/b22_008/schedule.json",
+   "sha256": "97d9b1a8d8d09a44b1c7f2cf01c1c6454beef66510b57787b394f9bb17c09486"
+  },
+  "T022_scores_b22_008": {
+   "path": "D:/Faultline/runs/T022/b22_008/scores.json",
+   "sha256": "d9434de467880c495523f46dd1c652cf67848ca7145b9e94a8685daa0f2f6a78"
+  },
+  "T022_schedule_b22_009": {
+   "path": "D:/Faultline/runs/T022/b22_009/schedule.json",
+   "sha256": "00cd61ecb97538fa65fefdb1da8a3c3a29226445747d3ba86a94196ee748c152"
+  },
+  "T022_scores_b22_009": {
+   "path": "D:/Faultline/runs/T022/b22_009/scores.json",
+   "sha256": "aa6b863e1d55f5e6183518864969fee4b27fb28cef57d6bef5ec4622419131d9"
+  },
+  "T022_schedule_b22_010": {
+   "path": "D:/Faultline/runs/T022/b22_010/schedule.json",
+   "sha256": "5e33498d1f20531ce88b9fe3d4a6177bd3f7b43d78f75d7852bd07d264e90325"
+  },
+  "T022_scores_b22_010": {
+   "path": "D:/Faultline/runs/T022/b22_010/scores.json",
+   "sha256": "d923a52576ce343fa01091a84b235825afc5b98221b4451acdbeacb61c5926cf"
+  },
+  "T022_schedule_b22_013": {
+   "path": "D:/Faultline/runs/T022/b22_013/schedule.json",
+   "sha256": "3fa4788cc757a6a328a0dbfad441210a20c13f25364318683bb29336fd7909c4"
+  },
+  "T022_scores_b22_013": {
+   "path": "D:/Faultline/runs/T022/b22_013/scores.json",
+   "sha256": "e3404e0ca61917795aaabe0480f20731ba58826440f12f8a519a5157d4806783"
+  },
+  "T022_schedule_b22_014": {
+   "path": "D:/Faultline/runs/T022/b22_014/schedule.json",
+   "sha256": "84b012b1495dfd7dca53a176b32ed84ce238ee3c1f20ee9f472df17699d7e37c"
+  },
+  "T022_scores_b22_014": {
+   "path": "D:/Faultline/runs/T022/b22_014/scores.json",
+   "sha256": "643aad2cdedc88b1248b13544f04564f8144635dd5d8357c4eaf8539d869025e"
+  },
+  "T022_schedule_b22_026": {
+   "path": "D:/Faultline/runs/T022/b22_026/schedule.json",
+   "sha256": "b2b01531da03bdb58cfc523df2224d1924847b6bf2ffb204d7b4ddd25a0e0033"
+  },
+  "T022_scores_b22_026": {
+   "path": "D:/Faultline/runs/T022/b22_026/scores.json",
+   "sha256": "6067b9b206f58d71de432f51c55c3b1fb82996dd899bb53a9af1d70a0ed1e8f8"
+  },
+  "T022_schedule_b23_012": {
+   "path": "D:/Faultline/runs/T022/b23_012/schedule.json",
+   "sha256": "a6e549a7acb2a74dbc048b408645db1da520b246be546642ae653ff9142f2dab"
+  },
+  "T022_scores_b23_012": {
+   "path": "D:/Faultline/runs/T022/b23_012/scores.json",
+   "sha256": "b78fdbe2b3328494d03c38bdc62d3617ca528b658a63d104b61ce0f3b586ef53"
+  },
+  "T022_schedule_b23_023": {
+   "path": "D:/Faultline/runs/T022/b23_023/schedule.json",
+   "sha256": "701045dfd7e240dee60e2ad240fe06cbcd5b2e40e33c2c43e157522170f83818"
+  },
+  "T022_scores_b23_023": {
+   "path": "D:/Faultline/runs/T022/b23_023/scores.json",
+   "sha256": "6e3b21a0421e57eb471d39345f01ab5fdf4f0229f75105a7c10f5f5fd2c4c0b4"
+  },
+  "T022_schedule_b24_004": {
+   "path": "D:/Faultline/runs/T022/b24_004/schedule.json",
+   "sha256": "955aa0e72469b8c5d4b72210ef04dc3b6952d5db0489c7f4e1e79436dd9db0fc"
+  },
+  "T022_scores_b24_004": {
+   "path": "D:/Faultline/runs/T022/b24_004/scores.json",
+   "sha256": "f15cabc313260b4c6ee6def2f7e1f258e8f2fa230ff4f8a625add97418e813ab"
+  },
+  "T022_schedule_b25_002": {
+   "path": "D:/Faultline/runs/T022/b25_002/schedule.json",
+   "sha256": "531770aa927eb7ad9d04a67a908d26a571a4adb919b8c1231ce5146a7db16e5d"
+  },
+  "T022_scores_b25_002": {
+   "path": "D:/Faultline/runs/T022/b25_002/scores.json",
+   "sha256": "8972ed44b9aa1a4b2d55cbf472be227c067217b728e8466d3e45326eca3e42b4"
+  },
+  "T022_schedule_b26_013": {
+   "path": "D:/Faultline/runs/T022/b26_013/schedule.json",
+   "sha256": "760903b7185e0a6ff740c48bbd972da72867030c7c0f3a3b4c8ad6641c626cff"
+  },
+  "T022_scores_b26_013": {
+   "path": "D:/Faultline/runs/T022/b26_013/scores.json",
+   "sha256": "66109cf9ad3fa53a0cd839ed7a3043b9bc98ca246aaf5141cf47f3035b8ca830"
+  }
+ },
+ "dry_count": {
+  "after_step3": 502,
+  "not_measurable": 195,
+  "after_step4": 33,
+  "after_step4_by_stratum": {
+   "S2": 12,
+   "S3": 11,
+   "S4": 10
+  },
+  "errors": 0
+ },
+ "run_root": "D:/Faultline/runs/T023"
+}
