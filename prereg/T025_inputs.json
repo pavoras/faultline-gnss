@@ -1,0 +1,960 @@
+{
+ "test": "T025",
+ "written_at_commit": "d453a4cfc59e7142d1fe55e83280134d62296eff",
+ "prereg": "prereg/T025_unattributed_followup.md",
+ "prereg_sha256": "044d1069b081ccb7485bd6b928a58889c4f17b81fc822bcf4d618845331f1008",
+ "code_sha256": {
+  "scripts/lineA_T025.py": "e15d0bf77adf65e82d2fa1b448ba4b6fec990ce8b481a44fd9f2a223964287d5",
+  "src/faultline/attribution.py": "0ece81bc8a647ca562af82ba1f288fd1fae2d8ba493ed5533be76adfde37ec79",
+  "scripts/T025_extract_list.py": "e46c39453c2e3edbed4fb7537ec76fafef9b85ea49895358cc8f01b449e7fd1a"
+ },
+ "module_sha256": {
+  "scripts/lineA_T019.py": "b6ba1b9fa006b36c4db4a78aa6836ea954cfcfad3b0e5df024e7da91da2794d1",
+  "scripts/lineA_T020.py": "f1c8086c0a1920ea10f73f106889820320fd1a8997cf36256d1fd89a2cb0a8d6",
+  "scripts/lineA_T022.py": "bfdfd44e6ec319edecd653cd81e0498c1284166136a9c935a74d6fb726d6a4dd",
+  "scripts/lineA_T023.py": "d31b07adc906b474f05eb6f4c1064277967add651b4408868103ca5b4ccd175e",
+  "scripts/lineA_T025.py": "e15d0bf77adf65e82d2fa1b448ba4b6fec990ce8b481a44fd9f2a223964287d5",
+  "scripts/lineA_cache.py": "2646ac9322f23656be6d14006b117e100efb15f41b4a5fa2c8cc075d5cf741f0",
+  "scripts/lineA_equivalence.py": "196e29842fc2ba208f6a7d205d4d62bc25778b1751af8a658b91f19dcc5f840c",
+  "scripts/lineA_global.py": "320f8f64b153e51788f2d966d41183508a4314195585cd307082c1a3488e0ddb",
+  "scripts/lineA_inject_rank.py": "302589636a29b7d8f6d0f43ce4a437e54fbd281084585b8510a4ad1bce38e8e6",
+  "scripts/lineA_network_stage.py": "8946996d65fb8a8224d0bad027255c1792d4fd2d2faa0dacf9db5041ea1b6b21",
+  "scripts/lineA_stageB.py": "9e0a547993b6331c4f014f10064aa79f3bb258122b8b2e82a8c0c183884cc291",
+  "scripts/lineA_station_stage.py": "d0767a1c5ca7feb847f570304103e7dbf9690d6d34e280d4dd896156e851a6c2",
+  "scripts/lineA_tier2.py": "736a02641eed8c9fe3a9700d7fdbbb77cf0d3160b16ec1210245b7ddf6526c8e",
+  "scripts/lineA_tile_network.py": "0ff7650fec5728d0853801e78b2d15932486a783490193f82852c576110f9bd4",
+  "scripts/lineA_tile_rank.py": "7c35338076f4dbe99d3e03969e9aaba0cabb78f184316ac8ddbaaa74c2d5babc",
+  "scripts/lineA_tile_rings.py": "f46768a5830e0cfe6238a8375c1eca38bd1888c2bb6168408be5b99bb0d2468a",
+  "scripts/lineA_tile_station.py": "c4f94edd9b708ee6521bde9cbc05a652562697cd95f9cb871a0ce3bf5e42c31f",
+  "scripts/lineA_tile_statistics.py": "88cda9f504c3a6bc1d5bf76b2d1d3c9b704a62acc39fbdfdac2c33275e15c58c",
+  "src/faultline/__init__.py": "db53ddec8bb272b04653dbf45c2fcb4f37601d7ca94712e85b48b26f716fdb2d",
+  "src/faultline/attribution.py": "0ece81bc8a647ca562af82ba1f288fd1fae2d8ba493ed5533be76adfde37ec79",
+  "src/faultline/field_inject.py": "35c964cf62bb03fa19af7424a51801555ab7a6e46dd1a6f0afe69c095e7471bf",
+  "src/faultline/inject.py": "2502d5442601b4147a019ab28b5a92a1874b51aadc34632a2dcd90a2e123900f",
+  "src/faultline/io_ngl.py": "5f3ca379257eaf4792136167f7a6c14d9dd99dbf9e5a82f4c9a754f57958ce6a",
+  "src/faultline/lineb_look.py": "5f572b9a0f938b706afbff31fcb3207e51f518e583d244885a0696b0a1e51e5d",
+  "src/faultline/lineb_power.py": "161d6ff554f008b98d0aa78e3e9a2f6bab507d066ecb9cfc2965f465e5f71d5b",
+  "src/faultline/lock.py": "7f3c433e15a0cb7ba4c546427c1b34dd6bc4d66fe02b207cd13498ae9685f29d",
+  "src/faultline/network_stage.py": "b9180aea4fdd009373bd6768a85e0c0098102590dd03207604302d056432d2ca",
+  "src/faultline/offsets.py": "c7271a44ea40de4a6908a14ac7277fdce968faa99eb8ba04129d46d217d9e74f",
+  "src/faultline/reference.py": "5dbb593b585aa585f7084b20c36bea05b541b2b13df7a52b1c17226ce2168305",
+  "src/faultline/scores.py": "3834fc404a3c3c05f9bd81cc744c70e00237e7a68e707935e10cf54e8431ca9a",
+  "src/faultline/seasonal.py": "f4503270f206bb298773991fbf1b36745ff3bcd87173d1b54353765bd51ae3dd",
+  "src/faultline/sources.py": "f09882924a24f8712c544a9e52502cd9b6526fb92efdc3ac100f0b53d17b06fb",
+  "src/faultline/station_stage.py": "b0602dcf957188b7167b4bad374b1e7b24432cfdc4db04871586b49752c3bf47",
+  "src/faultline/tier2.py": "147ab49178daef38f528ff79fbc97eff04915e4374c5bd21983fe793e6c8b252"
+ },
+ "settings": {
+  "config": {
+   "_note": "Thresholds of prereg/T025_unattributed_followup.md. Mirrored as constants in src/faultline/attribution.py (a test checks both agree).",
+   "test_id": "T025",
+   "lock": {
+    "lock_mjd": 58484,
+    "last_allowed_day": "2018-12-31",
+    "series_loader": "faultline.lock.load_station_prelock",
+    "date_bounded_requests": "not used (no date-bounded service among the sources in use)",
+    "raw_line_gates": {
+     "steps_txt": "tier2.read_steps under the lock limit, as T023: station, date and code split off; lines dated >= 2019-01-01 skipped; event text never parsed",
+     "igs_site_logs": "blocks of sections 3, 4, 10 with start date >= 2019-01-01 discarded before text is kept; removal dates >= 2019-01-01 replaced by open; coverage from pre-2019 entries only",
+     "second_solutions": "SOPAC .neu: only lines whose decimal-year and year columns are 1980-2018 are parsed; '#' header lines are skipped unread (they hold models fitted on later data)"
+    },
+    "gate_test": "each gate must reject the post-2018 lines of a synthetic test file; a source without a passing test is not used",
+    "second_solution_products": "unmodelled daily positions only; whole-series-fit products (SOPAC Clean, Detrend, Filter and similar; model residuals) and combined series that include JPL excluded",
+    "not_used": [
+     "MIDAS velocities",
+     "NGL model files",
+     "Line B hold-out list",
+     "D:/Faultline/runs/T024/tasks.sqlite",
+     "any earthquake catalogue beyond the T023 binding"
+    ]
+   },
+   "inputs": {
+    "census_json": "D:/Faultline/runs/T023/full/census.json",
+    "census_json_sha256": "4f746654cf05809fbee6ea1f2b3dcea278049db52b1f4ace53dde1dd69e29a01",
+    "x_key": "X=20",
+    "target_outcomes": [
+     "not_localised",
+     "not_significant",
+     "below_threshold_after_removals"
+    ],
+    "target_n": 12,
+    "target_split": {
+     "not_localised": 10,
+     "not_significant": 1,
+     "below_threshold_after_removals": 1
+    },
+    "target_list_sha256": "f5f0e4a0d34825476906b69ae76b7e463c79f889b37e5812f891fa5c73a65e0c",
+    "attributed_outcomes": [
+     "explained_strong",
+     "explained_strong_combination",
+     "explained_weak"
+    ],
+    "attributed_n": 21,
+    "attributed_strong_n": 2,
+    "attributed_list_sha256": "87deb7db2b484dc5cdc6f9fe8eaa0956a6e67e52e195513fa68d0d5e0dc43d45",
+    "list_hash_rule": "SHA-256 of compact UTF-8 JSON of sorted [index, owner tile, first MJD, last MJD] (scripts/T025_extract_list.py)",
+    "extraction_script_sha256": "e46c39453c2e3edbed4fb7537ec76fafef9b85ea49895358cc8f01b449e7fd1a",
+    "t023_calibration_amendment1_json_sha256": "bound in prereg/T025_inputs.json",
+    "t022_design_and_schedules": "bound in prereg/T025_inputs.json",
+    "steps_txt_sha256": "bound in prereg/T025_inputs.json",
+    "t024_pairs_csv_sha256": "fd4989b30fc5ebd70d831617c8984735ad12a9d5931f1641600b683f915d7700",
+    "t024_inventory_json_sha256": "2af6612e61b93e948bcb2da42a9d795ffc6e5aa9e1ddf2c5566c37067745ee8f",
+    "t024_roster_json_sha256": "bound in prereg/T025_inputs.json",
+    "station_quality_csv_sha256": "bound in prereg/T025_inputs.json",
+    "gvp_pre2019_files": "as bound in prereg/T023_inputs.json",
+    "igs_site_logs": "bound in prereg/T025_binding.json after the registered download (manifest with sha256 per file)",
+    "second_solution_files": "bound in prereg/T025_binding.json after the registered download (manifest)",
+    "census_json_check": "full SHA-256 compared; mismatch stops",
+    "coseismic_decided_by": [
+     "coseismic",
+     "coseismic_weak"
+    ],
+    "coseismic_n": 18,
+    "coseismic_list_sha256": "6c0829b998213149d9e3ecbb6fd2829e896ed5a49d344c1564cbbc2a9a3f8464",
+    "binding_before_run": "availability table, item list, label map, download manifests and gated metadata hashed in prereg/T025_binding.json; run refuses to start without them",
+    "extraction_script": "scripts/T025_extract_list.py"
+   },
+   "reproduction": {
+    "d3_hat_tolerance_mm": 0.5,
+    "selection_must_match": true
+   },
+   "explain_rule": {
+    "x_mm": 20.0,
+    "residual_below_mm": 10.0,
+    "residual_share_of_d3_hat_max": 0.5,
+    "missing_third_rank_is_zero": true
+   },
+   "A1_logged_change": {
+    "sources": "IGS site log sections 3 (receiver), 4 (antenna), 10 (local episodic effects), pre-2019 entries",
+    "window": "[mask_start - 90 d, mask_end + 90 d]",
+    "exclude_if_code1_within_days": 2,
+    "action": "add each date to the station step list and re-measure with the T023 estimator; a date inside the (widened) mask drops the station; otherwise the re-measured offset replaces the old one",
+    "evaluable_if_log_covered_deciding_sites_min": 2
+   },
+   "A2_partner": {
+    "partner_radius_m": 5000,
+    "partner_sources": [
+     "T024 roster edges (pairs.csv, <= 5000 m)",
+     "any other NGL station within 5000 m by station_quality.csv coordinates"
+    ],
+    "sigma_from_null_dates_min": 30,
+    "station_specific": {
+     "difference_z_min": 3.0,
+     "partner_projection_share_max": 0.3
+    },
+    "action": "drop station-specific stations at deciding sites",
+    "evaluable_if_deciding_sites_with_partner_min": 1,
+    "partner_choice": "nearest station within 5000 m (station_quality.csv coordinates) with an estimate at the mask"
+   },
+   "A3_neighbour_support": {
+    "neighbour_radius_km": 50.0,
+    "neighbours_exclude_deciding_sites": true,
+    "support": {
+     "projection_share_min": 0.3,
+     "z_min": 2.0
+    },
+    "isolated_if_neighbours_min": 2,
+    "action": "drop isolated deciding sites",
+    "evaluable_if_deciding_sites_with_2_neighbours_min": 2
+   },
+   "A4_common_mode": {
+    "vector": "median (E, N) offset of all non-deciding footprint sites with an estimate",
+    "min_sites": 10,
+    "action": "subtract from every site",
+    "name": "footprint-wide offset, cause unknown"
+   },
+   "A_combination": {
+    "action": "all A1 to A4 removals together; class only if no single check explains"
+   },
+   "A5_rate_change": {
+    "window": "[mask_start - 365, mask_end + 365], pre-2019, component projected on the site offset direction",
+    "models": [
+     "step at the T023 mask (as offsets.station_offset)",
+     "continuous hinge (rate change) at the episode peak date, no step"
+    ],
+    "delta_bic_min": 10.0,
+    "deciding_sites_min": 2,
+    "valid_days_each_side_min": 250,
+    "site_counts_if": "delta BIC >= 10 and > 95th percentile of the same statistic at that site over the item's own T023 null dates (the first 30 in their seeded order; at least 20 valid values)",
+    "station": "per deciding site the station with an estimate and the most valid days in the window",
+    "fit": "ordinary least squares, seasonal terms on, mask days excluded, same nuisance steps; delta BIC = n ln(RSS_step / RSS_hinge)",
+    "null_valid_min": 20
+   },
+   "class_order": [
+    "T_not_reproduced",
+    "A1",
+    "A2",
+    "A3",
+    "A4",
+    "A_combination",
+    "A5_rate_change",
+    "N_station_checks_not_evaluable",
+    "U_unattributed_after_T025"
+   ],
+   "N_rule": "neither A2 nor A3 evaluable",
+   "comparison_sets": {
+    "E_attributed_T023": {
+     "n": 21,
+     "E_cs": {
+      "n": 18,
+      "note": "co-seismic (T023 check 2 strong or weak), real-signal set, about 2 coincidental",
+      "uses": [
+       "fire shares = real-signal mislabel rates (G4, check removal)",
+       "P1 power",
+       "P2 true-positive rate (G5)"
+      ]
+     }
+    },
+    "I_injections": {
+     "source": "T022 thrust and strike-slip injections of S2-S4 selected under T023 (45)",
+     "I_primary": "T023 outcome 4-8 (37)",
+     "I_NL": "T023 outcome not_localised (13), match for 10 of the 12",
+     "I_UX": "T023 outcome unexplained (20)",
+     "report": "each subset separately"
+    },
+    "C_artefacts": {
+     "footprints": "the 33 selected T023 episodes",
+     "C_a": "T022 contamination controls that reach T023 selection",
+     "C_b_scattered_steps": {
+      "stations_per_item": 3,
+      "chosen": "seeded, from footprint stations with data across the mask and its fit windows",
+      "size_mm": [
+       10,
+       15,
+       20,
+       30,
+       40
+      ],
+      "direction": "uniform random per station",
+      "dates_per_footprint": 3
+     },
+     "C_c_clustered_steps": {
+      "stations_per_item": 3,
+      "chosen": "seeded footprint station and its 2 nearest footprint neighbours with data",
+      "direction": "one common random direction",
+      "size_mm": [
+       10,
+       15,
+       20,
+       30,
+       40
+      ],
+      "dates_per_footprint": 3
+     },
+     "C_d_footprint_step": {
+      "applied_to": "every footprint station",
+      "size_mm": [
+       10,
+       15,
+       20,
+       30,
+       40
+      ],
+      "dates_per_footprint": 2
+     },
+     "primary_subset": "pass T023 selection and T023 outcome 4-8"
+    },
+    "R_random_dates": {
+     "footprints": "the 33 selected T023 episodes",
+     "dates_per_footprint": 30,
+     "draw": "T023 usable null window, fit reach not intersecting the episode's, before 2019-01-01",
+     "primary_subset": "pass T023 selection and T023 outcome 4-8",
+     "fallback_subset_if_primary_below_min": "d3_hat >= 10 mm and T023 outcome 4-8"
+    },
+    "seed_rule": "first 16 hex digits of SHA-256 over 'T025|<purpose>|<key>'",
+    "blinding": "items get opaque IDs from a seeded permutation; the set label is not an input of any check; outcomes are written to file before the label map is joined"
+   },
+   "gates": {
+    "survival_share": "U / (U + classes A1-A4, A_combination), over evaluable items; T and N excluded",
+    "N_share_max": 0.5,
+    "G1b_scattered_step_survival_max": 0.2,
+    "G1b_min": 20,
+    "G1a_contamination_controls": "gated as G1b if >= 20 evaluable, else reported",
+    "G1c_clustered_steps": "reported only (what only P2 can catch)",
+    "G1d_footprint_step_A4_removal_min": 0.95,
+    "G2_noise_survival_max": 0.2,
+    "G2_min": 20,
+    "G3_injection_mislabel_max": 0.3,
+    "G3_I_primary_min": 20,
+    "G3_I_NL_min": 10,
+    "G4_real_signal_mislabel_max": 0.3,
+    "G4_E_cs_min": 10,
+    "G5_P1_false_pass_max": 0.05,
+    "G5_P1_sets": [
+     "C_b",
+     "C_c",
+     "R"
+    ],
+    "G5_P2_never_scored_on": [
+     "I",
+     "C"
+    ],
+    "G5_P2_chance_agreement_max": 0.1,
+    "G5_P2_R_min_covered": 10,
+    "G5_P2_true_positive_min": 0.6,
+    "G5_P2_E_cs_min_covered": 5,
+    "failed_means": "not informative (for G5: criterion not usable)",
+    "G5_P1_min_per_set": 20,
+    "G5_P1_rule": "false-pass share <= 0.05 on each of C_b, C_c and R separately",
+    "G3_G4_mislabel_classes": [
+     "A1",
+     "A2",
+     "A3",
+     "A4",
+     "A_combination",
+     "A5"
+    ],
+    "G1d_min_evaluable": 10,
+    "computed_on": "the classes recomputed after check removal"
+   },
+   "P1_source_model": {
+    "fit_sites": "all footprint sites with an estimate, E and N, sigma from the T023 null, after dropping stations removed by A1-A3 in use; no A4 subtraction",
+    "physical_models": [
+     "Okada rectangular dislocation (faultline.sources.okada85_surface): x, y, depth 0.5-30 km, strike, dip, rake, length, width, slip",
+     "Mogi point source: x, y, depth 0.5-30 km, volume change"
+    ],
+    "alternatives": [
+     "M0 zero",
+     "M1 free offsets at the 3 deciding sites only",
+     "M2 one common vector at all sites"
+    ],
+    "optimiser": "scipy.optimize.least_squares, 50 seeded starts per physical model",
+    "delta_bic_min": 10.0,
+    "independent_support": {
+     "non_deciding_sites_min": 2,
+     "predicted_z_min": 3.0,
+     "observed_projection_share_min": 0.5
+    },
+    "reduced_chi2_max": 2.0,
+    "min_sites": 10,
+    "parametrisation": "Okada: centre x, y, depth, strike, dip, length, width nonlinear (width clipped so the top stays below the surface), strike-slip and dip-slip linear (k = 9); Mogi: x, y, depth nonlinear, volume linear (k = 4); M0 k = 0, M1 k = 6, M2 k = 2; BIC = chi2 + k ln(2m)",
+    "max_function_evaluations_per_start": 50
+   },
+   "P2_second_solution": {
+    "independent_means": "different software from GipsyX and a different analysis centre; combined series including JPL excluded",
+    "sources_in_order": [
+     {
+      "name": "SOPAC GAMIT/GLOBK own solution, raw daily positions (GLB_Raw_TrendNeuTimeSeries_sopac_20190727.tar)",
+      "access": "anonymous HTTP; 42,354,176 bytes, Last-Modified 2019-07-28 (probe 2026-12-20); column order and raw status from the product name, checked by the probe command"
+     }
+    ],
+    "excluded_not_independent": [
+     "JPL GipsyX series (same software family and orbits as NGL)",
+     "NGL IGS14/IGS20 alternatives"
+    ],
+    "estimator": "offsets.station_offset with the episode's mask, windows and NGL nuisance steps; no loading or frame correction on either solution for this comparison",
+    "agree": {
+     "projection_share_min": 0.5,
+     "angle_deg_max": 45.0
+    },
+    "disagree_if_projection_share_below": 0.25,
+    "covered_deciding_sites_min": 2,
+    "precedence": "per deciding station the first source in order with coverage; no switching after results",
+    "dropped_by_probe": [
+     "GeoNet Tilde (raw, unmodelled status not established)",
+     "EPN (no anonymous route found)",
+     "EarthScope GAGE (account needed)",
+     "GSI GEONET (registration needed)"
+    ],
+    "station_match": "same 4-character name; a name with more than one series or log is left out"
+   },
+   "eligibility_for_followup_registration": {
+    "requires": [
+     "class U",
+     "gates G1b, G2, G3, G4 passed",
+     "P1 positive and usable",
+     "P2 agreement at >= 2 covered deciding sites, no disagreement, and usable",
+     "after removals of the checks in use: >= 3 sites with z >= 3 and residual d3 >= max(X/2, q95)"
+    ],
+    "then": "adversarial review, then stop point 3; never called a candidate in T025",
+    "terminal_reading_of_U": "16 cells: P1 and P2 each positive, negative, not evaluable or not usable"
+   },
+   "selection_chain_disclosed": {
+    "t021_high_support": 914,
+    "t023_after_step3": 502,
+    "t023_selected": 33,
+    "t023_no_attribution": 12,
+    "t023_null_revisions": 3,
+    "t023_amendments": 1
+   },
+   "run": {
+    "workers": 4,
+    "task_time_limit_s": 3600,
+    "failed_task": "a target counts as N, a control as U, an injection or E item as mislabelled",
+    "user_agent": "faultline-research-client/1.0"
+   },
+   "check_rules": {
+    "independence": "each check computes its removals once on the reproduced field; no iteration, no order",
+    "fires": "its own removal alone meets the explain rule",
+    "A_combination": "union of all A1-A4 removals of the checks in use"
+   },
+   "all_checks_table": "per item and check: evaluable, fired, residual d3; class derived from it, all fired checks reported",
+   "check_removal": {
+    "rule": "a check (A1-A4, A_combination or A5) whose fire share (for A5: class share) exceeds 0.2 on I_primary or on E_cs is removed from the class rule and all classes are recomputed; reported as descriptive only; cannot assign a class, block U or block eligibility",
+    "when": "after all items run, before the label map is joined to the 12",
+    "fire_share": "A1-A4, A_combination: fires among evaluable items; A5: class A5 share under the full rule among items not T or N"
+   }
+  },
+  "attribution": {
+   "A1_CODE1_MATCH_D": 2,
+   "A1_EVAL_SITES": 2,
+   "A1_WINDOW_D": 90,
+   "A2_DIFF_Z": 3.0,
+   "A2_EVAL_SITES": 1,
+   "A2_PARTNER_SHARE_MAX": 0.3,
+   "A2_RADIUS_KM": 5.0,
+   "A2_SIGMA_MIN_DATES": 30,
+   "A3_EVAL_SITES": 2,
+   "A3_MIN_NEIGHBOURS": 2,
+   "A3_RADIUS_KM": 50.0,
+   "A3_SUPPORT_SHARE": 0.3,
+   "A3_SUPPORT_Z": 2.0,
+   "A4_MIN_SITES": 10,
+   "A5_DBIC": 10.0,
+   "A5_MIN_SIDE": 250,
+   "A5_MIN_SITES": 2,
+   "A5_NULL_DATES": 30,
+   "A5_NULL_MIN_VALID": 20,
+   "A5_Q": 95.0,
+   "A5_REACH_D": 365,
+   "ALL_CHECKS": [
+    "A1",
+    "A2",
+    "A3",
+    "A4",
+    "A_comb",
+    "A5"
+   ],
+   "A_CHECKS": [
+    "A1",
+    "A2",
+    "A3",
+    "A4"
+   ],
+   "A_CLASSES": [
+    "A1",
+    "A2",
+    "A3",
+    "A4",
+    "A_comb"
+   ],
+   "CLASS_ORDER": [
+    "T",
+    "A1",
+    "A2",
+    "A3",
+    "A4",
+    "A_comb",
+    "A5",
+    "N",
+    "U"
+   ],
+   "D3_TOL_MM": 0.5,
+   "ELIG_SIG_SITES": 3,
+   "ELIG_Z": 3.0,
+   "EXPLAIN_RESID_MM": 10.0,
+   "G1D_MIN": 10,
+   "G1D_MIN_SHARE": 0.95,
+   "G1_MIN": 20,
+   "G2_MIN": 20,
+   "G3_NL_MIN": 10,
+   "G3_PRIMARY_MIN": 20,
+   "G4_MIN": 10,
+   "G5_P1_MAX": 0.05,
+   "G5_P1_MIN": 20,
+   "G5_P2_CHANCE_MAX": 0.1,
+   "G5_P2_E_MIN": 5,
+   "G5_P2_R_MIN": 10,
+   "G5_P2_TP_MIN": 0.6,
+   "IGS_KIND": "{b'3': 'receiver', b'4': 'antenna', b'10': 'episodic'}",
+   "LOCK_DATE": "2019-01-01",
+   "LOCK_MJD": 58484,
+   "MISLABEL_CLASSES": [
+    "A1",
+    "A2",
+    "A3",
+    "A4",
+    "A_comb",
+    "A5"
+   ],
+   "MISLABEL_MAX": 0.3,
+   "MJD_EPOCH": "1858-11-17",
+   "N_SHARE_MAX": 0.5,
+   "P1_CHI2_MAX": 2.0,
+   "P1_DBIC": 10.0,
+   "P1_DEPTH_KM": [
+    0.5,
+    30.0
+   ],
+   "P1_MAX_NFEV": 50,
+   "P1_MIN_SITES": 10,
+   "P1_STARTS": 50,
+   "P1_SUPPORT_SHARE": 0.5,
+   "P1_SUPPORT_SITES": 2,
+   "P1_SUPPORT_Z": 3.0,
+   "P2_AGREE_DEG": 45.0,
+   "P2_AGREE_SHARE": 0.5,
+   "P2_DISAGREE_SHARE": 0.25,
+   "P2_MIN_SITES": 2,
+   "REMOVAL_SHARE": 0.2,
+   "SURVIVAL_MAX": 0.2,
+   "X_MM": 20.0,
+   "_IGS_ANY_HEAD": "^\\s*\\d+\\.(?:\\d+|x)?\\s",
+   "_IGS_BLOCK": "^\\s*(3|4|10)\\.(\\d+)\\s",
+   "_ISO_DATE": "(\\d{4})-(\\d{2})-(\\d{2})",
+   "_NEU_LATE": "^\\s*\\d{4}\\.\\d+\\s+(\\d{4})\\s",
+   "_NEU_OK": "^\\s*(?:19[89]\\d|20(?:0\\d|1[0-8]))\\.\\d+\\s+((?:19[89]\\d|20(?:0\\d|1[0-8])))\\s+(\\d{1,3})\\s+(-?\\d+\\.\\d+)\\s+(-?\\d+\\.\\d+)\\s+(-?\\d+\\.\\d+)(?:\\s|$)",
+   "IGS_BLOCK_PATTERN": "^\\s*(3|4|10)\\.(\\d+)\\s",
+   "NEU_PATTERN": "^\\s*(?:19[89]\\d|20(?:0\\d|1[0-8]))\\.\\d+\\s+((?:19[89]\\d|20(?:0\\d|1[0-8])))\\s+(\\d{1,3})\\s+(-?\\d+\\.\\d+)\\s+(-?\\d+\\.\\d+)\\s+(-?\\d+\\.\\d+)(?:\\s|$)"
+  },
+  "runner": {
+   "CHECK_D3_MIN": 10.0,
+   "SIZES_MM": [
+    10.0,
+    15.0,
+    20.0,
+    30.0,
+    40.0
+   ],
+   "DATES": {
+    "C_b": 3,
+    "C_c": 3,
+    "C_d": 2,
+    "R": 30
+   },
+   "WORKERS": 4,
+   "TASK_TIMEOUT_S": 3600,
+   "SOPAC_URL": "http://garner.ucsd.edu/pub/timeseries/measures/ats/inputFiles/GLB_Raw_TrendNeuTimeSeries_sopac_20190727.tar",
+   "IGS_LOG_URL": "https://files.igs.org/pub/station/log/"
+  },
+  "T023": {
+   "CAMPAIGN_MIN": 3,
+   "CAMPAIGN_Q": 95.0,
+   "CAMPAIGN_SHARE": 0.3,
+   "COMBO_SHARE": 0.5,
+   "EXPLAIN_SHARE": 0.5,
+   "FIT_REACH_D": 365,
+   "GATE_DENSITY": 0.1,
+   "GATE_EFFICIENCY": 0.5,
+   "GATE_INCOHERENCE": 0.1,
+   "GATE_RECURRENCE": 0.1,
+   "HUBER_C": 1.345,
+   "HUBER_MAX_ITER": 50,
+   "HUBER_TOL_MM": 0.0001,
+   "INCOHERENCE_DEG": 90.0,
+   "INCOHERENCE_KM": 50.0,
+   "LOCAL_MIN_DAYS": 10,
+   "LOCAL_SHARE": 0.5,
+   "LOCAL_WINDOW_D": 30,
+   "MAD_SCALE": 1.4826,
+   "MASK_PAD_D": 30,
+   "MIN_SIDE": 90,
+   "MIN_SIDE_SEASONAL": 250,
+   "MIN_SIG_SITES": 3,
+   "NULL_DATES": 100,
+   "NULL_MIN_USABLE_D": 365,
+   "NULL_MIN_VALID": 50,
+   "OUTCOMES": [
+    "explained_strong",
+    "explained_strong_combination",
+    "explained_weak",
+    "not_localised",
+    "not_significant",
+    "below_threshold_after_removals",
+    "untestable",
+    "unexplained"
+   ],
+   "PAIR_EXCEED": 0.95,
+   "PAIR_MIN_SHARE": 0.5,
+   "PAIR_MIN_SITES": 3,
+   "SHIFT_MIN_USABLE": 3,
+   "SHIFT_SHARE": 0.5,
+   "SIGMA_MIN_DATES": 30,
+   "STEP_WIDEN_D": 30,
+   "STRONG_OUTCOMES": [
+    "explained_strong",
+    "explained_strong_combination"
+   ],
+   "X_PRIMARY_MM": 20.0,
+   "X_SECONDARY_MM": 40.0,
+   "YEAR_D": 365.25,
+   "Z_SIG": 3.0,
+   "RING_KM": [
+    1500.0,
+    3000.0
+   ],
+   "RING_MIN": 20,
+   "RING_FALLBACK": 200,
+   "RING_MAX": 50,
+   "SHIFT_MAX_YEARS": 30,
+   "VOLCANO_KM": 30.0,
+   "VOLCANIC_CHECK": true,
+   "EXPOSURE_DRAWS": 2000,
+   "EXPOSURE_MIN_PER_YEAR": 20,
+   "BOOT": 1000,
+   "ARTEFACT_GATE": 0.2,
+   "ARTEFACT_MIN": 5,
+   "STRATA": [
+    "S2",
+    "S3",
+    "S4"
+   ],
+   "PRIMARY_DURATIONS": [
+    3,
+    7
+   ],
+   "X_MM": 20.0,
+   "X2_MM": 40.0,
+   "CUTOFF": 58484,
+   "SECONDARY_DURATIONS": [
+    3,
+    7,
+    14
+   ],
+   "STRICT_CELLS": [
+    [
+     "S3",
+     7
+    ],
+    [
+     "S4",
+     3
+    ],
+    [
+     "S4",
+     14
+    ]
+   ],
+   "COVARIATE_FLAG": 0.05,
+   "EXCLUDED_TILE": "b22_009",
+   "GEOMETRIES": [
+    "thrust",
+    "strike_slip"
+   ],
+   "TASK_TIMEOUT_S": 3600
+  }
+ },
+ "files": {
+  "T021_results": {
+   "path": "D:/Faultline/runs/T021_global/T021_results.json",
+   "sha256": "66f3e79ee802bd9454a09170800d465ecd5ff1b6d60de8c0e8443da85ae0eec0"
+  },
+  "T022_fit": {
+   "path": "D:/Faultline/runs/T022/T022_fit.json",
+   "sha256": "5bfec568225f8d50e0d1f6b5f5b9d9353b7a7d2002b4d3db15b644304e810e0e"
+  },
+  "T022_design": {
+   "path": "experiments/T022/design.json",
+   "sha256": "ce4ddf7e222cb681568f2e2a6cdc58ccba87b2d2827281926b8639fe905b6f7b"
+  },
+  "tiles": {
+   "path": "experiments/T021_global/tiles.json",
+   "sha256": "9cef8448a5917dde77e54db9a88ca9971eba309812741ee8b477a4adbe4bbf03"
+  },
+  "quality": {
+   "path": "D:/Faultline/derived/station_quality.csv",
+   "sha256": "2a36119267bc370e4ef1817a805c6eafd8020a240e38c24b42e1759d025e4c89"
+  },
+  "steps": {
+   "path": "D:/Faultline/raw/ngl/meta/steps.txt",
+   "sha256": "562afb1481ab290224b4b157c182d3e51835cd305493e8ad0c4b135580ecefb5"
+  },
+  "comcat": {
+   "path": "D:/Faultline/raw/catalogs/comcat/comcat_M5_19940101_20261212_retr20261212T011518Z.csv",
+   "sha256": "d10f331c1ab22c433d545edd1df43c2c3a1eb10b62abb9c8dd7c1729d0b712e8"
+  },
+  "comcat_meta": {
+   "path": "D:/Faultline/raw/catalogs/comcat/comcat_M5_19940101_20261212_retr20261212T011518Z.json",
+   "sha256": "328ded43f2d6a304e3f5c1ca0233dd4dcd553defe74725014e3f4634bb6a3552"
+  },
+  "gcmt": {
+   "path": "D:/Faultline/raw/catalogs/gcmt/jan76_dec20.ndk",
+   "sha256": "baed5ad29a69b57344c6025b27769b1012858aa6b5c807f984696d573c0f0eb4"
+  },
+  "gvp_volcanoes_pre2019": {
+   "path": "D:/Faultline/raw/gvp/volcanoes_pre2019.csv",
+   "sha256": "3d9776271a454ef931b5476c3846802974b5c93488b091603f022e790944cbc4"
+  },
+  "gvp_eruptions_pre2019": {
+   "path": "D:/Faultline/raw/gvp/eruptions_pre2019.csv",
+   "sha256": "e018c7eca77187c9face53e302529e25a7ea298cad02b4417fd3bba4d6bbf61e"
+  },
+  "gvp_manifest": {
+   "path": "D:/Faultline/raw/gvp/manifest.json",
+   "sha256": "c93a13c96f46f09522bf8de09765f11456b906f3cae3439fbaac96a0d3267cca"
+  },
+  "ngl_manifest": {
+   "path": "D:/Faultline/raw/ngl/manifest.csv",
+   "sha256": "4a7ada165ff7a925b2c097091d85a33290d6a40133087eee293e0cf15ef98296"
+  },
+  "dry_count": {
+   "path": "D:/Faultline/runs/T023/count_r6/count_by_stratum.json",
+   "sha256": "2552076360f205fb6df09fdbb73784cab41b6079a8a75695760abef91fb2f553"
+  },
+  "run_config": {
+   "path": "experiments/T023/config.json",
+   "sha256": "8ef6e19017084d9f08be808c29042146866962fe403b7dae4a74ad079072463f"
+  },
+  "known_boso": {
+   "path": "D:/Faultline/raw/catalogues/T020/boso.csv",
+   "sha256": "1096a65ef5b32feb3568eec901bfb8b7009dc43d18b63689abe149aee17fca03"
+  },
+  "known_cascadia": {
+   "path": "D:/Faultline/raw/catalogues/T018/cascadia.csv",
+   "sha256": "960d98f0a679e82e9626a0ebc7bcd6938079e7d1c25f386c547a0443abbe544e"
+  },
+  "known_guerrero_oaxaca": {
+   "path": "D:/Faultline/raw/catalogues/T020/guerrero_oaxaca.csv",
+   "sha256": "a1e9718b7f3ebd24eca3b0871f5bd4003d0acde03c4491dd6680af1bbea8be60"
+  },
+  "known_hawaii": {
+   "path": "D:/Faultline/raw/catalogues/T018/hawaii.csv",
+   "sha256": "087c2f0f553ab10abbad4cb41172c2573414f10babd70eb72bb236c07371f2fd"
+  },
+  "known_hikurangi": {
+   "path": "D:/Faultline/raw/catalogues/T021/hikurangi.csv",
+   "sha256": "c503fc057c133548f80f18b716ffe0e8aee8cafb1540e23d0e1626cff6946f49"
+  },
+  "known_swjapan": {
+   "path": "D:/Faultline/raw/catalogues/T018/swjapan.csv",
+   "sha256": "19be2b98ece9d6d0373cea27e1ca43aca1b4c2007bc88d82d45a9cca3c6090e7"
+  },
+  "T022_schedule_b04_009": {
+   "path": "D:/Faultline/runs/T022/b04_009/schedule.json",
+   "sha256": "cea91ce66b7c6541d61e2d1027a75453e707b6c4b391bb823e115465617a5f69"
+  },
+  "T022_scores_b04_009": {
+   "path": "D:/Faultline/runs/T022/b04_009/scores.json",
+   "sha256": "36b5d80117514a8ade876925916bbedad4160a10b80f598fb9df2d0221bf52b1"
+  },
+  "T022_schedule_b08_043": {
+   "path": "D:/Faultline/runs/T022/b08_043/schedule.json",
+   "sha256": "606b3d44d1fde721bf4b26c260fefe35010312874ed738413a762ca714a70cd2"
+  },
+  "T022_scores_b08_043": {
+   "path": "D:/Faultline/runs/T022/b08_043/scores.json",
+   "sha256": "d148431ec9cf7bd90edee39343c8524c576d65e70ce201f85dc4906a17d24997"
+  },
+  "T022_schedule_b09_028": {
+   "path": "D:/Faultline/runs/T022/b09_028/schedule.json",
+   "sha256": "ee21c258738b7a016c1aab0815b0b64d57aa50a95fb892a86c86edcb4313ed34"
+  },
+  "T022_scores_b09_028": {
+   "path": "D:/Faultline/runs/T022/b09_028/scores.json",
+   "sha256": "c00e8ca2d853bb0d99bcf886c423dc7aa9f1dd126b6af3d29998ed04ca91ad69"
+  },
+  "T022_schedule_b09_029": {
+   "path": "D:/Faultline/runs/T022/b09_029/schedule.json",
+   "sha256": "18a1c814a620785e19d88604acbbbe3ffa86166cd51a441ced266647682a935a"
+  },
+  "T022_scores_b09_029": {
+   "path": "D:/Faultline/runs/T022/b09_029/scores.json",
+   "sha256": "39efba84f83d7abe00bc0c107cac4070a79b2622de3eb31052f9808eb3874fa9"
+  },
+  "T022_schedule_b09_043": {
+   "path": "D:/Faultline/runs/T022/b09_043/schedule.json",
+   "sha256": "cf6a2089b74bc523b6895839953383ee91e93ff985bbdb9c808676518f0c0175"
+  },
+  "T022_scores_b09_043": {
+   "path": "D:/Faultline/runs/T022/b09_043/scores.json",
+   "sha256": "edc7d51079aab8ea4f600557c0a0756d0da0010f4c0f21ea3252a1bbb2030cad"
+  },
+  "T022_schedule_b11_050": {
+   "path": "D:/Faultline/runs/T022/b11_050/schedule.json",
+   "sha256": "c259cb8308d1e5dde70f3c8978d9829da9aecd4fa1f7bf84caedaa615c090f96"
+  },
+  "T022_scores_b11_050": {
+   "path": "D:/Faultline/runs/T022/b11_050/scores.json",
+   "sha256": "abdf6883542d498d175b7072dec439e4ea63c8bf63e92e774606f6b6d2a4de61"
+  },
+  "T022_schedule_b16_030": {
+   "path": "D:/Faultline/runs/T022/b16_030/schedule.json",
+   "sha256": "cccb90650e1282c9fbf6d49c9a4dbe679157dce795a8cdd41d6f83f5062fc4c9"
+  },
+  "T022_scores_b16_030": {
+   "path": "D:/Faultline/runs/T022/b16_030/scores.json",
+   "sha256": "72957c2e6585f19ee1f798b10e7c9bde371f44025361221af78293114aa6e2ec"
+  },
+  "T022_schedule_b16_036": {
+   "path": "D:/Faultline/runs/T022/b16_036/schedule.json",
+   "sha256": "b0cc0141ac0c1de0450178af00be45f71d851398acd431476b39a1830cddcfb6"
+  },
+  "T022_scores_b16_036": {
+   "path": "D:/Faultline/runs/T022/b16_036/scores.json",
+   "sha256": "f9c3d297cb5deea137602f13a280d6c7064e625220b2330b87cef5cf3cd1b901"
+  },
+  "T022_schedule_b17_019": {
+   "path": "D:/Faultline/runs/T022/b17_019/schedule.json",
+   "sha256": "8ff86888584de90bc9d170066d9f100bed27cf7f7c8a29fc26d004f94997a9a7"
+  },
+  "T022_scores_b17_019": {
+   "path": "D:/Faultline/runs/T022/b17_019/scores.json",
+   "sha256": "ed85b7fae80f1d86831a9b5514cf5c71848e54f1a32165ceee324bee3f6c09eb"
+  },
+  "T022_schedule_b18_012": {
+   "path": "D:/Faultline/runs/T022/b18_012/schedule.json",
+   "sha256": "8458a2c4e2818cf41d04adc0edaada000a50162ebeefa61d906183ef97aed118"
+  },
+  "T022_scores_b18_012": {
+   "path": "D:/Faultline/runs/T022/b18_012/scores.json",
+   "sha256": "8e9abdc339d2fd70fd9bf38aebd3a4321a8be147294eff419b274dc7c03281d4"
+  },
+  "T022_schedule_b18_046": {
+   "path": "D:/Faultline/runs/T022/b18_046/schedule.json",
+   "sha256": "b73a79e17e800a9bff9567b3100fc842ed82c7f27b0591bf59217f0bd2b06945"
+  },
+  "T022_scores_b18_046": {
+   "path": "D:/Faultline/runs/T022/b18_046/scores.json",
+   "sha256": "3db224c196c68ad13bb2da76a7b1689591c565b6c64e413b05480fbdb1765502"
+  },
+  "T022_schedule_b19_025": {
+   "path": "D:/Faultline/runs/T022/b19_025/schedule.json",
+   "sha256": "8d5df9c1bb3544871f73574b4e966068131f495ccfd662e724fc28c52c48522e"
+  },
+  "T022_scores_b19_025": {
+   "path": "D:/Faultline/runs/T022/b19_025/scores.json",
+   "sha256": "618e167de8cfed1ac1f86a2987a54d236e6812e9dbbd3fa64f1a5709af659bf3"
+  },
+  "T022_schedule_b19_041": {
+   "path": "D:/Faultline/runs/T022/b19_041/schedule.json",
+   "sha256": "918c1a0170d0dda36b5771f94423403f693e0c5eded332ae34644cc3052afcb0"
+  },
+  "T022_scores_b19_041": {
+   "path": "D:/Faultline/runs/T022/b19_041/scores.json",
+   "sha256": "f1ab8eec38a29887a747512d7fd2825cc2c4a15a7a40c73608fa3285f4970cf7"
+  },
+  "T022_schedule_b20_010": {
+   "path": "D:/Faultline/runs/T022/b20_010/schedule.json",
+   "sha256": "d99ddb7ac0b7f8f5484d9a67ce3896fced056368f0536de6c342a4fcfc410559"
+  },
+  "T022_scores_b20_010": {
+   "path": "D:/Faultline/runs/T022/b20_010/scores.json",
+   "sha256": "c08e8d69f6b04353e4ba8d525fbaa1b243f4d98e582a7c024861ca9d2c615abf"
+  },
+  "T022_schedule_b20_012": {
+   "path": "D:/Faultline/runs/T022/b20_012/schedule.json",
+   "sha256": "d4b1e43524ad91a39f27f7d2cc7f70c1048fe5c01bbbcd6b45da6b80ae3f363a"
+  },
+  "T022_scores_b20_012": {
+   "path": "D:/Faultline/runs/T022/b20_012/scores.json",
+   "sha256": "592aeb57534db39cc40a5a8b4ab82eb68433f969e26dcb00c340af002af01622"
+  },
+  "T022_schedule_b20_013": {
+   "path": "D:/Faultline/runs/T022/b20_013/schedule.json",
+   "sha256": "c8c97320ada4320b6f20644ff5efe5979677597713bfc49de48da11b40a550b9"
+  },
+  "T022_scores_b20_013": {
+   "path": "D:/Faultline/runs/T022/b20_013/scores.json",
+   "sha256": "7adfd6526922b3abadc7b2c4dda4cd1cd5c6641a4940c0017c85ce3b55064e4e"
+  },
+  "T022_schedule_b21_009": {
+   "path": "D:/Faultline/runs/T022/b21_009/schedule.json",
+   "sha256": "f4cc0c56a3f2cdf346c24093aa47188e13076c692b93628ebffa0d97884f03bb"
+  },
+  "T022_scores_b21_009": {
+   "path": "D:/Faultline/runs/T022/b21_009/scores.json",
+   "sha256": "b0ae0d48aa731808cc7c4a4016ed27d88a7c8fe0cc7aefba681b68c64b26bb9a"
+  },
+  "T022_schedule_b22_008": {
+   "path": "D:/Faultline/runs/T022/b22_008/schedule.json",
+   "sha256": "97d9b1a8d8d09a44b1c7f2cf01c1c6454beef66510b57787b394f9bb17c09486"
+  },
+  "T022_scores_b22_008": {
+   "path": "D:/Faultline/runs/T022/b22_008/scores.json",
+   "sha256": "d9434de467880c495523f46dd1c652cf67848ca7145b9e94a8685daa0f2f6a78"
+  },
+  "T022_schedule_b22_009": {
+   "path": "D:/Faultline/runs/T022/b22_009/schedule.json",
+   "sha256": "00cd61ecb97538fa65fefdb1da8a3c3a29226445747d3ba86a94196ee748c152"
+  },
+  "T022_scores_b22_009": {
+   "path": "D:/Faultline/runs/T022/b22_009/scores.json",
+   "sha256": "aa6b863e1d55f5e6183518864969fee4b27fb28cef57d6bef5ec4622419131d9"
+  },
+  "T022_schedule_b22_010": {
+   "path": "D:/Faultline/runs/T022/b22_010/schedule.json",
+   "sha256": "5e33498d1f20531ce88b9fe3d4a6177bd3f7b43d78f75d7852bd07d264e90325"
+  },
+  "T022_scores_b22_010": {
+   "path": "D:/Faultline/runs/T022/b22_010/scores.json",
+   "sha256": "d923a52576ce343fa01091a84b235825afc5b98221b4451acdbeacb61c5926cf"
+  },
+  "T022_schedule_b22_013": {
+   "path": "D:/Faultline/runs/T022/b22_013/schedule.json",
+   "sha256": "3fa4788cc757a6a328a0dbfad441210a20c13f25364318683bb29336fd7909c4"
+  },
+  "T022_scores_b22_013": {
+   "path": "D:/Faultline/runs/T022/b22_013/scores.json",
+   "sha256": "e3404e0ca61917795aaabe0480f20731ba58826440f12f8a519a5157d4806783"
+  },
+  "T022_schedule_b22_014": {
+   "path": "D:/Faultline/runs/T022/b22_014/schedule.json",
+   "sha256": "84b012b1495dfd7dca53a176b32ed84ce238ee3c1f20ee9f472df17699d7e37c"
+  },
+  "T022_scores_b22_014": {
+   "path": "D:/Faultline/runs/T022/b22_014/scores.json",
+   "sha256": "643aad2cdedc88b1248b13544f04564f8144635dd5d8357c4eaf8539d869025e"
+  },
+  "T022_schedule_b22_026": {
+   "path": "D:/Faultline/runs/T022/b22_026/schedule.json",
+   "sha256": "b2b01531da03bdb58cfc523df2224d1924847b6bf2ffb204d7b4ddd25a0e0033"
+  },
+  "T022_scores_b22_026": {
+   "path": "D:/Faultline/runs/T022/b22_026/scores.json",
+   "sha256": "6067b9b206f58d71de432f51c55c3b1fb82996dd899bb53a9af1d70a0ed1e8f8"
+  },
+  "T022_schedule_b23_012": {
+   "path": "D:/Faultline/runs/T022/b23_012/schedule.json",
+   "sha256": "a6e549a7acb2a74dbc048b408645db1da520b246be546642ae653ff9142f2dab"
+  },
+  "T022_scores_b23_012": {
+   "path": "D:/Faultline/runs/T022/b23_012/scores.json",
+   "sha256": "b78fdbe2b3328494d03c38bdc62d3617ca528b658a63d104b61ce0f3b586ef53"
+  },
+  "T022_schedule_b23_023": {
+   "path": "D:/Faultline/runs/T022/b23_023/schedule.json",
+   "sha256": "701045dfd7e240dee60e2ad240fe06cbcd5b2e40e33c2c43e157522170f83818"
+  },
+  "T022_scores_b23_023": {
+   "path": "D:/Faultline/runs/T022/b23_023/scores.json",
+   "sha256": "6e3b21a0421e57eb471d39345f01ab5fdf4f0229f75105a7c10f5f5fd2c4c0b4"
+  },
+  "T022_schedule_b24_004": {
+   "path": "D:/Faultline/runs/T022/b24_004/schedule.json",
+   "sha256": "955aa0e72469b8c5d4b72210ef04dc3b6952d5db0489c7f4e1e79436dd9db0fc"
+  },
+  "T022_scores_b24_004": {
+   "path": "D:/Faultline/runs/T022/b24_004/scores.json",
+   "sha256": "f15cabc313260b4c6ee6def2f7e1f258e8f2fa230ff4f8a625add97418e813ab"
+  },
+  "T022_schedule_b25_002": {
+   "path": "D:/Faultline/runs/T022/b25_002/schedule.json",
+   "sha256": "531770aa927eb7ad9d04a67a908d26a571a4adb919b8c1231ce5146a7db16e5d"
+  },
+  "T022_scores_b25_002": {
+   "path": "D:/Faultline/runs/T022/b25_002/scores.json",
+   "sha256": "8972ed44b9aa1a4b2d55cbf472be227c067217b728e8466d3e45326eca3e42b4"
+  },
+  "T022_schedule_b26_013": {
+   "path": "D:/Faultline/runs/T022/b26_013/schedule.json",
+   "sha256": "760903b7185e0a6ff740c48bbd972da72867030c7c0f3a3b4c8ad6641c626cff"
+  },
+  "T022_scores_b26_013": {
+   "path": "D:/Faultline/runs/T022/b26_013/scores.json",
+   "sha256": "66109cf9ad3fa53a0cd839ed7a3043b9bc98ca246aaf5141cf47f3035b8ca830"
+  },
+  "T023_census": {
+   "path": "D:/Faultline/runs/T023/full/census.json",
+   "sha256": "4f746654cf05809fbee6ea1f2b3dcea278049db52b1f4ace53dde1dd69e29a01"
+  },
+  "T023_calibration_amendment1": {
+   "path": "D:/Faultline/runs/T023/full/calibration_amendment1.json",
+   "sha256": "264c7cb94e24d63543649f2a2c5e8a4c475b5b1da33e958d89264aed5eedbed8"
+  },
+  "T025_config": {
+   "path": "experiments/T025/config.json",
+   "sha256": "45a5e911f5babe9b6f3311f8923a8705b7dc176bec2496a8958492830559dc01"
+  }
+ },
+ "run_root": "D:/Faultline/runs/T025"
+}

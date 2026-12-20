@@ -1,0 +1,350 @@
+{
+  "_note": "Thresholds of prereg/T025_unattributed_followup.md. Mirrored as constants in src/faultline/attribution.py (a test checks both agree).",
+  "test_id": "T025",
+  "lock": {
+    "lock_mjd": 58484,
+    "last_allowed_day": "2018-12-31",
+    "series_loader": "faultline.lock.load_station_prelock",
+    "date_bounded_requests": "not used (no date-bounded service among the sources in use)",
+    "raw_line_gates": {
+      "steps_txt": "tier2.read_steps under the lock limit, as T023: station, date and code split off; lines dated >= 2019-01-01 skipped; event text never parsed",
+      "igs_site_logs": "blocks of sections 3, 4, 10 with start date >= 2019-01-01 discarded before text is kept; removal dates >= 2019-01-01 replaced by open; coverage from pre-2019 entries only",
+      "second_solutions": "SOPAC .neu: only lines whose decimal-year and year columns are 1980-2018 are parsed; '#' header lines are skipped unread (they hold models fitted on later data)"
+    },
+    "gate_test": "each gate must reject the post-2018 lines of a synthetic test file; a source without a passing test is not used",
+    "second_solution_products": "unmodelled daily positions only; whole-series-fit products (SOPAC Clean, Detrend, Filter and similar; model residuals) and combined series that include JPL excluded",
+    "not_used": [
+      "MIDAS velocities",
+      "NGL model files",
+      "Line B hold-out list",
+      "D:/Faultline/runs/T024/tasks.sqlite",
+      "any earthquake catalogue beyond the T023 binding"
+    ]
+  },
+  "inputs": {
+    "census_json": "D:/Faultline/runs/T023/full/census.json",
+    "census_json_sha256": "4f746654cf05809fbee6ea1f2b3dcea278049db52b1f4ace53dde1dd69e29a01",
+    "x_key": "X=20",
+    "target_outcomes": [
+      "not_localised",
+      "not_significant",
+      "below_threshold_after_removals"
+    ],
+    "target_n": 12,
+    "target_split": {
+      "not_localised": 10,
+      "not_significant": 1,
+      "below_threshold_after_removals": 1
+    },
+    "target_list_sha256": "f5f0e4a0d34825476906b69ae76b7e463c79f889b37e5812f891fa5c73a65e0c",
+    "attributed_outcomes": [
+      "explained_strong",
+      "explained_strong_combination",
+      "explained_weak"
+    ],
+    "attributed_n": 21,
+    "attributed_strong_n": 2,
+    "attributed_list_sha256": "87deb7db2b484dc5cdc6f9fe8eaa0956a6e67e52e195513fa68d0d5e0dc43d45",
+    "list_hash_rule": "SHA-256 of compact UTF-8 JSON of sorted [index, owner tile, first MJD, last MJD] (scripts/T025_extract_list.py)",
+    "extraction_script_sha256": "e46c39453c2e3edbed4fb7537ec76fafef9b85ea49895358cc8f01b449e7fd1a",
+    "t023_calibration_amendment1_json_sha256": "bound in prereg/T025_inputs.json",
+    "t022_design_and_schedules": "bound in prereg/T025_inputs.json",
+    "steps_txt_sha256": "bound in prereg/T025_inputs.json",
+    "t024_pairs_csv_sha256": "fd4989b30fc5ebd70d831617c8984735ad12a9d5931f1641600b683f915d7700",
+    "t024_inventory_json_sha256": "2af6612e61b93e948bcb2da42a9d795ffc6e5aa9e1ddf2c5566c37067745ee8f",
+    "t024_roster_json_sha256": "bound in prereg/T025_inputs.json",
+    "station_quality_csv_sha256": "bound in prereg/T025_inputs.json",
+    "gvp_pre2019_files": "as bound in prereg/T023_inputs.json",
+    "igs_site_logs": "bound in prereg/T025_binding.json after the registered download (manifest with sha256 per file)",
+    "second_solution_files": "bound in prereg/T025_binding.json after the registered download (manifest)",
+    "census_json_check": "full SHA-256 compared; mismatch stops",
+    "coseismic_decided_by": [
+      "coseismic",
+      "coseismic_weak"
+    ],
+    "coseismic_n": 18,
+    "coseismic_list_sha256": "6c0829b998213149d9e3ecbb6fd2829e896ed5a49d344c1564cbbc2a9a3f8464",
+    "binding_before_run": "availability table, item list, label map, download manifests and gated metadata hashed in prereg/T025_binding.json; run refuses to start without them",
+    "extraction_script": "scripts/T025_extract_list.py"
+  },
+  "reproduction": {
+    "d3_hat_tolerance_mm": 0.5,
+    "selection_must_match": true
+  },
+  "explain_rule": {
+    "x_mm": 20.0,
+    "residual_below_mm": 10.0,
+    "residual_share_of_d3_hat_max": 0.5,
+    "missing_third_rank_is_zero": true
+  },
+  "A1_logged_change": {
+    "sources": "IGS site log sections 3 (receiver), 4 (antenna), 10 (local episodic effects), pre-2019 entries",
+    "window": "[mask_start - 90 d, mask_end + 90 d]",
+    "exclude_if_code1_within_days": 2,
+    "action": "add each date to the station step list and re-measure with the T023 estimator; a date inside the (widened) mask drops the station; otherwise the re-measured offset replaces the old one",
+    "evaluable_if_log_covered_deciding_sites_min": 2
+  },
+  "A2_partner": {
+    "partner_radius_m": 5000,
+    "partner_sources": [
+      "T024 roster edges (pairs.csv, <= 5000 m)",
+      "any other NGL station within 5000 m by station_quality.csv coordinates"
+    ],
+    "sigma_from_null_dates_min": 30,
+    "station_specific": {
+      "difference_z_min": 3.0,
+      "partner_projection_share_max": 0.3
+    },
+    "action": "drop station-specific stations at deciding sites",
+    "evaluable_if_deciding_sites_with_partner_min": 1,
+    "partner_choice": "nearest station within 5000 m (station_quality.csv coordinates) with an estimate at the mask"
+  },
+  "A3_neighbour_support": {
+    "neighbour_radius_km": 50.0,
+    "neighbours_exclude_deciding_sites": true,
+    "support": {
+      "projection_share_min": 0.3,
+      "z_min": 2.0
+    },
+    "isolated_if_neighbours_min": 2,
+    "action": "drop isolated deciding sites",
+    "evaluable_if_deciding_sites_with_2_neighbours_min": 2
+  },
+  "A4_common_mode": {
+    "vector": "median (E, N) offset of all non-deciding footprint sites with an estimate",
+    "min_sites": 10,
+    "action": "subtract from every site",
+    "name": "footprint-wide offset, cause unknown"
+  },
+  "A_combination": {
+    "action": "all A1 to A4 removals together; class only if no single check explains"
+  },
+  "A5_rate_change": {
+    "window": "[mask_start - 365, mask_end + 365], pre-2019, component projected on the site offset direction",
+    "models": [
+      "step at the T023 mask (as offsets.station_offset)",
+      "continuous hinge (rate change) at the episode peak date, no step"
+    ],
+    "delta_bic_min": 10.0,
+    "deciding_sites_min": 2,
+    "valid_days_each_side_min": 250,
+    "site_counts_if": "delta BIC >= 10 and > 95th percentile of the same statistic at that site over the item's own T023 null dates (the first 30 in their seeded order; at least 20 valid values)",
+    "station": "per deciding site the station with an estimate and the most valid days in the window",
+    "fit": "ordinary least squares, seasonal terms on, mask days excluded, same nuisance steps; delta BIC = n ln(RSS_step / RSS_hinge)",
+    "null_valid_min": 20
+  },
+  "class_order": [
+    "T_not_reproduced",
+    "A1",
+    "A2",
+    "A3",
+    "A4",
+    "A_combination",
+    "A5_rate_change",
+    "N_station_checks_not_evaluable",
+    "U_unattributed_after_T025"
+  ],
+  "N_rule": "neither A2 nor A3 evaluable",
+  "comparison_sets": {
+    "E_attributed_T023": {
+      "n": 21,
+      "E_cs": {
+        "n": 18,
+        "note": "co-seismic (T023 check 2 strong or weak), real-signal set, about 2 coincidental",
+        "uses": [
+          "fire shares = real-signal mislabel rates (G4, check removal)",
+          "P1 power",
+          "P2 true-positive rate (G5)"
+        ]
+      }
+    },
+    "I_injections": {
+      "source": "T022 thrust and strike-slip injections of S2-S4 selected under T023 (45)",
+      "I_primary": "T023 outcome 4-8 (37)",
+      "I_NL": "T023 outcome not_localised (13), match for 10 of the 12",
+      "I_UX": "T023 outcome unexplained (20)",
+      "report": "each subset separately"
+    },
+    "C_artefacts": {
+      "footprints": "the 33 selected T023 episodes",
+      "C_a": "T022 contamination controls that reach T023 selection",
+      "C_b_scattered_steps": {
+        "stations_per_item": 3,
+        "chosen": "seeded, from footprint stations with data across the mask and its fit windows",
+        "size_mm": [
+          10,
+          15,
+          20,
+          30,
+          40
+        ],
+        "direction": "uniform random per station",
+        "dates_per_footprint": 3
+      },
+      "C_c_clustered_steps": {
+        "stations_per_item": 3,
+        "chosen": "seeded footprint station and its 2 nearest footprint neighbours with data",
+        "direction": "one common random direction",
+        "size_mm": [
+          10,
+          15,
+          20,
+          30,
+          40
+        ],
+        "dates_per_footprint": 3
+      },
+      "C_d_footprint_step": {
+        "applied_to": "every footprint station",
+        "size_mm": [
+          10,
+          15,
+          20,
+          30,
+          40
+        ],
+        "dates_per_footprint": 2
+      },
+      "primary_subset": "pass T023 selection and T023 outcome 4-8"
+    },
+    "R_random_dates": {
+      "footprints": "the 33 selected T023 episodes",
+      "dates_per_footprint": 30,
+      "draw": "T023 usable null window, fit reach not intersecting the episode's, before 2019-01-01",
+      "primary_subset": "pass T023 selection and T023 outcome 4-8",
+      "fallback_subset_if_primary_below_min": "d3_hat >= 10 mm and T023 outcome 4-8"
+    },
+    "seed_rule": "first 16 hex digits of SHA-256 over 'T025|<purpose>|<key>'",
+    "blinding": "items get opaque IDs from a seeded permutation; the set label is not an input of any check; outcomes are written to file before the label map is joined"
+  },
+  "gates": {
+    "survival_share": "U / (U + classes A1-A4, A_combination), over evaluable items; T and N excluded",
+    "N_share_max": 0.5,
+    "G1b_scattered_step_survival_max": 0.2,
+    "G1b_min": 20,
+    "G1a_contamination_controls": "gated as G1b if >= 20 evaluable, else reported",
+    "G1c_clustered_steps": "reported only (what only P2 can catch)",
+    "G1d_footprint_step_A4_removal_min": 0.95,
+    "G2_noise_survival_max": 0.2,
+    "G2_min": 20,
+    "G3_injection_mislabel_max": 0.3,
+    "G3_I_primary_min": 20,
+    "G3_I_NL_min": 10,
+    "G4_real_signal_mislabel_max": 0.3,
+    "G4_E_cs_min": 10,
+    "G5_P1_false_pass_max": 0.05,
+    "G5_P1_sets": [
+      "C_b",
+      "C_c",
+      "R"
+    ],
+    "G5_P2_never_scored_on": [
+      "I",
+      "C"
+    ],
+    "G5_P2_chance_agreement_max": 0.1,
+    "G5_P2_R_min_covered": 10,
+    "G5_P2_true_positive_min": 0.6,
+    "G5_P2_E_cs_min_covered": 5,
+    "failed_means": "not informative (for G5: criterion not usable)",
+    "G5_P1_min_per_set": 20,
+    "G5_P1_rule": "false-pass share <= 0.05 on each of C_b, C_c and R separately",
+    "G3_G4_mislabel_classes": [
+      "A1",
+      "A2",
+      "A3",
+      "A4",
+      "A_combination",
+      "A5"
+    ],
+    "G1d_min_evaluable": 10,
+    "computed_on": "the classes recomputed after check removal"
+  },
+  "P1_source_model": {
+    "fit_sites": "all footprint sites with an estimate, E and N, sigma from the T023 null, after dropping stations removed by A1-A3 in use; no A4 subtraction",
+    "physical_models": [
+      "Okada rectangular dislocation (faultline.sources.okada85_surface): x, y, depth 0.5-30 km, strike, dip, rake, length, width, slip",
+      "Mogi point source: x, y, depth 0.5-30 km, volume change"
+    ],
+    "alternatives": [
+      "M0 zero",
+      "M1 free offsets at the 3 deciding sites only",
+      "M2 one common vector at all sites"
+    ],
+    "optimiser": "scipy.optimize.least_squares, 50 seeded starts per physical model",
+    "delta_bic_min": 10.0,
+    "independent_support": {
+      "non_deciding_sites_min": 2,
+      "predicted_z_min": 3.0,
+      "observed_projection_share_min": 0.5
+    },
+    "reduced_chi2_max": 2.0,
+    "min_sites": 10,
+    "parametrisation": "Okada: centre x, y, depth, strike, dip, length, width nonlinear (width clipped so the top stays below the surface), strike-slip and dip-slip linear (k = 9); Mogi: x, y, depth nonlinear, volume linear (k = 4); M0 k = 0, M1 k = 6, M2 k = 2; BIC = chi2 + k ln(2m)",
+    "max_function_evaluations_per_start": 50
+  },
+  "P2_second_solution": {
+    "independent_means": "different software from GipsyX and a different analysis centre; combined series including JPL excluded",
+    "sources_in_order": [
+      {
+        "name": "SOPAC GAMIT/GLOBK own solution, raw daily positions (GLB_Raw_TrendNeuTimeSeries_sopac_20190727.tar)",
+        "access": "anonymous HTTP; 42,354,176 bytes, Last-Modified 2019-07-28 (probe 2026-12-20); column order and raw status from the product name, checked by the probe command"
+      }
+    ],
+    "excluded_not_independent": [
+      "JPL GipsyX series (same software family and orbits as NGL)",
+      "NGL IGS14/IGS20 alternatives"
+    ],
+    "estimator": "offsets.station_offset with the episode's mask, windows and NGL nuisance steps; no loading or frame correction on either solution for this comparison",
+    "agree": {
+      "projection_share_min": 0.5,
+      "angle_deg_max": 45.0
+    },
+    "disagree_if_projection_share_below": 0.25,
+    "covered_deciding_sites_min": 2,
+    "precedence": "per deciding station the first source in order with coverage; no switching after results",
+    "dropped_by_probe": [
+      "GeoNet Tilde (raw, unmodelled status not established)",
+      "EPN (no anonymous route found)",
+      "EarthScope GAGE (account needed)",
+      "GSI GEONET (registration needed)"
+    ],
+    "station_match": "same 4-character name; a name with more than one series or log is left out"
+  },
+  "eligibility_for_followup_registration": {
+    "requires": [
+      "class U",
+      "gates G1b, G2, G3, G4 passed",
+      "P1 positive and usable",
+      "P2 agreement at >= 2 covered deciding sites, no disagreement, and usable",
+      "after removals of the checks in use: >= 3 sites with z >= 3 and residual d3 >= max(X/2, q95)"
+    ],
+    "then": "adversarial review, then stop point 3; never called a candidate in T025",
+    "terminal_reading_of_U": "16 cells: P1 and P2 each positive, negative, not evaluable or not usable"
+  },
+  "selection_chain_disclosed": {
+    "t021_high_support": 914,
+    "t023_after_step3": 502,
+    "t023_selected": 33,
+    "t023_no_attribution": 12,
+    "t023_null_revisions": 3,
+    "t023_amendments": 1
+  },
+  "run": {
+    "workers": 4,
+    "task_time_limit_s": 3600,
+    "failed_task": "a target counts as N, a control as U, an injection or E item as mislabelled",
+    "user_agent": "faultline-research-client/1.0"
+  },
+  "check_rules": {
+    "independence": "each check computes its removals once on the reproduced field; no iteration, no order",
+    "fires": "its own removal alone meets the explain rule",
+    "A_combination": "union of all A1-A4 removals of the checks in use"
+  },
+  "all_checks_table": "per item and check: evaluable, fired, residual d3; class derived from it, all fired checks reported",
+  "check_removal": {
+    "rule": "a check (A1-A4, A_combination or A5) whose fire share (for A5: class share) exceeds 0.2 on I_primary or on E_cs is removed from the class rule and all classes are recomputed; reported as descriptive only; cannot assign a class, block U or block eligibility",
+    "when": "after all items run, before the label map is joined to the 12",
+    "fire_share": "A1-A4, A_combination: fires among evaluable items; A5: class A5 share under the full rule among items not T or N"
+  }
+}
