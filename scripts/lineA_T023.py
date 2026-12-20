@@ -53,6 +53,7 @@ import lineA_tier2 as runner  # noqa: E402
 # ---------------------------------------------------------------------------
 
 PREREG_MD = "prereg/T023_census_followup.md"
+AMEND_MD = "prereg/T023_amendment1.md"
 PREREG_INPUTS = "prereg/T023_inputs.json"
 CODE_FILES = ("scripts/lineA_T023.py", "src/faultline/offsets.py")
 RESULTS_T021 = T22.RESULTS_T021
@@ -822,6 +823,10 @@ def _task_id(task):
                       default=_json_default)
 
 
+# set by `restate`: every task must come from its journal, nothing is computed again
+_JOURNAL_ONLY = {"on": False}
+
+
 def _pool_map(fn, tasks, full, workers=WORKERS, log=None, timeout=TASK_TIMEOUT_S, journal=None,
               failure=_task_failure):
     """Map `fn` over `tasks` in `workers` spawned processes, results in task order.
@@ -852,6 +857,10 @@ def _pool_map(fn, tasks, full, workers=WORKERS, log=None, timeout=TASK_TIMEOUT_S
             out[k] = have[tid]
         else:
             pending.append(k)
+    if _JOURNAL_ONLY["on"] and pending:
+        raise lk.GateError("journal-only mode: %d of %d tasks are not in %s" % (len(pending), n, journal))
+    if not pending:
+        return out
     done = n - len(pending)
     jf = open(journal, "a", encoding="utf-8") if journal else None
 
@@ -1047,6 +1056,28 @@ def presence_ok(scores, row):
     return bool(ok) and len(ok) >= T22.MIN_SITES and all(ok)
 
 
+def presence_failure_rows(tid, design, scores, sched):
+    """Rows of the main thrust and strike-slip injections of runs that failed T022's signal-presence check
+    (or another technical check) on every attempt. T022 left these runs out of its score files; section 6 of
+    the pre-registration counts their injections as misses (amendment 1). They are rows with presence false,
+    so `composite` scores them as misses; T022 did not score their occupancy, so they are kept as unoccupied."""
+    scored = {r["id"] for r in scores["scores"]}
+    out = {}
+    for run_id, run in sorted(sched.items()):
+        if not (scores["runs"].get(run_id) or {}).get("technical_failure"):
+            continue
+        for inj in run["injections"]:
+            if (inj.get("role", run.get("job")) != "main" or (inj.get("cell") or {}).get("geometry") not in GEOMETRIES
+                    or inj["id"] in scored or inj.get("dropped")):
+                continue
+            out[inj["id"]] = {"id": inj["id"], "tile": tid, "stratum": design["tiles"][tid]["stratum"],
+                              "role": "main", "control": None, "cell": inj.get("cell"), "d3_mm": inj.get("d3_mm"),
+                              "d_mm": inj.get("d_mm"), "summer": inj.get("season") == "summer", "occupied": False,
+                              "run_v": None, "high_own": False, "n_sites_data": inj.get("n_sites_data"),
+                              "presence": False, "presence_failure": True, "reached": False}
+    return out
+
+
 def calibration_tasks(design, pop, windows, census, tiles=None, limit=None):
     """(task list, row table) of the injections of S2 to S4 drawn tiles: main thrust and strike-slip rows and
     controls that reached the class."""
@@ -1068,6 +1099,7 @@ def calibration_tasks(design, pop, windows, census, tiles=None, limit=None):
         by_run = collections.defaultdict(list)
         for r in want:
             by_run[r["run_id"]].append(r)
+        rows.update(presence_failure_rows(tid, design, scores, sched))
         for run_id, rs in sorted(by_run.items()):
             run = sched[run_id]
             res_p = os.path.join(p, "results", run_id + ".json")
@@ -1655,6 +1687,76 @@ def cmd_run(a):
     print("T023 written to %s (%.0f s)" % (root, time.time() - t))
 
 
+def restate_token():
+    """Gate of `restate` (amendment 1): the pre-registration, its inputs and the amendment note are committed
+    and pushed, the tree is clean, the pre-registration, settings and every bound input file still match the
+    registered hashes, and the only code file changed since the registration commit is the runner."""
+    for rel in (PREREG_MD, PREREG_INPUTS, AMEND_MD):
+        if not os.path.exists(os.path.join(REPO, rel)):
+            raise lk.GateError("%s does not exist" % rel)
+    reg = _load(os.path.join(REPO, PREREG_INPUTS))
+    token = lk.git_gate(REPO, [PREREG_MD, PREREG_INPUTS, AMEND_MD] + list(CODE_FILES), require_remote=True)
+    if reg.get("prereg_sha256") != lk.sha256_file(os.path.join(REPO, PREREG_MD)):
+        raise lk.GateError("the pre-registration differs from the registered hash")
+    if reg.get("settings") != settings():
+        raise lk.GateError("the settings differ from the registered ones")
+    files = reg.get("files") or {}
+    for k, v in registered_files().items():
+        if files.get(k) != v:
+            raise lk.GateError("registered input %s differs (%s)" % (k, v["path"]))
+    registered_commit = token.commits[PREREG_INPUTS]
+    code, out, err = lk._git(REPO, "diff", "--name-only", registered_commit, token.head, "--", "src", "scripts")
+    if code != 0:
+        raise lk.GateError("git diff failed: %s" % err)
+    changed = sorted(x for x in out.splitlines() if x.strip())
+    if any(x != "scripts/lineA_T023.py" for x in changed):
+        raise lk.GateError("code other than the runner changed since registration: %s" % changed)
+    return token, registered_commit, changed
+
+
+def cmd_restate(a):
+    """Amendment 1: the statements again from the journals of the full run, with the signal-presence failures
+    counted as misses. No task is computed again (journal-only); new files are written beside the old ones."""
+    token, registered_commit, changed = restate_token()
+    root = a.root or os.path.join(RUN_ROOT, "full")
+    for j in ("calibration_journal.jsonl", "exposure_journal.jsonl", "exposure14_journal.jsonl",
+              "census_journal.jsonl", "calibration.json", "T023_results.json"):
+        if not os.path.exists(os.path.join(root, j)):
+            raise lk.GateError("%s missing in %s" % (j, root))
+    _JOURNAL_ONLY["on"] = True
+    t = time.time()
+    design = T22.load_design()
+    st = load_stations()
+    cat, idx, pop, windows = census_selection(design, st)
+    rows = calibrate(design, pop, windows, cat, None, 1, journal=os.path.join(root, "calibration_journal.jsonl"))
+    gates = gates_from(rows)
+    as_run = _load(os.path.join(root, "calibration.json"))["gates"]
+    if gates != as_run:
+        raise lk.GateError("the gates differ from the full run; the census journal does not apply")
+    g = {"recurrence_strong": gates["recurrence_strong"], "incoherence": gates["incoherence"]}
+    decide_again(rows, g)
+    added = sorted(k for k, r in rows.items() if r.get("presence_failure"))
+    write_json(os.path.join(root, "calibration_amendment1.json"), {"gates": gates, "rows": rows})
+    expo = exposure(sorted(pop), PRIMARY_DURATIONS, EXPOSURE_DRAWS, 1,
+                    journal=os.path.join(root, "exposure_journal.jsonl"))
+    expo14 = exposure(sorted(pop), (14,), EXPOSURE_DRAWS, 1, journal=os.path.join(root, "exposure14_journal.jsonl"))
+    tasks = [(i, cat[i], episode_key(cat[i]), None, (X_MM, X2_MM), g) for i in idx]
+    census_out = _pool_map(_follow_task, tasks, True, 1, None, journal=os.path.join(root, "census_journal.jsonl"))
+    ten = set(printed_ten(cat))
+    for r in census_out:
+        r["seen_before_registration"] = r["index"] in ten
+        r["seen_at_count"] = list(r.get("key") or [])[:3] in [list(k) for k in SEEN_AT_COUNT]
+    stm = statements(census_out, pop, expo, rows, expo14)
+    old = os.path.join(root, "T023_results.json")
+    write_json(os.path.join(root, "T023_results_amendment1.json"),
+               {"amendment": AMEND_MD, "gate_head": token.head, "registered_commit": registered_commit,
+                "code_changed_since_registration": changed, "code_sha256": code_hashes(),
+                "presence_failures_added_as_misses": added, "as_run_results_sha256": lk.sha256_file(old),
+                "gates": gates, "statements": stm, "seconds": time.time() - t})
+    print("T023 amendment 1: %d presence failures added as misses; written to %s (%.0f s)"
+          % (len(added), root, time.time() - t))
+
+
 # ---------------------------------------------------------------------------
 # smoke (development tile and two injections; timing and errors only)
 # ---------------------------------------------------------------------------
@@ -1728,6 +1830,8 @@ def parse_args(argv=None):
     s.add_argument("--tile")
     s.add_argument("--n", type=int, default=3)
     s.add_argument("--injection-tile", default="b22_013")
+    rs = sub.add_parser("restate")
+    rs.add_argument("--root")
     i = sub.add_parser("inputs")
     i.add_argument("--out")
     return p.parse_args(argv)
@@ -1735,7 +1839,8 @@ def parse_args(argv=None):
 
 def main(argv=None):
     a = parse_args(argv)
-    {"count": cmd_count, "run": cmd_run, "smoke": cmd_smoke, "inputs": cmd_inputs}[a.cmd](a)
+    {"count": cmd_count, "run": cmd_run, "smoke": cmd_smoke, "inputs": cmd_inputs,
+     "restate": cmd_restate}[a.cmd](a)
 
 
 if __name__ == "__main__":

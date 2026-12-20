@@ -727,5 +727,43 @@ class TestPoolMap(unittest.TestCase):
             shutil.rmtree(d)
 
 
+class TestJournalOnly(unittest.TestCase):
+    def test_journal_only_refuses_missing_tasks_and_runs_nothing(self):
+        d = tempfile.mkdtemp()
+        try:
+            j = os.path.join(d, "journal.jsonl")
+            tasks = [(0, "ok", ("a", 1, 2)), (1, "ok", ("b", 1, 2))]
+            out = T._pool_map(_pool_probe, tasks[:1], None, workers=1, journal=j)
+            with mock.patch.dict(T._JOURNAL_ONLY, {"on": True}):
+                self.assertEqual(T._pool_map(_pool_never, tasks[:1], None, workers=1, journal=j), out)
+                with self.assertRaises(lk.GateError):
+                    T._pool_map(_pool_never, tasks, None, workers=1, journal=j)
+        finally:
+            shutil.rmtree(d)
+
+
+class TestPresenceFailures(unittest.TestCase):
+    def test_failed_runs_give_miss_rows(self):
+        design = {"tiles": {"tx": {"stratum": "S3"}}}
+        inj = lambda i, g, role="main", dropped=False: {"id": i, "role": role, "cell": {"geometry": g, "duration": 7},
+                                                        "d3_mm": 8.0, "season": "winter", "n_sites_data": 9,
+                                                        "dropped": dropped}
+        sched = {"r_ok": {"job": "main", "injections": [inj("a", "thrust")]},
+                 "r_bad": {"job": "main", "injections": [inj("b", "thrust"), inj("c", "mogi"),
+                                                         inj("d", "strike_slip", dropped=True),
+                                                         inj("e", "strike_slip", role="control"),
+                                                         inj("f", "strike_slip")]}}
+        scores = {"scores": [{"id": "a"}], "runs": {"r_ok": {"technical_failure": None},
+                                                     "r_bad": {"technical_failure": "statistic unchanged"}}}
+        rows = T.presence_failure_rows("tx", design, scores, sched)
+        self.assertEqual(sorted(rows), ["b", "f"])
+        for r in rows.values():
+            self.assertFalse(r["presence"])
+            self.assertFalse(r["occupied"])
+            self.assertFalse(r["summer"])
+            self.assertEqual(r["stratum"], "S3")
+            self.assertFalse(T.composite(r, "X=20", "open"))
+
+
 if __name__ == "__main__":
     unittest.main()
