@@ -1704,7 +1704,7 @@ def restate_token():
     for k, v in registered_files().items():
         if files.get(k) != v:
             raise lk.GateError("registered input %s differs (%s)" % (k, v["path"]))
-    registered_commit = token.commits[PREREG_INPUTS]
+    registered_commit = token.prereg_commits[PREREG_INPUTS]
     code, out, err = lk._git(REPO, "diff", "--name-only", registered_commit, token.head, "--", "src", "scripts")
     if code != 0:
         raise lk.GateError("git diff failed: %s" % err)
