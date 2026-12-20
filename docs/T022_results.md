@@ -113,6 +113,7 @@ The limits are A50 values, the amplitude at which half of the injections reach t
 - **Context.** Published slow-slip displacements are a few millimetres per station in Cascadia, and one to a few centimetres at Boso, Hikurangi and Guerrero.
 
 The measured limit belongs to the high-support class, not to the detector's sensitivity. Millimetre signals produce ranked episodes (A50 1.5 to 3 mm), but reach the class half the time only at about 4 to 15 mm. A ranked episode is defined against the paired baseline, so it is not a usable detection on its own. Any change to the class rule would need its own registration and fresh tiles.
+- The expectation registered before the run (A50 near 5 to 10 mm for ramps up to 14 days in the K = 10 strata) held only in part: at 3 days in both strata (S1 7.7 mm, S2 7.6 mm) and at 7 days in S2 (7.0 mm). S1 was above it at 7 days (14.0 mm), and both strata were above it at 14 days (S1 14.8 mm, S2 13.9 mm). (Added 2026-12-20.)
 
 ## Limits
 
