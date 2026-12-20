@@ -79,6 +79,8 @@ OVERLAY_STATIONS = {"C_b": 3, "C_c": 3}
 WORKERS = 4
 TASK_TIMEOUT_S = 3600
 SOPAC_BYTES = 42354176                      # size at the access probe (section 6); another size stops the run
+SOPAC_SHA256 = "c49890a6812a5f85ca657c6a19cfadeaa872e0df94c4a229dac92d92c4a01ce2"   # manifest; another stops it
+SOPAC_OTHER_SHARE_MAX = 0.001               # rows outside the line format above this share of dated rows stop the run
 SMOKE_TILE = "b18_003"
 
 
@@ -177,9 +179,16 @@ def download_sopac(root):
     if not (name in man["files"] and os.path.exists(dest) and lk.sha256_file(dest) == man["files"][name]["sha256"]):
         man["files"][name] = fetch(SOPAC_URL, dest)
     write_json(mpath, man)
-    if man["files"][name]["bytes"] != SOPAC_BYTES:
-        raise lk.GateError("the second-solution archive differs in size from the registered one")
+    check_sopac_archive(dest, man["files"][name])
     return dest
+
+
+def check_sopac_archive(path, entry):
+    """Stop unless the archive has the registered size and SHA-256 (manifest entry and file on disk)."""
+    if entry["bytes"] != SOPAC_BYTES or os.path.getsize(path) != SOPAC_BYTES:
+        raise lk.GateError("the second-solution archive differs in size from the registered one")
+    if entry["sha256"] != SOPAC_SHA256 or lk.sha256_file(path) != SOPAC_SHA256:
+        raise lk.GateError("the second-solution archive differs in SHA-256 from the registered one")
 
 
 def gate_igs_logs(root):
@@ -203,29 +212,73 @@ def gate_igs_logs(root):
     return dict(counts)
 
 
+def sopac_members(tar_path):
+    """Yields (STATION, text) for every raw-series member of the archive (`<4 chars>r.neu`, `.Z` decompressed in
+    memory; nothing is extracted) and counts the members: read, not a raw-series name (left unread), not
+    decodable. The text goes only to the line gate."""
+    counts = collections.Counter()
+
+    def gen():
+        with tarfile.open(tar_path, "r:*") as tf:
+            for m in tf:
+                if not m.isfile():
+                    continue
+                base = os.path.basename(m.name)
+                kind = at.sopac_raw_member(base)
+                if kind is None:
+                    counts["excluded_name"] += 1
+                    continue
+                try:
+                    text = at.sopac_member_bytes(base, tf.extractfile(m).read())
+                except ValueError:
+                    counts["decode_error"] += 1
+                    continue
+                counts["members"] += 1
+                counts["compressed"] += int(kind[1])
+                yield kind[0], text
+    return gen(), counts
+
+
+def sopac_stop_reason(c):
+    """Why the gated second solution is unusable (the run stops), or None. Stops on: no raw-series member read; a
+    member that cannot be decoded; no station with gated rows; rows outside the line format (counter "other")
+    above SOPAC_OTHER_SHARE_MAX of the dated rows (kept + rejected at the lock + other)."""
+    if c.get("members", 0) == 0:
+        return "no raw-series member read"
+    if c.get("decode_error", 0) > 0:
+        return "%d members could not be decoded" % c["decode_error"]
+    if c.get("stations", 0) == 0:
+        return "0 stations with gated rows"
+    rows = c.get("kept", 0) + c.get("rejected_lock", 0) + c.get("other", 0)
+    if c.get("date_order", 0):
+        return "members whose kept dates repeat or decrease: %d" % c["date_order"]
+    if rows == 0 or c.get("other", 0) > SOPAC_OTHER_SHARE_MAX * rows:
+        return "rows outside the line format: %d of %d" % (c.get("other", 0), rows)
+    return None
+
+
 def gate_sopac(root, tar_path):
     """Per-station gated SOPAC series from the tar (members read in memory, never extracted). Writes
-    sopac_gated.pkl {STATION: (mjd, e_mm, n_mm)}; a 4-character name with more than one .neu member is
-    ambiguous and left out. Returns counts."""
+    sopac_gated.pkl {STATION: (mjd, e_mm, n_mm)}; a station with more than one raw-series member is ambiguous
+    and left out. Stops (GateError, nothing written) if `sopac_stop_reason` gives a reason. Returns counts."""
     by = collections.defaultdict(list)
-    counts = collections.Counter()
-    with tarfile.open(tar_path, "r:*") as tf:
-        for m in tf:
-            if not m.isfile() or not m.name.lower().endswith(".neu"):
-                continue
-            base = os.path.basename(m.name)
-            raw = tf.extractfile(m).read()
-            t, e, n, c = at.neu_lines(raw)
-            counts.update(c)
-            counts["members"] += 1
-            if len(t):
-                by[base[:4].upper()].append((t, e, n))
+    gen, counts = sopac_members(tar_path)
+    for name, text in gen:
+        t, e, n, c = at.neu_lines(text)
+        counts.update(c)
+        if not at.neu_date_order_ok(t):
+            counts["date_order"] += 1
+        if len(t):
+            by[name].append((t, e, n))
     out = {k: v[0] for k, v in by.items() if len(v) == 1}
     for t, _, _ in out.values():
         if len(t) and int(t.max()) >= CUTOFF:
             raise lk.GateError("a gated second-solution series reaches the lock")
     counts["ambiguous"] = sum(1 for v in by.values() if len(v) > 1)
     counts["stations"] = len(out)
+    why = sopac_stop_reason(counts)
+    if why:
+        raise lk.GateError("second solution unusable: %s" % why)
     with open(os.path.join(root, "sopac_gated.pkl"), "wb") as f:
         pickle.dump(out, f)
     return dict(counts)
@@ -837,18 +890,21 @@ def attribution_constants():
         if isinstance(v, (bool, int, float, str, tuple)):
             out[k] = v
         elif isinstance(v, re.Pattern):
-            out[k] = v.pattern.decode("ascii")
+            out[k] = v.pattern if isinstance(v.pattern, str) else v.pattern.decode("ascii")
         else:
             out[k] = str(v)
     out["IGS_BLOCK_PATTERN"] = at._IGS_BLOCK.pattern.decode("ascii")
-    out["NEU_PATTERN"] = at._NEU_OK.pattern.decode("ascii")
+    out["NEU_YEAR_PATTERN"] = at._NEU_YEAR.pattern.decode("ascii")
+    out["NEU_ROW_PATTERN"] = at._NEU_ROW.pattern.decode("ascii")
+    out["DECODE_MAX_BYTES"] = at.DECODE_MAX_BYTES
     return out
 
 
 def settings():
     s = {"config": config(), "attribution": attribution_constants(),
          "runner": {"CHECK_D3_MIN": CHECK_D3_MIN, "SIZES_MM": SIZES_MM, "DATES": DATES, "WORKERS": WORKERS,
-                    "TASK_TIMEOUT_S": TASK_TIMEOUT_S, "SOPAC_URL": SOPAC_URL, "IGS_LOG_URL": IGS_LOG_URL},
+                    "TASK_TIMEOUT_S": TASK_TIMEOUT_S, "SOPAC_URL": SOPAC_URL, "IGS_LOG_URL": IGS_LOG_URL,
+                    "SOPAC_OTHER_SHARE_MAX": SOPAC_OTHER_SHARE_MAX},
          "T023": T23.settings()}
     return json.loads(json.dumps(s, default=T23._json_default))
 
@@ -1078,6 +1134,9 @@ def cmd_availability(a):
     os.makedirs(ctx_dir, exist_ok=True)
     key1 = registration_key()
     journal_guard(root, "pass1", key1, pass1_artefacts(root))
+    ok = gate_selftest()
+    if not all(ok.values()):
+        raise lk.GateError("gate self-test failed: %s" % ", ".join(k for k, v in sorted(ok.items()) if not v))
     t0 = time.time()
     n_logs = download_igs_logs(RAW_ROOT)
     tar = download_sopac(RAW_ROOT)
@@ -1214,12 +1273,161 @@ def gate_selftest():
     ok["igs_logs"] = (c == {"kept": 1, "discarded": 2} and blocks[0]["end"] is None
                       and all(b["start"] < at.LOCK_MJD for b in blocks))
     neu = (b"# header with a model fitted on later data 2020.0 1.0\n"
-           b"2018.9973  2018 365  0.0010  0.0020  0.0030  0.001 0.001 0.003 0 0 0\n"
-           b"2019.0014  2019   1  0.0010  0.0020  0.0030  0.001 0.001 0.003 0 0 0\n")
+           b"2018.9986   0.00100   0.00200   0.00300  0.00110  0.00120  0.00450\n"
+           b"2019.0014   0.00100   0.00200   0.00300  0.00110  0.00120  0.00450\n")
     t, e, n, c = at.neu_lines(neu)
-    ok["sopac_neu"] = (len(t) == 1 and int(t[0]) < at.LOCK_MJD and c["rejected_lock"] == 1 and c["header"] == 1
+    ok["sopac_neu"] = (len(t) == 1 and int(t[0]) == at.LOCK_MJD - 1 and c["rejected_lock"] == 1 and c["header"] == 1
                        and abs(e[0] - 2.0) < 1e-9 and abs(n[0] - 1.0) < 1e-9)
+    # the same file as a raw-series archive member, Unix-compressed (.Z; these bytes decode with gzip -dc too)
+    z = bytes.fromhex(NEU_Z_SELFTEST)
+    ok["sopac_neu_Z"] = (at.sopac_member_bytes("abcdr.neu.Z", z) == neu
+                         and at.sopac_member_bytes("abcdr.neu", neu) == neu
+                         and at.sopac_member_bytes("abcdCleanTrend.neu.Z", z) is None
+                         and at.sopac_raw_member("abcdr.neu.Z") == ("ABCD", True))
+    # ... and as the archive in use stores it: a ZIP archive with one deflated entry under the .Z name
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("abcdr.neu", neu)
+    t2_, e2, n2, c2 = at.neu_lines(at.sopac_member_bytes("abcdr.neu.Z", buf.getvalue()))
+    ok["sopac_neu_zip"] = (len(t2_) == 1 and int(t2_[0]) < at.LOCK_MJD and c2["rejected_lock"] == 1
+                           and abs(e2[0] - 2.0) < 1e-9 and abs(n2[0] - 1.0) < 1e-9)
     return ok
+
+
+NEU_Z_SELFTEST = (
+    "1f9d902340a02913864c193920eea4a183064418106dde186403c2cc423a65c88078e306049b3018119201f950060c93"
+    "2e608088915281c918385ce4c881c306889b3052c2880143254e9d267d82c8d97346cf9f3d63f044bad324531a3560b8"
+    "dc9943670c1a37875a3dca346856a2308cfa04ab74ac55a75a7b42950a")
+
+
+def _fmt_list(v, fmt="%.2f"):
+    return "/".join("n/a" if x is None or not np.isfinite(x) else fmt % x for x in v)
+
+
+def probe_sopac(tar):
+    """Format probe of the second solution: counts and aggregates over all raw-series members, through the same
+    member rule, decoder and line gate as the run. No station, value or date of a single row is printed."""
+    gen, c = sopac_members(tar)
+    frac = collections.Counter()
+    years, steps, sig = [], [], []
+    dup = 0
+    names = collections.Counter()
+    for name, text in gen:
+        s = at.neu_format_stats(text)
+        c.update(s["counts"])
+        frac.update(s["frac_digits"])
+        dup += s["dup_dates"]
+        c["date_order"] += int(not s["date_order_ok"])
+        if s["counts"]["kept"]:
+            names[name] += 1
+            years += [s["year_min"], s["year_max"]]
+        if s["step_med"] is not None:
+            steps.append(s["step_med"])
+            sig.append(s["sig_med"])
+    c["stations"] = sum(1 for v in names.values() if v == 1)
+    c["ambiguous"] = sum(1 for v in names.values() if v > 1)
+    dated = c["kept"] + c["rejected_lock"] + c["other"]
+    lines = ["second solution: members %d (compressed %d) excluded by name %d decode errors %d; stations %d "
+             "ambiguous %d" % (c["members"], c["compressed"], c["excluded_name"], c["decode_error"], c["stations"],
+                               c["ambiguous"]),
+             "rows: kept %d rejected_lock %d header %d other %d; kept share of dated rows %.4f, other share %.6f"
+             % (c["kept"], c["rejected_lock"], c["header"], c["other"],
+                c["kept"] / dated if dated else float("nan"), c["other"] / dated if dated else float("nan"))]
+    if c["kept"]:
+        lines.append("kept rows: year range %d-%d; fraction digits of the decimal year %s; rows sharing a date "
+                     "with an earlier row %d; members with repeated or decreasing dates %d"
+                     % (min(years), max(years), ", ".join("%d:%d" % kv for kv in sorted(frac.items())), dup,
+                        c["date_order"]))
+    st = np.asarray(steps, float).reshape(-1, 3)
+    sg = np.asarray(sig, float).reshape(-1, 3)
+    if len(st):
+        mst, msg = np.median(st, axis=0), np.median(sg, axis=0)
+        err = np.errstate(divide="ignore", invalid="ignore")      # ratios of zero changes print as n/a or inf
+        err.__enter__()
+        lines.append("median over members of the median |day-to-day change| of fields 2/3/4 (x1000): %s "
+                     "(members %d); field 4 / mean of fields 2-3: %.2f"
+                     % (_fmt_list(mst), len(st), mst[2] / np.mean(mst[:2])))
+        lines.append("median over members of the median of fields 5/6/7 (x1000): %s; ratio to the change of "
+                     "fields 2/3/4: %s; median over members of the per-member ratio field 4 / fields 2-3 "
+                     "change %.2f" % (_fmt_list(msg), _fmt_list(msg / mst),
+                                      float(np.median(st[:, 2] / st[:, :2].mean(axis=1)))))
+        err.__exit__(None, None, None)
+    else:
+        lines.append("no member with 10 or more one-day steps")
+    why = sopac_stop_reason(c)
+    lines.append("availability stop rule (other share max %.4f): %s" % (SOPAC_OTHER_SHARE_MAX,
+                                                                       "would stop: " + why if why else "passes"))
+    return lines
+
+
+AXES_START_MJD = 55197            # 2010-01-01
+AXES_MAX_STATIONS = 50
+AXES_MIN_PAIRS = 100
+
+
+def _ranks(x):
+    """Average ranks (ties share the mean rank), for a Spearman correlation."""
+    order = np.argsort(x, kind="stable")
+    r = np.empty(len(x), float)
+    r[order] = np.arange(len(x), dtype=float)
+    xs = x[order]
+    i = 0
+    while i < len(xs):
+        j = i
+        while j + 1 < len(xs) and xs[j + 1] == xs[i]:
+            j += 1
+        if j > i:
+            r[order[i:j + 1]] = 0.5 * (i + j)
+        i = j + 1
+    return r
+
+
+def _spearman(a, b):
+    ra, rb = _ranks(np.asarray(a, float)), _ranks(np.asarray(b, float))
+    if ra.std() == 0 or rb.std() == 0:
+        return float("nan")
+    return float(np.corrcoef(ra, rb)[0, 1])
+
+
+def probe_axes(tar, loader=None):
+    """Which NGL component fields 2 and 3 of the second solution follow. For the first AXES_MAX_STATIONS station
+    names (alphabetical) with a single raw-series member and an NGL series, Spearman correlation of the
+    day-to-day changes on common consecutive days from 2010-01-01 to 2018-12-31 (SOPAC through the line gate,
+    NGL through lock.load_station_prelock), at least AXES_MIN_PAIRS pairs. Returns the medians over stations of
+    corr(f2, N), corr(f2, E), corr(f3, N), corr(f3, E) and the station count; nothing per station."""
+    loader = loader or lock.load_station_prelock
+    gen, _ = sopac_members(tar)
+    by = collections.defaultdict(list)
+    for name, text in gen:
+        t, f3, f2, _c = at.neu_lines(text)          # neu_lines returns (mjd, field 3, field 2, counts)
+        if len(t):
+            by[name].append((t, f2, f3))
+    rows = []
+    for name in sorted(k for k, v in by.items() if len(v) == 1):
+        if len(rows) >= AXES_MAX_STATIONS:
+            break
+        try:
+            arr, _m = loader(name, start=AXES_START_MJD)
+        except (FileNotFoundError, OSError):
+            continue
+        t, f2, f3 = by[name][0]
+        sel = t >= AXES_START_MJD
+        t, f2, f3 = t[sel], f2[sel], f3[sel]
+        common, i_s, i_n = np.intersect1d(t, np.asarray(arr["mjd"], np.int64), return_indices=True)
+        if len(common) < 2:
+            continue
+        one = np.diff(common) == 1
+        if one.sum() < AXES_MIN_PAIRS:
+            continue
+        d = {k: np.diff(np.asarray(v, float)[i])[one] for k, v, i in
+             (("f2", f2, i_s), ("f3", f3, i_s), ("N", arr["north"], i_n), ("E", arr["east"], i_n))}
+        rows.append([_spearman(d["f2"], d["N"]), _spearman(d["f2"], d["E"]),
+                     _spearman(d["f3"], d["N"]), _spearman(d["f3"], d["E"])])
+    a = np.asarray(rows, float).reshape(-1, 4)
+    med = [float(np.nanmedian(a[:, k])) if len(a) else float("nan") for k in range(4)]
+    return {"f2_N": med[0], "f2_E": med[1], "f3_N": med[2], "f3_E": med[3], "stations": len(a)}
 
 
 def cmd_probe(a):
@@ -1227,19 +1435,12 @@ def cmd_probe(a):
     print("gate tests: %s" % ", ".join("%s=%s" % (k, "pass" if v else "FAIL") for k, v in sorted(ok.items())))
     tar = os.path.join(RAW_ROOT, "sopac", SOPAC_URL.rsplit("/", 1)[1])
     if os.path.exists(tar):
-        c = collections.Counter()
-        diffs = []
-        with tarfile.open(tar, "r:*") as tf:
-            for m in tf:
-                if m.isfile() and m.name.lower().endswith(".neu"):
-                    t, e, n, cc = at.neu_lines(tf.extractfile(m).read())
-                    c.update(cc)
-                    c["members"] += 1
-                    if len(t) > 10:
-                        diffs.append(float(np.median(np.abs(np.diff(e)))))
-        print("second solution: members %d kept %d rejected_lock %d header %d other %d; median daily |dE| %.2f mm"
-              % (c["members"], c["kept"], c["rejected_lock"], c["header"], c["other"],
-                 float(np.median(diffs)) if diffs else float("nan")))
+        for line in probe_sopac(tar):
+            print(line)
+        ax = probe_axes(tar)
+        print("axes: median Spearman correlation of day-to-day changes with NGL 2010-2018 (stations %d): "
+              "f2~N %.2f f2~E %.2f f3~N %.2f f3~E %.2f" % (ax["stations"], ax["f2_N"], ax["f2_E"], ax["f3_N"],
+                                                           ax["f3_E"]))
     else:
         print("second solution: not downloaded")
     d = os.path.join(RAW_ROOT, "igs_logs")

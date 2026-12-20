@@ -1,11 +1,15 @@
 """Tests of the T025 checks, date gates, class rule, check removal and gates (src/faultline/attribution.py)."""
+import datetime as dt
 import itertools
 import json
 import math
 import os
 import re
+import shutil
+import subprocess
 import sys
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -113,30 +117,331 @@ class TestIgsLogGate(unittest.TestCase):
         self.assertEqual(at.log_change_dates(blocks, mjd("2004-01-01"), mjd("2005-01-01"), []), [])
 
 
+def neu_row(dec, n=0.001, e=-0.002, u=0.003, sig=(0.0011, 0.0012, 0.0045), lead=b""):
+    """A synthetic SOPAC raw row of the observed shape: decimal year, three signed positions (m), three sigmas."""
+    dec = dec.encode() if isinstance(dec, str) else b"%.4f" % dec
+    return lead + dec + b" %9.5f %9.5f %9.5f %8.5f %8.5f %8.5f\n" % ((n, e, u) + tuple(sig))
+
+
+def mid_day(y, doy, digits=4):
+    L = 366 if (y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)) else 365
+    return "%.*f" % (digits, y + (doy - 0.5) / L)
+
+
 class TestNeuGate(unittest.TestCase):
     def test_lines(self):
-        raw = (b"# PBO-like header with model terms fitted to 2024 data\n"
+        raw = (b"# aaaaaaaaa_a : 2024.5\n"
                b"#  offset 2020.5 0.01\n"
-               b"2018.9986  2018 365    0.00100    -0.00200     0.00300   0.0010 0.0010 0.0030 0 0 0\n"
-               b"  2005.0014  2005   1   -0.01000     0.02000    -0.00300   0.0010 0.0010 0.0030\n"
-               b"2019.0014  2019   1    0.00100    -0.00200     0.00300   0.0010 0.0010 0.0030 0 0 0\n"
-               b"2023.5000  2023 182    0.00100    -0.00200     0.00300   0.0010 0.0010 0.0030 0 0 0\n"
-               b"garbage line\n")
+               + neu_row(mid_day(2018, 365))                                   # last day of 2018: kept
+               + neu_row(mid_day(2005, 1), n=-0.01, e=0.02, lead=b"   ")
+               + neu_row(mid_day(2019, 1))                                     # first day of 2019: rejected
+               + neu_row("2023.5000")
+               + b"2019.0014 not a row at all\n"                               # rejected on the year alone
+               + b"2010.0014  2010   1    0.00100    -0.00200     0.00300   0.0010 0.0010 0.0030 0 0 0\n"
+               + b"2010.0014 0.00100 -0.00200 0.00300 0.0010 0.0010\n"         # six fields
+               + b"2010.0014 0.00100 -0.00200 0.00300 0.0010 0.0010 0.0010 0.1\n"  # eight fields
+               + b"2010.0014 0.00100 -0.00200 0.00300 -0.0010 0.0010 0.0010\n"  # negative sigma
+               + neu_row("1975.5000")
+               + b"garbage line\n\n")
         t, e, n, c = at.neu_lines(raw)
-        self.assertEqual(c["kept"], 2)
-        self.assertEqual(c["rejected_lock"], 2)
-        self.assertEqual(c["header"], 2)
-        self.assertEqual(c["other"], 1)
+        self.assertEqual(c, {"kept": 2, "rejected_lock": 3, "header": 2, "other": 6})
         self.assertTrue((t < at.LOCK_MJD).all())
+        self.assertEqual(int(t[0]), at.LOCK_MJD - 1)
+        self.assertEqual(int(t[1]), at.mjd_of_date(dt.date(2005, 1, 1)))
         self.assertAlmostEqual(n[0], 1.0)
         self.assertAlmostEqual(e[0], -2.0)
         self.assertAlmostEqual(n[1], -10.0)
-        self.assertEqual(int(t[0]), at.LOCK_MJD - 1)
+        self.assertAlmostEqual(e[1], 20.0)
+
+    def test_year_boundary(self):
+        last = at.neu_lines(neu_row(mid_day(2018, 365)))
+        self.assertEqual((list(last[0]), last[3]["kept"]), ([at.LOCK_MJD - 1], 1))
+        first = at.neu_lines(neu_row(mid_day(2019, 1)))
+        self.assertEqual((len(first[0]), first[3]["rejected_lock"]), (0, 1))
+        # a 2018 row cannot reach 2019, whatever its fraction
+        self.assertEqual(at.neu_row_mjd(2018, b"9999999"), at.LOCK_MJD - 1)
+        self.assertEqual(at.neu_lines(neu_row("2019.00000"))[3]["rejected_lock"], 1)
+        self.assertEqual(at.neu_lines(neu_row("2031.5"))[3]["rejected_lock"], 1)
+        # other than exactly 4 fraction digits, or not at mid-day: outside the format
+        for dec in (mid_day(2018, 365, 3), mid_day(2018, 365, 5), "2018.9", "2018.99", "2018.9999", "2018.0000"):
+            c = at.neu_lines(neu_row(dec))[3]
+            self.assertEqual((c["kept"], c["other"]), (0, 1), dec)
+
+    def test_other_conventions_stop(self):
+        """Daily rows 1995-01-01 to 2019-07-27 written under the conventions of the review simulation. Only the
+        mid-day convention passes; under every other one, the share of rows outside the format exceeds the
+        stop threshold or the kept dates repeat or decrease, so the run stops."""
+        d0, d1 = at.mjd_of_date(dt.date(1995, 1, 1)), at.mjd_of_date(dt.date(2019, 7, 27))
+
+        def ylen(y):
+            return (dt.date(y + 1, 1, 1) - dt.date(y, 1, 1)).days
+
+        def doy(m):
+            d = dt.date.fromordinal(at.MJD_EPOCH.toordinal() + m)
+            return d.year, d.timetuple().tm_yday
+
+        conv = {
+            "mid_day": lambda m: doy(m)[0] + (doy(m)[1] - 0.5) / ylen(doy(m)[0]),
+            "start_of_day": lambda m: doy(m)[0] + (doy(m)[1] - 1) / ylen(doy(m)[0]),
+            "end_of_day": lambda m: doy(m)[0] + doy(m)[1] / ylen(doy(m)[0]),
+            "julian_mid_day": lambda m: doy(m)[0] + (doy(m)[1] - 0.5) / 365.25,
+            "j2000_51544.5": lambda m: 2000 + (m - 51544.5) / 365.25,
+            "j2000_51545": lambda m: 2000 + (m - 51545) / 365.25,
+            "j2000_51544": lambda m: 2000 + (m - 51544) / 365.25,
+        }
+        for name, f in conv.items():
+            raw = b"".join(neu_row("%.4f" % f(m)) for m in range(d0, d1 + 1))
+            t, _, _, c = at.neu_lines(raw)
+            dated = c["kept"] + c["rejected_lock"] + c["other"]
+            if name == "mid_day":
+                self.assertEqual(c["other"], 0)
+                self.assertEqual(list(t), list(range(d0, at.LOCK_MJD)))
+                continue
+            stops = c["other"] > 0.001 * dated or not at.neu_date_order_ok(t)
+            self.assertTrue(stops, name)
+
+    def test_decoded_size_cap(self):
+        text = b"0" * 5000
+        self.assertEqual(at.lzw_decompress(lzw_compress(text), max_bytes=5000), text)
+        with self.assertRaises(ValueError):
+            at.lzw_decompress(lzw_compress(text), max_bytes=4999)
+        self.assertEqual(at.zip_single_member(make_zip({"abcdr.neu": text}), "abcdr.neu", max_bytes=5000), text)
+        with self.assertRaises(ValueError):
+            at.zip_single_member(make_zip({"abcdr.neu": text}), "abcdr.neu", max_bytes=4999)
+        self.assertEqual(at.DECODE_MAX_BYTES, 64 * 2 ** 20)
+        big = make_zip({"abcdr.neu": b"\n" * (at.DECODE_MAX_BYTES + 1)})        # about 65 kB deflated
+        with self.assertRaises(ValueError):
+            at.sopac_member_bytes("abcdr.neu.Z", big)
+
+    def test_mid_day_convention_every_day(self):
+        for digits in (3, 4):
+            for y in range(1980, 2019):
+                L = (dt.date(y + 1, 1, 1) - dt.date(y, 1, 1)).days
+                d0 = at.mjd_of_date(dt.date(y, 1, 1))
+                frac = [mid_day(y, doy, digits).split(".")[1].encode() for doy in range(1, L + 1)]
+                self.assertEqual([at.neu_row_mjd(y, f) for f in frac], list(range(d0, d0 + L)), (y, digits))
+
+    def test_year_is_read_before_the_row(self):
+        """A late row is rejected on its year even when the rest of the line would fail to parse."""
+        with mock.patch.object(at, "_NEU_ROW") as row:
+            c = at.neu_lines(neu_row(mid_day(2019, 5)) + b"2020.1 x\n")[3]
+            row.match.assert_not_called()
+        self.assertEqual(c["rejected_lock"], 2)
 
     def test_runner_selftest_passes(self):
         sys.path.insert(0, os.path.join(ROOT, "scripts"))
         import lineA_T025 as R
         self.assertTrue(all(R.gate_selftest().values()))
+
+    def test_format_stats(self):
+        rows = b"".join(neu_row(mid_day(2010, d), n=0.001 * d, e=-0.002 * d, u=0.003 * d) for d in range(1, 15))
+        rows += neu_row(mid_day(2010, 14)) + neu_row(mid_day(2019, 1)) + neu_row("2010.10")
+        s = at.neu_format_stats(b"# header\n" + rows)
+        self.assertEqual(s["counts"], {"kept": 15, "rejected_lock": 1, "header": 1, "other": 1})
+        self.assertEqual(s["frac_digits"], {4: 15})
+        self.assertEqual((s["year_min"], s["year_max"]), (2010, 2010))
+        self.assertEqual(s["dup_dates"], 1)
+        self.assertFalse(s["date_order_ok"])
+        self.assertTrue(np.allclose(s["sig_med"], [1.1, 1.2, 4.5]))
+        self.assertIsNotNone(s["step_med"])
+        few = at.neu_format_stats(b"".join(neu_row(mid_day(2010, d)) for d in range(1, 5)))
+        self.assertIsNone(few["step_med"])                      # fewer than 10 one-day steps
+
+
+# ---------------------------------------------------------------------------
+# Unix compress (.Z) decoder
+# ---------------------------------------------------------------------------
+
+def lzw_compress(data, maxbits=16, block=True, clear_when_full=True, clear_every=None):
+    """Reference encoder written after compress 4.x (output() and cl_block()): codes LSB first in groups of 8;
+    after a width increase or a CLEAR the current group is padded to n_bits bytes. CLEAR (block mode only) is
+    sent when the table is full (`clear_when_full`) or after every `clear_every` codes (an encoder may send it at
+    any time)."""
+    maxmax = 1 << maxbits
+    out = bytearray(LZW_HEAD(maxbits, block))
+    st = {"n_bits": 9, "maxcode": 511, "group": [], "free": 257 if block else 256, "clear": False, "count": 0}
+
+    def flush(full):
+        n = st["n_bits"]
+        val = 0
+        for k, c in enumerate(st["group"]):
+            val |= c << (k * n)
+        nbytes = n if full else (len(st["group"]) * n + 7) // 8
+        out.extend(val.to_bytes(n, "little")[:nbytes])
+        st["group"] = []
+
+    def emit(code):
+        st["group"].append(code)
+        if len(st["group"]) == 8:
+            flush(True)
+        if st["free"] > st["maxcode"] or st["clear"]:
+            if st["group"]:
+                flush(True)
+            if st["clear"]:
+                st["n_bits"], st["maxcode"], st["clear"] = 9, 511, False
+            else:
+                st["n_bits"] += 1
+                st["maxcode"] = maxmax if st["n_bits"] == maxbits else (1 << st["n_bits"]) - 1
+
+    def reset():
+        st["free"] = 257
+        st["clear"] = True
+        emit(256)
+        return {bytes([i]): i for i in range(256)}
+
+    if not data:
+        return bytes(out)
+    d = {bytes([i]): i for i in range(256)}
+    w = data[:1]
+    for i in range(1, len(data)):
+        c = data[i:i + 1]
+        if w + c in d:
+            w = w + c
+            continue
+        emit(d[w])
+        st["count"] += 1
+        if st["free"] < maxmax:
+            d[w + c] = st["free"]
+            st["free"] += 1
+        elif block and clear_when_full:
+            d = reset()
+        if block and clear_every and st["count"] % clear_every == 0:
+            d = reset()
+        w = c
+    emit(d[w])
+    if st["group"]:
+        flush(False)
+    return bytes(out)
+
+
+def LZW_HEAD(maxbits, block):
+    return at.LZW_MAGIC + bytes([maxbits | (at.LZW_BLOCK_MODE if block else 0)])
+
+
+def sample_text(n, seed=0, alphabet=b"0123456789 .-\n"):
+    rng = np.random.default_rng(seed)
+    a = np.frombuffer(alphabet, np.uint8)
+    return bytes(a[rng.integers(0, len(a), n)].tobytes())
+
+
+class TestLzw(unittest.TestCase):
+    def test_round_trip_simple(self):
+        for data in (b"", b"a", b"ab", b"aaaaaaaaaaaaaaaaaaaaaaaaa", b"TOBEORNOTTOBEORTOBEORNOT#" * 20,
+                     bytes(range(256)) * 3):
+            self.assertEqual(at.lzw_decompress(lzw_compress(data)), data)
+
+    def test_kwkwk(self):
+        # "aaa..." makes the decoder meet the code it is defining (code == next free entry)
+        data = b"a" * 1000 + b"ab" * 500
+        self.assertEqual(at.lzw_decompress(lzw_compress(data)), data)
+
+    def test_width_growth_to_16_bits(self):
+        data = sample_text(400000, seed=1)
+        enc = lzw_compress(data, maxbits=16, clear_when_full=False)
+        self.assertEqual(at.lzw_decompress(enc), data)
+        # the table filled: more than 2^16 codes were needed, so all widths 9..16 were used
+        self.assertGreater(len(enc) * 8 / 16, 1 << 16)
+
+    def test_every_max_bits(self):
+        data = sample_text(60000, seed=2)
+        for mb in range(9, 17):
+            for clear in (True, False):
+                self.assertEqual(at.lzw_decompress(lzw_compress(data, maxbits=mb, clear_when_full=clear)), data,
+                                 (mb, clear))
+
+    def test_clear_code_resets(self):
+        data = sample_text(50000, seed=3)
+        # table fills at 12 bits and is cleared many times
+        self.assertEqual(at.lzw_decompress(lzw_compress(data, maxbits=12, clear_when_full=True)), data)
+        # CLEAR at arbitrary points, including inside groups and at different widths
+        for every in (1, 7, 8, 9, 300, 777):
+            self.assertEqual(at.lzw_decompress(lzw_compress(data, maxbits=16, clear_every=every)), data, every)
+
+    def test_non_block_mode(self):
+        data = sample_text(80000, seed=4)
+        for mb in (10, 16):
+            enc = lzw_compress(data, maxbits=mb, block=False)
+            self.assertEqual(enc[2] & at.LZW_BLOCK_MODE, 0)
+            self.assertEqual(at.lzw_decompress(enc), data)
+
+    def test_code_256_is_data_without_block_mode(self):
+        data = b"xyxyxyxyxy" * 50
+        self.assertEqual(at.lzw_decompress(lzw_compress(data, maxbits=9, block=False)), data)
+
+    def test_bad_streams(self):
+        good = lzw_compress(b"hello hello hello")
+        for bad in (b"", b"\x1f", b"\x1f\x8b\x08" + good[3:], LZW_HEAD(17, True) + good[3:],
+                    LZW_HEAD(8, True) + good[3:], bytes([0x1f, 0x9d, 0x80 | 0x20 | 16]) + good[3:]):
+            with self.assertRaises(ValueError):
+                at.lzw_decompress(bad)
+        # first code not a literal
+        with self.assertRaises(ValueError):
+            at.lzw_decompress(LZW_HEAD(16, True) + (300).to_bytes(2, "little"))
+        # a code beyond the next free entry
+        with self.assertRaises(ValueError):
+            at.lzw_decompress(LZW_HEAD(16, True) + (65 | (400 << 9)).to_bytes(3, "little"))
+
+    def test_header_only(self):
+        self.assertEqual(at.lzw_decompress(LZW_HEAD(16, True)), b"")
+
+    @unittest.skipUnless(shutil.which("gzip"), "gzip not on PATH")
+    def test_reference_encoder_matches_gzip(self):
+        """The test encoder writes what an independent decoder (gzip, which reads .Z) accepts, so the round trip
+        tests the real format and not only self-consistency."""
+        cases = [(sample_text(200000, seed=5), 16, True, None), (sample_text(30000, seed=6), 9, True, None),
+                 (sample_text(30000, seed=7), 12, True, 777), (sample_text(30000, seed=8), 13, False, None)]
+        for data, mb, block, every in cases:
+            enc = lzw_compress(data, maxbits=mb, block=block, clear_every=every)
+            r = subprocess.run([shutil.which("gzip"), "-dc"], input=enc, capture_output=True)
+            self.assertEqual(r.returncode, 0, (mb, block, every, r.stderr[:200]))
+            self.assertEqual(r.stdout, data, (mb, block, every))
+            self.assertEqual(at.lzw_decompress(enc), data)
+
+
+class TestSopacMembers(unittest.TestCase):
+    def test_raw_member_names(self):
+        self.assertEqual(at.sopac_raw_member("abcdr.neu.Z"), ("ABCD", True))
+        self.assertEqual(at.sopac_raw_member("ab12r.neu"), ("AB12", False))
+        for name in ("abcdCleanTrend.neu.Z", "abcdRawTrend.neu", "abcd.neu", "abcdf.neu.Z", "abcdr.neu.gz",
+                     "abcder.neu.Z", "abcr.neu.Z", "abcdr.neu.z", "abcdr.neu.Z.bak", "readme.txt"):
+            self.assertIsNone(at.sopac_raw_member(name), name)
+
+    def test_member_bytes(self):
+        text = b"2010.0014  2010   1    0.00100    -0.00200     0.00300   0.0010 0.0010 0.0030 0 0 0\n" * 50
+        self.assertEqual(at.sopac_member_bytes("abcdr.neu.Z", lzw_compress(text)), text)
+        self.assertEqual(at.sopac_member_bytes("abcdr.neu", text), text)
+        self.assertIsNone(at.sopac_member_bytes("abcdCleanTrend.neu", text))
+        with self.assertRaises(ValueError):
+            at.sopac_member_bytes("abcdr.neu.Z", text)            # not compressed
+
+    def test_zip_members(self):
+        """The archive in use holds ZIP archives under the .Z names (one deflated entry, named as the member
+        without .Z); they are read in memory with the standard library."""
+        text = b"2010.0014  2010   1    0.00100    -0.00200     0.00300   0.0010 0.0010 0.0030 0 0 0\n" * 50
+        self.assertEqual(at.sopac_member_bytes("abcdr.neu.Z", make_zip({"abcdr.neu": text})), text)
+        self.assertEqual(at.sopac_member_bytes("abcdr.neu.Z", make_zip({"abcdr.neu": text}, stored=True)), text)
+        bad = [make_zip({"abcdr.neu": text, "efghr.neu": text}),          # two entries
+               make_zip({"efghr.neu": text}),                              # another station's name
+               make_zip({"abcdCleanTrend.neu": text}),                     # another product
+               make_zip({"x/abcdr.neu": text}),                            # in a folder
+               make_zip({}),                                                # empty
+               make_zip({"abcdr.neu": text})[:60]]                         # truncated
+        z = bytearray(make_zip({"abcdr.neu": text}))
+        z[30 + len(b"abcdr.neu") + 5] ^= 0xFF                             # damage the deflated payload
+        bad.append(bytes(z))
+        for k, b in enumerate(bad):
+            with self.assertRaises(ValueError, msg=k):
+                at.sopac_member_bytes("abcdr.neu.Z", b)
+
+
+def make_zip(entries, stored=False):
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED) as z:
+        for name, data in entries.items():
+            z.writestr(name, data)
+    return buf.getvalue()
 
 
 # ---------------------------------------------------------------------------

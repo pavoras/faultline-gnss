@@ -206,44 +206,271 @@ def log_change_dates(blocks, t0, t1, code1_dates, match_d=A1_CODE1_MATCH_D):
     return sorted(out)
 
 
-# SOPAC .neu (raw GAMIT/GLOBK series; column order decimal year, year, day of year, n, e, u in metres [unverified])
-_NEU_OK = re.compile(rb'^\s*(?:19[89]\d|20(?:0\d|1[0-8]))\.\d+\s+((?:19[89]\d|20(?:0\d|1[0-8])))\s+(\d{1,3})\s+'
-                     rb'(-?\d+\.\d+)\s+(-?\d+\.\d+)\s+(-?\d+\.\d+)(?:\s|$)')
-_NEU_LATE = re.compile(rb'^\s*\d{4}\.\d+\s+(\d{4})\s')
+# SOPAC raw archive members: "<4-character station>r.neu", Unix-compress'ed as "<...>r.neu.Z" in the archive in
+# use. Only this raw product is read ("r" = raw; whole-series-fit products such as Clean, Detrend or Filter are
+# excluded by the prereg's raw-only rule, and any other member name is left unread).
+_SOPAC_RAW_NAME = re.compile(r'^([A-Za-z0-9]{4})r\.neu(\.Z)?$')
 
 
-def neu_lines(raw):
-    """Gated rows of one SOPAC .neu file (bytes): only lines whose decimal year and year columns are 1980-2018
-    are parsed; '#' header lines are skipped unread (they hold models fitted on later data). Returns
-    (mjd, east_mm, north_mm, counts)."""
-    mjd, e, n = [], [], []
-    counts = {"kept": 0, "rejected_lock": 0, "header": 0, "other": 0}
+def sopac_raw_member(basename):
+    """(STATION, compressed) for a raw-series member name, else None (member not read)."""
+    m = _SOPAC_RAW_NAME.match(basename)
+    if m is None:
+        return None
+    return m.group(1).upper(), m.group(2) is not None
+
+
+# Unix `compress` (.Z, LZW) decoder, standard library only. Format as written by compress 4.x and read by
+# ncompress and gzip: magic 1F 9D; a flag byte with the maximum code width (bits 0-4, 9 to 16) and block mode
+# (bit 7; code 256 = CLEAR resets the table); codes packed LSB first, starting at 9 bits. Codes are written in
+# groups of 8 (one group = n_bits bytes); when the code width grows or a CLEAR is read, the rest of the current
+# group is padding and is skipped.
+LZW_MAGIC = b"\x1f\x9d"
+LZW_BLOCK_MODE = 0x80
+LZW_RESERVED = 0x60
+LZW_INIT_BITS = 9
+LZW_MAX_BITS = 16
+LZW_CLEAR = 256
+DECODE_MAX_BYTES = 64 * 2 ** 20     # a decoded member larger than this is refused (ValueError), never built
+
+
+def lzw_decompress(data, max_bytes=None):
+    """Decompress one Unix-compress (.Z) stream held in memory; raises ValueError on a malformed stream or once
+    the output exceeds `max_bytes` (default DECODE_MAX_BYTES)."""
+    max_bytes = DECODE_MAX_BYTES if max_bytes is None else max_bytes
+    data = bytes(data)
+    if len(data) < 3 or data[:2] != LZW_MAGIC:
+        raise ValueError("not a compress (.Z) stream")
+    flags = data[2]
+    if flags & LZW_RESERVED:
+        raise ValueError("reserved flag bits set")
+    maxbits = flags & 0x1f
+    if not LZW_INIT_BITS <= maxbits <= LZW_MAX_BITS:
+        raise ValueError("maximum code width %d outside 9-16" % maxbits)
+    block = bool(flags & LZW_BLOCK_MODE)
+    maxmax = 1 << maxbits
+    base = [bytes([i]) for i in range(256)] + ([b""] if block else [])     # 256 = CLEAR in block mode
+    table = list(base)
+    n_bits = LZW_INIT_BITS
+    maxcode = (1 << n_bits) - 1          # as ncompress and gzip: the width grows once free_ent exceeds maxcode
+    prev = None
+    out = []
+    size = 0
+    pos, end = 3, len(data)
+    while pos < end:
+        grp = data[pos:pos + n_bits]
+        ncodes = (len(grp) * 8) // n_bits
+        val = int.from_bytes(grp, "little")
+        mask = (1 << n_bits) - 1
+        next_pos = pos + n_bits
+        for k in range(ncodes):
+            if len(table) > maxcode:
+                # width grows: the rest of this group is padding (none if no code of the group was read yet)
+                n_bits += 1
+                maxcode = maxmax if n_bits == maxbits else (1 << n_bits) - 1
+                if k == 0:
+                    next_pos = pos
+                break
+            code = (val >> (k * n_bits)) & mask
+            if block and code == LZW_CLEAR:
+                table = list(base)
+                n_bits = LZW_INIT_BITS
+                maxcode = (1 << n_bits) - 1
+                prev = None
+                break                    # the rest of the group is padding
+            if prev is None:
+                if code >= 256:
+                    raise ValueError("first code of a table is not a literal")
+                cur = table[code]
+            elif code < len(table):
+                cur = table[code]
+            elif code == len(table):
+                cur = prev + prev[:1]   # the entry being defined (KwKwK)
+            else:
+                raise ValueError("code beyond the table")
+            out.append(cur)
+            size += len(cur)
+            if size > max_bytes:
+                raise ValueError("decoded size above the limit")
+            if prev is not None and len(table) < maxmax:
+                table.append(prev + cur[:1])
+            prev = cur
+        pos = next_pos
+    return b"".join(out)
+
+
+ZIP_MAGIC = b"PK\x03\x04"
+
+
+def zip_single_member(data, expected_name, max_bytes=None):
+    """The bytes of the only entry of a ZIP archive held in memory (standard library `zipfile`, stored or
+    deflated, CRC checked). The entry must be a plain file named `expected_name` of at most `max_bytes` (default
+    DECODE_MAX_BYTES; zipfile stops reading at the declared size and checks the CRC); anything else raises
+    ValueError."""
+    max_bytes = DECODE_MAX_BYTES if max_bytes is None else max_bytes
+    import io
+    import zipfile
+    import zlib
+    try:
+        with zipfile.ZipFile(io.BytesIO(bytes(data))) as z:
+            infos = z.infolist()
+            if len(infos) != 1:
+                raise ValueError("ZIP member holds %d entries, not 1" % len(infos))
+            i = infos[0]
+            if i.is_dir() or i.flag_bits & 0x1 or i.filename != expected_name:
+                raise ValueError("ZIP entry is not the expected plain file")
+            if i.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                raise ValueError("ZIP entry compression method %d not supported" % i.compress_type)
+            if i.file_size > max_bytes:
+                raise ValueError("decoded size above the limit")
+            out = z.read(i)
+            if len(out) > max_bytes:
+                raise ValueError("decoded size above the limit")
+            return out
+    except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError) as e:
+        raise ValueError("ZIP member not readable: %s" % type(e).__name__) from None
+
+
+def sopac_member_bytes(basename, raw):
+    """The text of a raw-series member, decompressed in memory if it is a .Z member; None if not a raw member.
+
+    A .Z member is decoded by its leading bytes: a Unix-compress stream (1F 9D) by `lzw_decompress`; a ZIP
+    archive (50 4B 03 04) holding exactly one entry named as the member without ".Z" by `zip_single_member`
+    (the archive in use, GLB_Raw_TrendNeuTimeSeries_sopac_20190727.tar, holds such ZIP members under the .Z
+    name). Any other content raises ValueError."""
+    kind = sopac_raw_member(basename)
+    if kind is None:
+        return None
+    if not kind[1]:
+        return bytes(raw)
+    head = bytes(raw[:4])
+    if head[:2] == LZW_MAGIC:
+        return lzw_decompress(raw)
+    if head == ZIP_MAGIC:
+        return zip_single_member(raw, basename[:-2])
+    raise ValueError("a .Z member is neither a compress stream nor a ZIP archive")
+
+
+# SOPAC raw .neu rows. The archive in use (GLB_Raw_TrendNeuTimeSeries_sopac_20190727.tar) has no year and
+# day-of-year columns: a data row is seven decimal fields, decimal year then three signed positions and three
+# unsigned sigmas; '#' lines are headers (they hold models fitted on later data and are skipped unread). The
+# order of the three positions (taken as north, east, up as in the generic SOPAC order) and their unit (taken as
+# metres) are checked by the `probe` command on aggregates only.
+#
+# Lock: the integer part of the decimal year is read first, from the leading bytes only; a year of 2019 or later
+# rejects the row before any other field is parsed. For earlier years the day is
+#     date = 1 January of Y + floor(f * L) days,   f = the fraction digits of the decimal year, L = days in Y,
+# which returns day-of-year doy exactly for the mid-day convention Y + (doy - 0.5) / L used by GAMIT/GLOBK
+# series (rounding error at 4 fraction digits below 0.02 day). The computed date of a year of 2018 or earlier
+# is never in 2019; a row whose date is on or after 2019-01-01 is still rejected as a guard. The convention is
+# enforced, because only under it is the computed date the real date: a pre-2019 row counts as outside the
+# format unless its decimal year has exactly NEU_FRAC_DIGITS fraction digits and f * L lies within
+# NEU_MIDDAY_TOL day of a mid-day (k + 0.5). Under any other convention (start or end of day, Julian years) most
+# rows fail this and the run stops on the share of rows outside the format; a station whose kept dates repeat
+# or decrease also stops the run (`neu_date_order_ok`). Only then is the rest of the row matched.
+_NEU_YEAR = re.compile(rb'^\s*(\d{4})\.(\d+)(?:\s|$)')
+_NEU_ROW = re.compile(rb'^\s*\d{4}\.\d+\s+(-?\d+\.\d+)\s+(-?\d+\.\d+)\s+(-?\d+\.\d+)\s+(\d+\.\d+)\s+(\d+\.\d+)'
+                      rb'\s+(\d+\.\d+)\s*$')
+NEU_FIRST_YEAR = 1980
+NEU_FRAC_DIGITS = 4
+NEU_MIDDAY_TOL = 0.1
+NEU_M_TO_MM = 1e3
+
+
+def neu_row_mjd(y, frac_digits):
+    """MJD of a row from the integer year and the fraction digits of its decimal year (convention above)."""
+    ylen = 366 if (y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)) else 365
+    day = (int(frac_digits) * ylen) // (10 ** len(frac_digits))
+    return mjd_of_date(dt.date(y, 1, 1)) + day
+
+
+def neu_midday_ok(y, frac_digits):
+    """True if the decimal year has NEU_FRAC_DIGITS fraction digits and lies within NEU_MIDDAY_TOL day of the
+    middle of a day of year Y (exact integer arithmetic)."""
+    if len(frac_digits) != NEU_FRAC_DIGITS:
+        return False
+    ylen = 366 if (y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)) else 365
+    scale = 10 ** NEU_FRAC_DIGITS
+    rem = (int(frac_digits) * ylen) % scale
+    return abs(rem - scale // 2) <= NEU_MIDDAY_TOL * scale
+
+
+def neu_date_order_ok(mjd):
+    """True if the kept dates of one series strictly increase (no repeated, no decreasing date)."""
+    return bool(np.all(np.diff(np.asarray(mjd, np.int64)) > 0))
+
+
+def _neu_gate(raw, counts):
+    """The raw-byte line gate of a .neu text: yields (mjd, match, line) for each data row dated before the lock.
+    '#' header lines are skipped unread; rows of 2019 or later are counted as rejected_lock before any field
+    after the year is parsed; every other line is only counted."""
     for line in raw.splitlines():
         s = line.lstrip()
         if s.startswith(b"#"):
             counts["header"] += 1
             continue
-        m = _NEU_OK.match(line)
-        if not m:
-            lm = _NEU_LATE.match(line)
-            if lm and int(lm.group(1)) >= LOCK_DATE.year:
-                counts["rejected_lock"] += 1
-            elif s:
+        ym = _NEU_YEAR.match(line)
+        if not ym:
+            if s:
                 counts["other"] += 1
             continue
-        y, doy = int(m.group(1)), int(m.group(2))
-        if not 1 <= doy <= 366:
+        y = int(ym.group(1))
+        if y >= LOCK_DATE.year:
+            counts["rejected_lock"] += 1
+            continue
+        if y < NEU_FIRST_YEAR:
             counts["other"] += 1
             continue
-        t = mjd_of_date(dt.date(y, 1, 1)) + doy - 1
+        t = neu_row_mjd(y, ym.group(2))
         if t >= LOCK_MJD:
             counts["rejected_lock"] += 1
             continue
-        mjd.append(t)
-        n.append(float(m.group(3)) * 1e3)
-        e.append(float(m.group(4)) * 1e3)
+        if not neu_midday_ok(y, ym.group(2)):
+            counts["other"] += 1
+            continue
+        m = _NEU_ROW.match(line)
+        if not m:
+            counts["other"] += 1
+            continue
         counts["kept"] += 1
+        yield t, m, line
+
+
+def neu_lines(raw):
+    """Gated rows of one SOPAC raw .neu file (bytes); see the gate above. Returns (mjd, east_mm, north_mm,
+    counts)."""
+    mjd, e, n = [], [], []
+    counts = {"kept": 0, "rejected_lock": 0, "header": 0, "other": 0}
+    for t, m, _ in _neu_gate(raw, counts):
+        mjd.append(t)
+        n.append(float(m.group(1)) * NEU_M_TO_MM)
+        e.append(float(m.group(2)) * NEU_M_TO_MM)
     return np.asarray(mjd, np.int64), np.asarray(e, float), np.asarray(n, float), counts
+
+
+def neu_format_stats(raw):
+    """Aggregates of one .neu text for the format probe, from the gated (pre-lock) rows only: counts, the year
+    range, the number of fraction digits of the decimal year, the number of rows sharing a date with an earlier row, the median absolute day-to-day change of
+    fields 2-4 and the median of fields 5-7 (both in mm if the unit is metres). Nothing per row is returned."""
+    counts = {"kept": 0, "rejected_lock": 0, "header": 0, "other": 0}
+    rows, frac = [], {}
+    for t, m, line in _neu_gate(raw, counts):
+        rows.append([t] + [float(m.group(k)) * NEU_M_TO_MM for k in range(1, 7)])
+        k = len(_NEU_YEAR.match(line).group(2))
+        frac[k] = frac.get(k, 0) + 1
+    out = {"counts": counts, "frac_digits": frac, "year_min": None, "year_max": None, "dup_dates": 0,
+           "date_order_ok": neu_date_order_ok([r[0] for r in rows]), "step_med": None, "sig_med": None}
+    if rows:
+        a = np.asarray(rows, float)
+        years = [dt.date.fromordinal(MJD_EPOCH.toordinal() + int(x)).year for x in (a[:, 0].min(), a[:, 0].max())]
+        out["year_min"], out["year_max"] = years
+        out["dup_dates"] = int(len(a) - len(np.unique(a[:, 0])))
+        out["sig_med"] = [float(np.median(a[:, k])) for k in (4, 5, 6)]
+        a = a[np.argsort(a[:, 0], kind="stable")]
+        one = np.diff(a[:, 0]) == 1
+        if one.sum() >= 10:
+            out["step_med"] = [float(np.median(np.abs(np.diff(a[:, k])[one]))) for k in (1, 2, 3)]
+    return out
 
 
 # ---------------------------------------------------------------------------

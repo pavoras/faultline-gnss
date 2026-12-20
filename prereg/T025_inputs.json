@@ -1,11 +1,11 @@
 {
  "test": "T025",
- "written_at_commit": "d453a4cfc59e7142d1fe55e83280134d62296eff",
+ "written_at_commit": "0f56d5902dbda3e83aa763d7361140386034174b",
  "prereg": "prereg/T025_unattributed_followup.md",
- "prereg_sha256": "044d1069b081ccb7485bd6b928a58889c4f17b81fc822bcf4d618845331f1008",
+ "prereg_sha256": "b016b812c6067f4e771cee50b076f390fe3fb00ac018f29cdf73330a91e3b33c",
  "code_sha256": {
-  "scripts/lineA_T025.py": "e15d0bf77adf65e82d2fa1b448ba4b6fec990ce8b481a44fd9f2a223964287d5",
-  "src/faultline/attribution.py": "0ece81bc8a647ca562af82ba1f288fd1fae2d8ba493ed5533be76adfde37ec79",
+  "scripts/lineA_T025.py": "24dd0d51adfb857395a577202c89cd1435bad3aaf9e431a85891d3e776920cfb",
+  "src/faultline/attribution.py": "376f9e1929a1d056185933442a6eee180d8c09a27ca383a34edfef3ec3abfb45",
   "scripts/T025_extract_list.py": "e46c39453c2e3edbed4fb7537ec76fafef9b85ea49895358cc8f01b449e7fd1a"
  },
  "module_sha256": {
@@ -13,7 +13,7 @@
   "scripts/lineA_T020.py": "f1c8086c0a1920ea10f73f106889820320fd1a8997cf36256d1fd89a2cb0a8d6",
   "scripts/lineA_T022.py": "bfdfd44e6ec319edecd653cd81e0498c1284166136a9c935a74d6fb726d6a4dd",
   "scripts/lineA_T023.py": "d31b07adc906b474f05eb6f4c1064277967add651b4408868103ca5b4ccd175e",
-  "scripts/lineA_T025.py": "e15d0bf77adf65e82d2fa1b448ba4b6fec990ce8b481a44fd9f2a223964287d5",
+  "scripts/lineA_T025.py": "24dd0d51adfb857395a577202c89cd1435bad3aaf9e431a85891d3e776920cfb",
   "scripts/lineA_cache.py": "2646ac9322f23656be6d14006b117e100efb15f41b4a5fa2c8cc075d5cf741f0",
   "scripts/lineA_equivalence.py": "196e29842fc2ba208f6a7d205d4d62bc25778b1751af8a658b91f19dcc5f840c",
   "scripts/lineA_global.py": "320f8f64b153e51788f2d966d41183508a4314195585cd307082c1a3488e0ddb",
@@ -28,7 +28,7 @@
   "scripts/lineA_tile_station.py": "c4f94edd9b708ee6521bde9cbc05a652562697cd95f9cb871a0ce3bf5e42c31f",
   "scripts/lineA_tile_statistics.py": "88cda9f504c3a6bc1d5bf76b2d1d3c9b704a62acc39fbdfdac2c33275e15c58c",
   "src/faultline/__init__.py": "db53ddec8bb272b04653dbf45c2fcb4f37601d7ca94712e85b48b26f716fdb2d",
-  "src/faultline/attribution.py": "0ece81bc8a647ca562af82ba1f288fd1fae2d8ba493ed5533be76adfde37ec79",
+  "src/faultline/attribution.py": "376f9e1929a1d056185933442a6eee180d8c09a27ca383a34edfef3ec3abfb45",
   "src/faultline/field_inject.py": "35c964cf62bb03fa19af7424a51801555ab7a6e46dd1a6f0afe69c095e7471bf",
   "src/faultline/inject.py": "2502d5442601b4147a019ab28b5a92a1874b51aadc34632a2dcd90a2e123900f",
   "src/faultline/io_ngl.py": "5f3ca379257eaf4792136167f7a6c14d9dd99dbf9e5a82f4c9a754f57958ce6a",
@@ -56,7 +56,7 @@
     "raw_line_gates": {
      "steps_txt": "tier2.read_steps under the lock limit, as T023: station, date and code split off; lines dated >= 2019-01-01 skipped; event text never parsed",
      "igs_site_logs": "blocks of sections 3, 4, 10 with start date >= 2019-01-01 discarded before text is kept; removal dates >= 2019-01-01 replaced by open; coverage from pre-2019 entries only",
-     "second_solutions": "SOPAC .neu: only lines whose decimal-year and year columns are 1980-2018 are parsed; '#' header lines are skipped unread (they hold models fitted on later data)"
+     "second_solutions": "SOPAC raw series: archive pinned by size and SHA-256; only archive members named <4 characters>r.neu or <4 characters>r.neu.Z are read, in memory (ZIP or Unix-compress decoding, at most 64 MiB per member); the integer year of a row's leading decimal year is read first and a year of 2019 or later rejects the row before any other field is parsed; for 1980-2018 the date is 1 January + floor(fraction x days in year) and a date on or after 2019-01-01 is rejected too; a row counts as outside the format unless its decimal year has exactly 4 fraction digits within 0.1 day of a mid-day; '#' header lines are skipped unread (they hold models fitted on later data); availability stops if no member is read, any member fails to decode, no station has gated rows, the kept dates of a member repeat or decrease, or more than 0.1% of dated rows are outside the format"
     },
     "gate_test": "each gate must reject the post-2018 lines of a synthetic test file; a source without a passing test is not used",
     "second_solution_products": "unmodelled daily positions only; whole-series-fit products (SOPAC Clean, Detrend, Filter and similar; model residuals) and combined series that include JPL excluded",
@@ -450,6 +450,7 @@
     "U"
    ],
    "D3_TOL_MM": 0.5,
+   "DECODE_MAX_BYTES": 67108864,
    "ELIG_SIG_SITES": 3,
    "ELIG_Z": 3.0,
    "EXPLAIN_RESID_MM": 10.0,
@@ -469,6 +470,12 @@
    "IGS_KIND": "{b'3': 'receiver', b'4': 'antenna', b'10': 'episodic'}",
    "LOCK_DATE": "2019-01-01",
    "LOCK_MJD": 58484,
+   "LZW_BLOCK_MODE": 128,
+   "LZW_CLEAR": 256,
+   "LZW_INIT_BITS": 9,
+   "LZW_MAGIC": "b'\\x1f\\x9d'",
+   "LZW_MAX_BITS": 16,
+   "LZW_RESERVED": 96,
    "MISLABEL_CLASSES": [
     "A1",
     "A2",
@@ -479,6 +486,10 @@
    ],
    "MISLABEL_MAX": 0.3,
    "MJD_EPOCH": "1858-11-17",
+   "NEU_FIRST_YEAR": 1980,
+   "NEU_FRAC_DIGITS": 4,
+   "NEU_MIDDAY_TOL": 0.1,
+   "NEU_M_TO_MM": 1000.0,
    "N_SHARE_MAX": 0.5,
    "P1_CHI2_MAX": 2.0,
    "P1_DBIC": 10.0,
@@ -499,13 +510,16 @@
    "REMOVAL_SHARE": 0.2,
    "SURVIVAL_MAX": 0.2,
    "X_MM": 20.0,
+   "ZIP_MAGIC": "b'PK\\x03\\x04'",
    "_IGS_ANY_HEAD": "^\\s*\\d+\\.(?:\\d+|x)?\\s",
    "_IGS_BLOCK": "^\\s*(3|4|10)\\.(\\d+)\\s",
    "_ISO_DATE": "(\\d{4})-(\\d{2})-(\\d{2})",
-   "_NEU_LATE": "^\\s*\\d{4}\\.\\d+\\s+(\\d{4})\\s",
-   "_NEU_OK": "^\\s*(?:19[89]\\d|20(?:0\\d|1[0-8]))\\.\\d+\\s+((?:19[89]\\d|20(?:0\\d|1[0-8])))\\s+(\\d{1,3})\\s+(-?\\d+\\.\\d+)\\s+(-?\\d+\\.\\d+)\\s+(-?\\d+\\.\\d+)(?:\\s|$)",
+   "_NEU_ROW": "^\\s*\\d{4}\\.\\d+\\s+(-?\\d+\\.\\d+)\\s+(-?\\d+\\.\\d+)\\s+(-?\\d+\\.\\d+)\\s+(\\d+\\.\\d+)\\s+(\\d+\\.\\d+)\\s+(\\d+\\.\\d+)\\s*$",
+   "_NEU_YEAR": "^\\s*(\\d{4})\\.(\\d+)(?:\\s|$)",
+   "_SOPAC_RAW_NAME": "^([A-Za-z0-9]{4})r\\.neu(\\.Z)?$",
    "IGS_BLOCK_PATTERN": "^\\s*(3|4|10)\\.(\\d+)\\s",
-   "NEU_PATTERN": "^\\s*(?:19[89]\\d|20(?:0\\d|1[0-8]))\\.\\d+\\s+((?:19[89]\\d|20(?:0\\d|1[0-8])))\\s+(\\d{1,3})\\s+(-?\\d+\\.\\d+)\\s+(-?\\d+\\.\\d+)\\s+(-?\\d+\\.\\d+)(?:\\s|$)"
+   "NEU_YEAR_PATTERN": "^\\s*(\\d{4})\\.(\\d+)(?:\\s|$)",
+   "NEU_ROW_PATTERN": "^\\s*\\d{4}\\.\\d+\\s+(-?\\d+\\.\\d+)\\s+(-?\\d+\\.\\d+)\\s+(-?\\d+\\.\\d+)\\s+(\\d+\\.\\d+)\\s+(\\d+\\.\\d+)\\s+(\\d+\\.\\d+)\\s*$"
   },
   "runner": {
    "CHECK_D3_MIN": 10.0,
@@ -525,7 +539,8 @@
    "WORKERS": 4,
    "TASK_TIMEOUT_S": 3600,
    "SOPAC_URL": "http://garner.ucsd.edu/pub/timeseries/measures/ats/inputFiles/GLB_Raw_TrendNeuTimeSeries_sopac_20190727.tar",
-   "IGS_LOG_URL": "https://files.igs.org/pub/station/log/"
+   "IGS_LOG_URL": "https://files.igs.org/pub/station/log/",
+   "SOPAC_OTHER_SHARE_MAX": 0.001
   },
   "T023": {
    "CAMPAIGN_MIN": 3,
@@ -953,7 +968,7 @@
   },
   "T025_config": {
    "path": "experiments/T025/config.json",
-   "sha256": "45a5e911f5babe9b6f3311f8923a8705b7dc176bec2496a8958492830559dc01"
+   "sha256": "916fca272092e57f3915791bf47c5a46efc258f3caf99303c1fdfddf5eda07a2"
   }
  },
  "run_root": "D:/Faultline/runs/T025"

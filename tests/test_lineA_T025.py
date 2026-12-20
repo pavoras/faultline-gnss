@@ -28,8 +28,20 @@ for p in (SCRIPTS, HERE):
 R = importlib.import_module("lineA_T025")
 TA = importlib.import_module("test_attribution_T025")
 
-NEU_OK = b"2010.0014  2010   1    0.00100    -0.00200     0.00300   0.0010 0.0010 0.0030 0 0 0\n"
-NEU_LATE = b"2020.0014  2020   1    0.00100    -0.00200     0.00300   0.0010 0.0010 0.0030 0 0 0\n"
+NEU_OK = b"2010.0014   0.00100  -0.00200   0.00300  0.00100  0.00100  0.00300\n"
+
+
+def neu_ok(k):
+    """k rows of the observed layout on consecutive days from 2010-01-01 (mid-day decimal years, 4 digits)."""
+    import datetime as dt
+    out = []
+    for i in range(k):
+        d = dt.date(2010, 1, 1) + dt.timedelta(days=i)
+        L = (dt.date(d.year + 1, 1, 1) - dt.date(d.year, 1, 1)).days
+        doy = d.timetuple().tm_yday
+        out.append(b"%.4f   0.00100  -0.00200   0.00300  0.00100  0.00100  0.00300\n" % (d.year + (doy - 0.5) / L))
+    return b"".join(out)
+NEU_LATE = b"2020.0014   0.00100  -0.00200   0.00300  0.00100  0.00100  0.00300\n"
 
 
 def make_tar(path, members):
@@ -51,19 +63,101 @@ class Tmp(unittest.TestCase):
 class TestSecondSolutionArchive(Tmp):
     def test_gate_sopac(self):
         tar = os.path.join(self.tmp, "x.tar")
-        make_tar(tar, {"a/abcdCleanTrend.neu": b"# header 2024\n" + NEU_OK * 3 + NEU_LATE,
-                       "a/efghRawTrend.neu": NEU_OK, "b/efghRawTrend.neu": NEU_OK, "a/readme.txt": NEU_LATE})
+        Z = TA.lzw_compress
+        make_tar(tar, {"abcdr.neu.Z": Z(b"# header 2024\n" + neu_ok(3) + NEU_LATE),
+                       "abcdCleanTrend.neu.Z": Z(neu_ok(5)), "abcdRawTrend.neu": neu_ok(5),
+                       "efghr.neu": neu_ok(1), "b/efghr.neu.Z": Z(neu_ok(1)), "a/readme.txt": NEU_LATE,
+                       "ijklr.neu.Z": Z(NEU_LATE), "mnopr.neu.Z": TA.make_zip({"mnopr.neu": neu_ok(2) + NEU_LATE})})
         c = R.gate_sopac(self.tmp, tar)
-        self.assertEqual(c["members"], 3)
-        self.assertEqual(c["rejected_lock"], 1)
+        self.assertEqual(c["members"], 5)
+        self.assertEqual(c["compressed"], 4)
+        self.assertEqual(c["excluded_name"], 3)
+        self.assertEqual(c["kept"], 7)
+        self.assertEqual(c["rejected_lock"], 3)
+        self.assertEqual(c["other"], 0)
         self.assertEqual(c["ambiguous"], 1)
-        self.assertEqual(c["stations"], 1)
+        self.assertEqual(c["stations"], 2)
         import pickle
         with open(os.path.join(self.tmp, "sopac_gated.pkl"), "rb") as f:
             got = pickle.load(f)
-        self.assertEqual(list(got), ["ABCD"])
+        self.assertEqual(sorted(got), ["ABCD", "MNOP"])
+        self.assertEqual(len(got["ABCD"][0]), 3)
+        self.assertEqual(len(got["MNOP"][0]), 2)
         self.assertTrue((got["ABCD"][0] < at.LOCK_MJD).all())
-        self.assertFalse(os.path.exists(os.path.join(self.tmp, "a")))     # nothing extracted
+        self.assertEqual(sorted(os.listdir(self.tmp)), ["sopac_gated.pkl", "x.tar"])     # nothing extracted
+
+    def test_gate_sopac_stops_loudly(self):
+        Z = TA.lzw_compress
+        bad_rows = b"2010.0014 1e-3 2e-3 3e-3 1e-3 1e-3 1e-3\n"
+        cases = {"no raw-series member": {"abcdCleanTrend.neu.Z": Z(neu_ok(1))},
+                 "0 stations": {"abcdr.neu.Z": Z(NEU_LATE * 3)},
+                 "decode": {"abcdr.neu.Z": Z(neu_ok(3)), "efghr.neu.Z": neu_ok(1)},
+                 "format": {"abcdr.neu.Z": Z(neu_ok(998) + bad_rows * 2)}}
+        for k, members in cases.items():
+            tar = os.path.join(self.tmp, "x.tar")
+            make_tar(tar, members)
+            with self.assertRaises(lk.GateError, msg=k):
+                R.gate_sopac(self.tmp, tar)
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, "sopac_gated.pkl")), k)
+        # one row outside the format in 1000 dated rows is at the limit and passes
+        make_tar(tar, {"abcdr.neu.Z": Z(neu_ok(999) + bad_rows)})
+        self.assertEqual(R.gate_sopac(self.tmp, tar)["other"], 1)
+
+    def test_gate_sopac_stops_on_date_order(self):
+        Z = TA.lzw_compress
+        rows = neu_ok(5).splitlines(keepends=True)
+        for k, member in {"repeated": rows + rows[-1:], "decreasing": rows[::-1]}.items():
+            tar = os.path.join(self.tmp, "x.tar")
+            make_tar(tar, {"abcdr.neu.Z": Z(b"".join(member)), "efghr.neu.Z": Z(neu_ok(5))})
+            with self.assertRaises(lk.GateError, msg=k):
+                R.gate_sopac(self.tmp, tar)
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, "sopac_gated.pkl")), k)
+
+    def test_archive_pinned_by_size_and_hash(self):
+        path = os.path.join(self.tmp, "a.tar")
+        with open(path, "wb") as f:
+            f.write(b"x" * 10)
+        h = lk.sha256_file(path)
+        with mock.patch.object(R, "SOPAC_BYTES", 10):
+            with self.assertRaises(lk.GateError):
+                R.check_sopac_archive(path, {"bytes": 10, "sha256": h})        # right size, other hash
+            with mock.patch.object(R, "SOPAC_SHA256", h):
+                R.check_sopac_archive(path, {"bytes": 10, "sha256": h})
+                with self.assertRaises(lk.GateError):
+                    R.check_sopac_archive(path, {"bytes": 11, "sha256": h})
+                with open(path, "ab") as f:
+                    f.write(b"y")
+                with self.assertRaises(lk.GateError):
+                    R.check_sopac_archive(path, {"bytes": 10, "sha256": h})    # file changed after the manifest
+        self.assertEqual(R.SOPAC_SHA256, "c49890a6812a5f85ca657c6a19cfadeaa872e0df94c4a229dac92d92c4a01ce2")
+
+    def test_availability_runs_gate_selftest(self):
+        a = mock.Mock(workers=R.WORKERS, root=self.tmp)
+        with mock.patch.object(R, "registered_token"), mock.patch.object(R, "registration_key", return_value="k"), \
+                mock.patch.object(R, "gate_selftest", return_value={"sopac_neu": False, "steps": True}), \
+                mock.patch.object(R, "download_igs_logs") as dl:
+            with self.assertRaises(lk.GateError):
+                R.cmd_availability(a)
+            dl.assert_not_called()
+
+    def test_availability_refuses_root_of_another_registration(self):
+        a = mock.Mock(workers=R.WORKERS, root=self.tmp)
+        R.journal_guard(self.tmp, "pass1", "old-registration")
+        with mock.patch.object(R, "registered_token"), mock.patch.object(R, "registration_key", return_value="new"), \
+                mock.patch.object(R, "download_igs_logs") as dl:
+            with self.assertRaises(lk.GateError):
+                R.cmd_availability(a)
+            dl.assert_not_called()
+
+    def test_stop_rule_threshold(self):
+        base = {"members": 5, "decode_error": 0, "stations": 3, "kept": 9990, "rejected_lock": 0, "other": 10}
+        self.assertIsNone(R.sopac_stop_reason(base))
+        self.assertIsNotNone(R.sopac_stop_reason(dict(base, other=11)))
+        self.assertIsNotNone(R.sopac_stop_reason(dict(base, stations=0)))
+        self.assertIsNotNone(R.sopac_stop_reason(dict(base, decode_error=1)))
+        self.assertIsNotNone(R.sopac_stop_reason(dict(base, members=0)))
+        self.assertIsNotNone(R.sopac_stop_reason(dict(base, date_order=1)))
+        self.assertEqual(R.settings()["runner"]["SOPAC_OTHER_SHARE_MAX"], R.SOPAC_OTHER_SHARE_MAX)
 
     def test_gate_igs_logs(self):
         d = os.path.join(self.tmp, "igs_logs")
@@ -215,21 +309,63 @@ class TestSubsetsAndClasses(unittest.TestCase):
 
 
 class TestPrintedOutputIsBlind(Tmp):
+    def test_probe_axes(self):
+        """Field 2 follows NGL north and field 3 NGL east in a synthetic case; with the components swapped in
+        the loader the medians swap; stations without an NGL series or too few pairs are skipped."""
+        rng = np.random.default_rng(3)
+        days = np.arange(R.AXES_START_MJD - 50, R.AXES_START_MJD + 300)
+        noise = {}
+        members = {}
+        for k, name in enumerate(["aaa%d" % i for i in range(4)] + ["shrt"]):
+            nn, ee = np.cumsum(rng.normal(0, 1, len(days))), np.cumsum(rng.normal(0, 1, len(days)))
+            noise[name.upper()] = (nn, ee)
+            dd = days if name != "shrt" else days[:60]
+            rows = b"".join(b"%.4f %9.5f %9.5f %9.5f 0.00100 0.00100 0.00300\n"
+                            % (2010 + (d - R.AXES_START_MJD + 0.5) / 365.0, nn[i] * 1e-3, ee[i] * 1e-3, 0.0)
+                            for i, d in enumerate(dd) if d >= R.AXES_START_MJD and d < R.AXES_START_MJD + 365)
+            members["%sr.neu.Z" % name] = TA.make_zip({"%sr.neu" % name: rows})
+        tar = os.path.join(self.tmp, "x.tar")
+        make_tar(tar, members)
+
+        def loader(swap):
+            def load(name, start=None):
+                if name == "AAA3":
+                    raise FileNotFoundError(name)
+                nn, ee = noise[name]
+                sel = days >= start
+                north = nn[sel] * 1e-3 + rng.normal(0, 3e-4, sel.sum())
+                east = ee[sel] * 1e-3 + rng.normal(0, 3e-4, sel.sum())
+                if swap:
+                    north, east = east, north
+                return {"mjd": days[sel], "north": north, "east": east}, {}
+            return load
+        ax = R.probe_axes(tar, loader(False))
+        self.assertEqual(ax["stations"], 3)
+        self.assertGreater(ax["f2_N"], 0.5)
+        self.assertGreater(ax["f3_E"], 0.5)
+        self.assertLess(abs(ax["f2_E"]), 0.3)
+        sw = R.probe_axes(tar, loader(True))
+        self.assertGreater(sw["f2_E"], 0.5)
+        self.assertLess(abs(sw["f2_N"]), 0.3)
+
     def test_probe_prints_counts_only(self):
         raw = os.path.join(self.tmp, "raw")
         os.makedirs(os.path.join(raw, "sopac"))
         os.makedirs(os.path.join(raw, "igs_logs"))
         make_tar(os.path.join(raw, "sopac", R.SOPAC_URL.rsplit("/", 1)[1]),
-                 {"qwer%dRaw.neu" % i: NEU_OK * 20 + NEU_LATE for i in range(3)})
+                 {"qwe%dr.neu.Z" % i: TA.lzw_compress(neu_ok(20) + NEU_LATE) for i in range(3)})
         with open(os.path.join(raw, "igs_logs", "zxcv_20200101.log"), "wb") as f:
             f.write(TA.LOG)
         out = io.StringIO()
         with mock.patch.object(R, "RAW_ROOT", raw), contextlib.redirect_stdout(out):
             R.cmd_probe(None)
         text = out.getvalue()
-        self.assertIn("members 3 kept 60 rejected_lock 3", text)
+        self.assertIn("members 3 (compressed 3) excluded by name 0 decode errors 0; stations 3", text)
+        self.assertIn("kept 60 rejected_lock 3 header 0 other 0", text)
+        self.assertIn("members with repeated or decreasing dates 0", text)
+        self.assertIn("availability stop rule (other share max 0.0010): passes", text)
         self.assertIn("files 1 blocks kept 4 discarded 3", text)
-        for word in ("qwer", "QWER", "zxcv", "ZXCV", "RX ", "tree", "2015", "2010"):
+        for word in ("qwe", "QWE", "zxcv", "ZXCV", "RX ", "tree", "2015"):
             self.assertNotIn(word, text)
         self.assertNotIn("FAIL", text)
 
@@ -519,6 +655,8 @@ class TestInputsWriter(Tmp):
         if not all(os.path.exists(p) for p in need):
             self.skipTest("bound run files not on this machine")
         out = os.path.join(self.tmp, "inputs.json")
+        default = os.path.join(ROOT, R.PREREG_INPUTS)
+        before = lk.sha256_file(default) if os.path.exists(default) else None
         with mock.patch.object(lk, "_git", return_value=(0, "abc123\n", "")) as g:
             with contextlib.redirect_stdout(io.StringIO()):
                 R.cmd_inputs(mock.Mock(out=out))
@@ -531,7 +669,8 @@ class TestInputsWriter(Tmp):
         self.assertIn("T023_census", rec["files"])
         self.assertIn("T025_config", rec["files"])
         self.assertEqual(rec["settings"], R.settings())
-        self.assertFalse(os.path.exists(os.path.join(ROOT, R.PREREG_INPUTS)))
+        # --out leaves the registered inputs file (absent before registration) untouched
+        self.assertEqual(lk.sha256_file(default) if os.path.exists(default) else None, before)
 
 
 if __name__ == "__main__":
