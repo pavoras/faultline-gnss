@@ -442,3 +442,16 @@ D033 is restated in plain language. Nothing in T024 changes.
 - **Decision.** The reservation ends. Data from 2019-01-01 on may be used for the catalogue once the code that reads them has been reviewed and committed. Until that commit the loader lock stays in force.
 - **What it costs.** No confirmatory test of a precursor hypothesis on earthquakes from 2019 to the end of the record. Only earthquakes after the end of the downloaded record remain unseen, and they form the prospective set.
 - **Record.** Before the release, the hold-out was opened only through the registered gates (T017 and earlier), and these opened no 2019+ values. Two exceptions were counts only: the masked row-shape census of T025 (D036) and the SOPAC gate counts. Nothing from 2019 on was looked at before this decision.
+
+## D039 (2026-12-21) T026: a catalogue of offsets above their neighbourhood's own noise, by a direct scan of the whole record
+
+- **Why.** The T021 census keeps the K largest episodes per tile and stream: quiet tiles deliver K noise episodes, active tiles are cut at K, and no episode was compared with its tile's noise.
+- **Why not a filter on the T021 list.** Variant P has no candidate list independent of K. A first design with p-values over P's episodes was withdrawn after review.
+- **Decision.** Register T026 as a direct scan (rules in the ledger row). Kept: the centre and two of its four nearest neighbours, at least 10 km apart, each move by at least 5 mm and by a frozen multiple of their own tail-aware scatter. No ranking, no count per tile.
+- **Thresholds.** Base thresholds from a control that slides the neighbours by whole years (coincidences of independent site noise). A random half of the units is then scanned on real dates, and all thresholds are raised jointly until its unlabelled count, scaled, is within 20.
+- **What this is not.** Not a guaranteed bound: noise that clusters in single units is not transferred by a random split, and the rule counts unknown real signals as accidental, so at most 9 to 16 unlabelled episodes pass the calibration. A unit holding more than a quarter of the count is closed and reported. An excess of unknowns can show only against the slid count.
+- **Classes.** Local needs the raw and the residual statistic at the same sites without qualifying common motion; a local residual on a widespread offset is its own class. "Cause unknown" is reserved for local, unmasked episodes of the catalogue half on which no label fires and every gated label was testable.
+- **Validity first.** Exposure, masks and minimum denominators are bound before any value exists; controls and gates precede every real date.
+- **Lock.** Data from 2019 on are read only by the T026 runner through `faultline.release`, caches included; a dated follow-up to `prereg/lineB_split.md` records the release and its effect on rules 1 to 4.
+- **Limits.** Horizontal only; no detections, candidates, rates or false-discovery rate. No catalogue at all is a reportable outcome.
+- **Registration.** `prereg/T026_catalogue.md`, `prereg/T026_inputs.json`, `experiments/T026/config.json`; `prereg/T026_binding.json` is committed before the controls.
