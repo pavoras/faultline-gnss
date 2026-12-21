@@ -100,9 +100,9 @@ def inputs(inventory):
     for _, a, _, _ in release.load_station_released():
         last = int(a["mjd"][-1])
         active += int(last > july)
-        complete += int(last == end - 1)
+        complete += int(last >= end - 31)  # reaches the end: data in the last 31 days (amendment 1)
     if not active or complete < active * C["coverage"]:
-        raise release.Refusal("insufficient coverage through release end")
+        raise release.Refusal(f"insufficient coverage through release end: {complete} of {active} stations")
     rows, weights = machines()
     inventory.update(active=active, complete=complete, machines=rows, weights=weights)
     registration(release.INPUTS, inventory)

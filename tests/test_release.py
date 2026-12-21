@@ -178,10 +178,17 @@ class ReleaseTests(unittest.TestCase):
     def test_inventory_and_coverage_stop_before_writing(self):
         import numpy as np
         stop = io_ngl.date_to_mjd(dt.date(2017, 1, 1))
-        mock_stream = [("T", {"mjd": np.array([stop-2])}, {}, None)]
+        mock_stream = [("T", {"mjd": np.array([stop-32])}, {}, None)]
         with patch.object(r, "load_station_released", return_value=mock_stream), \
                 patch.object(run, "registration", side_effect=AssertionError):
             with self.assertRaises(r.Refusal):
+                run.inputs(dict(end=stop))
+        # Amendment 1: data within the last 31 days reach the end.
+        mock_stream = [("T", {"mjd": np.array([stop-31])}, {}, None)]
+        with patch.object(r, "load_station_released", return_value=mock_stream), \
+                patch.object(run, "machines", side_effect=LookupError), \
+                patch.object(run, "registration", side_effect=AssertionError):
+            with self.assertRaises(LookupError):
                 run.inputs(dict(end=stop))
 
     def test_bind_rejects_changed_availability(self):
