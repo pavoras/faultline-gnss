@@ -725,48 +725,14 @@ class ShardTests(unittest.TestCase):
         self.assertEqual(back["c"], {(0, "x", 1): [None, True]})
         self.assertEqual(back["e"], [0, 1, 2])
 
-    def test_execute_shard_then_merge_writes_unsharded_bytes(self):
-        from contextlib import nullcontext, ExitStack
-        f, m, binding = self.controls_case()
-
-        host = runner.host_hash()
-        inventory = dict(end=None, weights=self.WEIGHTS,
-                         machines=[dict(machine=x, host=host, speed=1.) for x in "AB"])
-
-        def run(*modes):
-            cache = {"rows.npz": b""}
-            def write(name, data):
-                self.assertNotIn(name, cache)
-                cache[name] = data
-                return runner.release.digest(data)
-            def read(name):
-                if name not in cache:
-                    raise FileNotFoundError(name)
-                return cache[name]
-            with ExitStack() as stack:
-                for target, value in [("read", read), ("write", write), ("stage_inputs", lambda step: {}),
-                                      ("prerequisites", lambda step, fetch: (binding, "prev")),
-                                      ("context", lambda end, locked: (f, m, None)),
-                                      ("restore_rows", lambda *a: None),
-                                      ("workers", lambda *a, **k: nullcontext(None))]:
-                    stack.enter_context(patch.object(runner, target, value))
-                stack.enter_context(patch.object(runner, "position", lambda previous, inventory: dict(
-                    head="head", binding="b", previous=previous, weights=inventory["weights"],
-                    libraries=self.EXPECTED["libraries"],
-                    machines=[dict(machine=r["machine"], host=r["host"]) for r in inventory["machines"]])))
-                for how in modes:
-                    runner.execute("controls", inventory, how)
-            return cache
-
-        plain = run(dict(mode="full"))
-        sharded = run(*[dict(mode="shard", shard=k, of=2, weights=self.WEIGHTS, machine="AB"[k-1]) for k in (1, 2)],
-                      dict(mode="merge", of=2))
-        for name in ("controls.json", "controls_link.json"):
-            self.assertEqual(sharded[name], plain[name])
-        link = json.loads(sharded["controls_shard2of2_link.json"])
-        self.assertEqual((link["previous"], link["head"], link["weights"]), ("prev", "head", self.WEIGHTS))
-        with self.assertRaises(runner.release.Refusal):
-            run(dict(mode="shard", shard=1, of=2, weights=self.WEIGHTS, machine="A"), dict(mode="merge", of=2))
+    def test_merge_without_every_shard_is_refused(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder, Synthetic(folder, inline=True) as run:
+            run.run(mode="shard", shard=1, of=2, weights=run.WEIGHTS, machine="A")
+            link = json.loads(run.result("controls_shard1of2_link"))
+            self.assertEqual((link["previous"], link["head"], link["weights"]), ("prev", "head", run.WEIGHTS))
+            with self.assertRaisesRegex(runner.release.Refusal, "missing shard"):
+                run.run(mode="merge", of=2)
 
     def test_merge_refuses_misfiled_results_and_blocks(self):
         f, m, binding = self.controls_case()
@@ -874,8 +840,444 @@ class ShardTests(unittest.TestCase):
             runner.merge_shards("controls", binding, {}, [good[0], other[1]], self.EXPECTED, f, m)
 
 
+class DropTests(unittest.TestCase):
+    def test_injected_fields_are_freed_without_the_collector(self):
+        import gc, weakref
+        f, m, _ = positive_field()
+        made, plain = [], c.Field.__init__
+        def init(self, *a, **k):
+            plain(self, *a, **k)
+            made.append(weakref.ref(self))
+        spec = dict(seed=2, centre=0, members=(0, 1, 2, 3, 4), t=52200, d=D, pop=POP)
+        gc.collect()
+        gc.disable()
+        try:
+            with patch.object(c.Field, "__init__", init):
+                for kind, more in (("I", dict(source="thrust", size=1, mm=20, ramp=7)), ("L4", {}), ("L8", {})):
+                    self.assertTrue(c.test_item(f, m, dict(spec, kind=kind, **more))["outcomes"])
+            self.assertGreater(len(made), 3)           # removal fields are among them
+            self.assertEqual([x for x in made if x() is not None], [])
+        finally:
+            gc.enable()
+
+    def test_evicted_removal_fields_are_freed(self):
+        import gc, weakref
+        f, _, _ = positive_field()
+        gc.collect()
+        gc.disable()
+        try:
+            works = [weakref.ref(c._retry_field(f, {f"S{j}"}, False)[0]) for j in range(9)]
+            self.assertEqual([x() is not None for x in works], [False]*8 + [True])
+            f.drop_retries()
+            self.assertIsNone(works[-1]())
+        finally:
+            gc.enable()
+
+
+# Whole stages on synthetic stations, with real worker processes and files.
+def boundary(cache, step):
+    """The release boundary of a synthetic run, for this process."""
+    release = runner.release
+    release.CACHE, release.ROOT = Path(cache), Path(cache).parent
+    release._guard, release._main = (lambda: None), (lambda: step)
+
+
+def stage_worker(cache, prefix, *args):
+    boundary(cache, prefix.split("_")[0])
+    runner._init_mapped(prefix, *args)
+
+
+def faulty_task(item):
+    """Fails at one item, once or always, as the environment says."""
+    import os
+    kind, i, flag = os.environ["T026_FAULT"].split("|")
+    if item["id"] == int(i) and not Path(flag).exists():
+        if kind == "code":
+            raise ValueError("code error")
+        Path(flag).touch()
+        if kind == "kill":
+            os._exit(3)
+        raise np._core._exceptions._ArrayMemoryError((300, 2000, 2), np.dtype("f8"))
+    return runner.task(*runner._WORK[:3], item)
+
+
+class InlinePool:
+    """A pool in this process, for the tests that are not about processes."""
+    def __init__(self, n, initializer, initargs):
+        import pickle
+        initializer(*pickle.loads(pickle.dumps(initargs)))       # copies, as a process gets
+
+    def __enter__(self):
+        return self
+
+    def map(self, function, jobs, chunksize=1, buffersize=None):
+        return map(function, jobs)
+
+    def __exit__(self, *error):
+        import gc
+        runner._WORK[0].drop()
+        runner._WORK = None                # close the mapped files
+        gc.collect()
+
+
+class Synthetic:
+    """Patches that stand for the released data, the registration and the cache."""
+    WEIGHTS = [8, 6]
+
+    def __init__(self, folder, step="controls", workers=(2,), blocks=3, inline=False):
+        self.root, self.step = Path(folder).resolve(), step
+        self.cache, self.workers, self.blocks = self.root / "cache", workers, blocks
+        self.binding = self.inputs = None
+        self.inline = inline
+
+    def stream(self, *, with_loading=False):
+        for name, a in self.records.items():
+            j = self.geo.by_name[name]
+            yield name, dict(mjd=a.days, east=a.en[:, 0]/1000, north=a.en[:, 1]/1000,
+                             bad_sigma=np.zeros(len(a.days), bool)), dict(
+                lat=self.geo.pos[j][0], lon=self.geo.pos[j][1]), np.zeros_like(a.en) if with_loading else None
+
+    def restore(self, field, meta, _):
+        meta.site_masks = {d: np.array([meta.mask(j, field.cal.grid, d) for j in range(len(field.geo.sites))])
+                           for d in c.C["durations"]}
+
+    def __enter__(self):
+        from contextlib import ExitStack
+        from functools import partial
+        from itertools import cycle
+        self.cache.mkdir(exist_ok=True)
+        (self.root / "tiles.json").write_text('{"tiles": {}}')
+        (self.cache / "rows.npz").touch()
+        f, _, self.records = synthetic(True, start=50500, end=53500)
+        for a in self.records.values():
+            a.en[a.days >= 52200, 0] += 20
+        self.geo = f.geo
+        release, host, counts = runner.release, runner.host_hash(), cycle(self.workers)
+        self.stack = ExitStack()
+        for target, name, value in [
+                (release, "CACHE", self.cache), (release, "ROOT", self.root), (release, "TILES", "tiles.json"),
+                (release, "_guard", lambda: None), (release, "_main", lambda: self.step),
+                (release, "load_station_released", self.stream),
+                (release, "read_catalogue_released", lambda kind="comcat": ((), ()) if kind == "lists" else []),
+                (release, "read_gcmt_released", list), (release, "read_steps_released", dict),
+                (runner, "restore_rows", self.restore), (runner, "stage_inputs", lambda step: self.inputs),
+                (runner, "prerequisites", lambda step, fetch: (self.binding, "prev")),
+                (runner, "worker_count", lambda limit: min(limit, next(counts))),
+                (runner, "BLOCK", dict.fromkeys(runner.BLOCK, self.blocks)),
+                (runner, "position", lambda previous, inventory: dict(
+                    head="head", binding="b", previous=previous, weights=self.WEIGHTS,
+                    libraries=runner.environment()["libraries"], machines=[dict(machine=x, host=host) for x in "AB"]))]:
+            self.stack.enter_context(patch.object(target, name, value))
+        if self.inline:
+            self.stack.enter_context(patch.object(runner, "ProcessPoolExecutor", InlinePool))
+        else:
+            self.stack.enter_context(patch.object(runner, "_init_mapped", partial(stage_worker, str(self.cache))))
+        self.field, self.meta, _ = runner.context(53500, True)
+        units = sorted({s.unit for s in self.field.geo.sites})
+        halves = {u: (c.CAL, c.EVAL)[i % 2] for i, u in enumerate(units)}
+        self.levels = {f"{d}/{k}": LEVELS for d in c.C["durations"] for k in range(4)}
+        plan = [dict(kind=k, id=i, centre=0, members=[0, 1, 2, 3, 4], t=52200 - 40*(i % 3), d=D, seed=3+i, pop=POP)
+                for i, k in enumerate(("C6", "L4", "C1", "C6", "L9", "C7", "C6"))]
+        plan += [dict(kind="N", id=7+j, centre=j) for j in range(5)]
+        self.binding = dict(controls=plan, halves=halves, exposure=[
+            (u, h, p, 10) for u, h in halves.items() for p in self.levels])
+        self.inputs = {}
+        self.inventory = dict(end=53500, weights=self.WEIGHTS,
+                              machines=[dict(machine=x, host=host, speed=1.) for x in "AB"])
+        if self.step in ("calibration", "scan"):
+            strict = {p: (8, 8) for p in self.levels}
+            steps = {"1": gates(self.levels), "0": dict(gates(self.levels), thresholds=strict)}
+            ix = np.flatnonzero(abs(self.field.cal.grid - 52200) <= 20).tolist()
+            unit = self.field.geo.sites
+            rows = [[[j, *(k for k in range(5) if k != j)], ix[j:], d, f"{d}/1", halves[unit[j].unit], [0]*5]
+                    for j in range(5) for d in c.C["durations"]]
+            slid = dict(candidates=[rows, [], rows[::-1], [row[:5] + [[0, 0, 0, 1, -1]] for row in rows[3:6]]],
+                        summary=dict(tasks=1), pooled={})
+            self.inputs = dict(decision=dict(steps=steps, base=sorted(self.levels)),
+                               frozen=dict(step=1, thresholds=self.levels, closed=units[:1]), controls=slid, prior=[])
+        return self
+
+    def __exit__(self, *error):
+        self.stack.__exit__(*error)
+
+    def expected(self):
+        """The plain computation in this process, without files or blocks."""
+        return runner.encode(runner.stage_result(self.step, self.binding, self.field, self.meta, None, None, self.inputs))
+
+    def run(self, **how):
+        import contextlib, io
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            runner.execute(self.step, self.inventory, how or dict(mode="full"))
+        return out.getvalue(), err.getvalue()
+
+    def result(self, name=None):
+        return (self.cache / f"{name or self.step}.json").read_bytes()
+
+    def reset(self):
+        for path in self.cache.glob(self.step + "*"):
+            path.unlink()
+
+
+def killed_run(folder):
+    """The process ends without any clean-up right after its second block."""
+    import os
+    with Synthetic(folder) as run:
+        store, seen = runner.release.write_work, []
+        def write(name, parts):
+            sha = store(name, parts)
+            seen.append(name)
+            if sum("_items" in x for x in seen) == 2:
+                os._exit(9)
+            return sha
+        with patch.object(runner.release, "write_work", write):
+            run.run()
+
+
+class StageTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+
+    def fault(self, kind, i=4):
+        import os
+        from contextlib import ExitStack
+        stack = ExitStack()
+        flag = Path(self.folder.name) / "fault"
+        stack.enter_context(patch.dict(os.environ, T026_FAULT=f"{kind}|{i}|{flag}"))
+        stack.enter_context(patch.object(runner, "_task", faulty_task))
+        stack.enter_context(patch.object(runner.time, "sleep", lambda s: None))
+        return stack
+
+    def test_controls_bytes_for_any_number_of_workers(self):
+        for workers in ((1,), (4,), (3, 1, 2)):
+            with self.subTest(workers=workers), Synthetic(self.folder.name, workers=workers, blocks=5) as run:
+                run.reset()
+                out, _ = run.run()
+                self.assertEqual(run.result(), run.expected())
+                self.assertRegex(out.splitlines()[0], r"^[-0-9]+ [:0-9]+ controls items 1/3 workers \d free [0-9.]+ GB$")
+                self.assertEqual(len(out.splitlines()), 3)
+                self.assertEqual([p.name for p in (run.cache / "work").iterdir()], ["controls_full_run.lock"])
+                self.assertEqual(run.run()[0], "controls is complete\n")
+                with patch.object(runner, "prerequisites", lambda step, fetch: (run.binding, "other")), \
+                        self.assertRaisesRegex(runner.release.Refusal, "belongs to another run"):
+                    run.run()
+
+    def test_every_long_stage_full_and_merged(self):
+        for step in ("controls", "calibration", "scan"):
+            with self.subTest(step=step), Synthetic(self.folder.name, step, blocks=60, inline=True) as run:
+                expected = run.expected()
+                run.run()
+                self.assertEqual(run.result(), expected)
+                link = (run.cache / f"{step}_link.json").read_bytes()
+                run.reset()
+                for k in (1, 2):
+                    run.run(mode="shard", shard=k, of=2, weights=run.WEIGHTS, machine="AB"[k-1])
+                    payload = runner.shard_payload(step, run.binding, run.field, run.meta, None, None, run.inputs, k,
+                                                   run.WEIGHTS)
+                    body, plain = runner.shard_record(step, payload, k, run.WEIGHTS, runner.position("prev", None), "AB"[k-1])
+                    self.assertEqual(run.result(f"{step}_shard{k}of2"), body)
+                    self.assertEqual(run.result(f"{step}_shard{k}of2_link"), plain)
+                run.run(mode="merge", of=2)
+                self.assertEqual(run.result(), expected)
+                self.assertEqual((run.cache / f"{step}_link.json").read_bytes(), link)
+                if step == "scan":
+                    result = json.loads(expected)
+                    self.assertTrue(result["episodes"])
+                    self.assertTrue(any(x["slid"] for x in result["units"].values()))
+
+    def test_continues_after_a_kill(self):
+        import multiprocessing
+        process = multiprocessing.get_context("spawn").Process(target=killed_run, args=(self.folder.name,))
+        process.start()
+        process.join()
+        self.assertEqual(process.exitcode, 9)
+        with Synthetic(self.folder.name) as run:
+            # The inputs are taken over, also with another number of workers.
+            with patch.object(runner, "mapped_context", side_effect=AssertionError), patch.dict(c.C, workers=1):
+                out, _ = run.run()
+            self.assertEqual([" kept " in x for x in out.splitlines()], [True, True, False, False])
+            self.assertEqual(run.result(), run.expected())
+
+    def test_code_error_stops_and_the_blocks_before_it_stay(self):
+        with Synthetic(self.folder.name, inline=True) as run:
+            order = [x["id"] for x in run.binding["controls"]]
+            with self.fault("code", order[-1]), self.assertRaisesRegex(ValueError, "code error"):
+                run.run()
+            self.assertFalse((run.cache / "controls.json").exists())
+            kept = sorted((run.cache / "work").glob("*_items*"))
+            self.assertTrue(kept)
+            # A damaged block is computed again.
+            data = bytearray(kept[0].read_bytes())
+            data[-3] ^= 1
+            kept[0].write_bytes(data)
+            out, _ = run.run()
+            self.assertNotIn("kept", out.splitlines()[0])
+            self.assertEqual(run.result(), run.expected())
+
+    def test_foreign_blocks_and_inputs(self):
+        with Synthetic(self.folder.name, inline=True) as run:
+            with self.fault("code", run.binding["controls"][-1]["id"]), self.assertRaises(ValueError):
+                run.run()
+            place = runner.position("prev", None)
+            for key in ("head", "binding", "previous", "libraries"):
+                other = dict(place, **{key: "other"})
+                with self.subTest(key=key), patch.object(runner, "position", lambda *a: other), \
+                        self.assertRaisesRegex(runner.release.Refusal, "belongs to another run"):
+                    run.run()
+            with patch.object(runner, "host_hash", lambda: "0"*12), \
+                    self.assertRaisesRegex(runner.release.Refusal, "belongs to another run"):
+                run.run()
+            with patch.dict(c.C, tail=.94), self.assertRaisesRegex(runner.release.Refusal, "belongs to another run"):
+                run.run()
+            for change in (dict(weights=[7, 7]), dict(machines=[])):
+                with self.subTest(change=change), patch.object(runner, "position", lambda *a: dict(place, **change)), \
+                        self.assertRaisesRegex(runner.release.Refusal, "belongs to another run"):
+                    run.run()
+            # The same place, but another plan.
+            with patch.dict(run.binding, controls=run.binding["controls"][1:]), \
+                    self.assertRaisesRegex(runner.release.Refusal, "belongs to another run"):
+                run.run()
+
+    def test_dead_worker_and_memory_error_repeat_the_block(self):
+        for kind, name in (("kill", "BrokenProcessPool"), ("memory", "MemoryError")):
+            with self.subTest(kind=kind), Synthetic(self.folder.name, blocks=7) as run, self.fault(kind):
+                run.reset()
+                (Path(self.folder.name) / "fault").unlink(missing_ok=True)
+                _, err = run.run()
+                self.assertRegex(err, rf"block repeated after \w*{name} \(1\)")
+                self.assertEqual(run.result(), run.expected())
+
+    def test_a_stop_between_result_and_link(self):
+        for step in ("controls", "thresholds"):
+            with self.subTest(step=step), Synthetic(self.folder.name, step, inline=True) as run, \
+                    patch.object(runner.time, "sleep", lambda s: None):
+                run.binding.update(rate=1e9, denominators={})
+                if step == "controls":
+                    run.run()
+                run.run()
+                result, link = run.result(), run.result(step + "_link")
+                (run.cache / f"{step}_link.json").unlink()
+                run.run()
+                self.assertEqual((run.result(), run.result(step + "_link")), (result, link))
+                run.run()                                   # complete: nothing to do
+                (run.cache / f"{step}_link.json").unlink()
+                (run.cache / f"{step}.json").write_bytes(result + b" ")
+                with self.assertRaisesRegex(runner.release.Refusal, "different result"):
+                    run.run()
+                (run.cache / f"{step}.json").write_bytes(result)
+                run.run()
+
+    def test_file_actions_are_repeated_after_a_passing_failure(self):
+        import contextlib, io
+        def windows(code):
+            return OSError(22, "busy", "file", code)
+        def fails(errors):
+            errors = iter(errors)
+            def action():
+                for error in errors:
+                    raise error
+                return "done"
+            return action
+        waits, err = [], io.StringIO()
+        with patch.object(runner.time, "sleep", waits.append), contextlib.redirect_stderr(err):
+            self.assertEqual(runner.patient(fails([windows(5), windows(32), MemoryError(), runner.release.Refusal()])), "done")
+            self.assertEqual(waits, [30]*4)
+            self.assertEqual(len(err.getvalue().splitlines()), 4)
+            for error, times in ((windows(32), 5), (windows(5), 5), (runner.release.Refusal("no"), 5), (windows(3), 1),
+                                 (FileNotFoundError("x"), 1), (ValueError("x"), 1)):
+                seen = []
+                def action():
+                    seen.append(1)
+                    raise error
+                with self.subTest(error=error), self.assertRaises(type(error)):
+                    runner.patient(action)
+                self.assertEqual(len(seen), times)
+
+    def test_a_repeated_result_is_written_whole(self):
+        """Its pieces come from a generator, which must start anew."""
+        with Synthetic(self.folder.name, inline=True) as run:
+            replace_, failed = runner.release.os.rename, []
+            def rename(a, b):
+                if not failed:
+                    failed.append(a)
+                    raise PermissionError(13, "busy", "file", 32)
+                return replace_(a, b)
+            with patch.object(runner.release.os, "rename", rename), patch.object(runner.time, "sleep", lambda s: None):
+                run.run()
+            self.assertTrue(failed)
+            self.assertEqual(run.result(), run.expected())
+
+    def test_exit_codes(self):
+        import contextlib, io
+        for error, code in ((None, 0), (runner.release.Refusal("x"), 3), (MemoryError(), 4),
+                            (runner.BrokenProcessPool(), 4), (OSError(22, "x", "f", 1455), 4), (OSError(22, "x", "f", 32), 4),
+                            (runner.Busy("x"), 5), (ValueError("x"), 6), (FileNotFoundError("x"), 6)):
+            with self.subTest(error=error), patch.object(runner, "main", side_effect=error), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(runner.status(), code)
+
+    def test_repeated_failures_end_the_stage(self):
+        class Pool:
+            def __enter__(self):
+                raise MemoryError
+            def __exit__(self, *a):
+                pass
+        asked = []
+        with patch.object(runner, "worker_count", lambda limit: asked.append(limit) or limit), \
+                patch.object(runner.time, "sleep", lambda s: None), self.assertRaises(MemoryError):
+            runner.run_block(lambda n: Pool(), None, [1, 2, 3])
+        self.assertEqual(asked, [4, 3, 2, 1, 1])
+
+    def test_low_memory_waits_and_does_not_use_up_the_deadline(self):
+        import contextlib, io
+        clock, wait = [0.], dict(total=0., since=None, credited=0.)
+        def sleep(seconds):
+            clock[0] += seconds
+        def free():
+            return 2.5e9 if clock[0] < 3000 else 5.2e9
+        err = io.StringIO()
+        with patch.object(runner, "free_memory", free), patch.object(runner.time, "sleep", sleep), \
+                patch.object(runner.time, "monotonic", lambda: clock[0]), patch.object(runner, "_WAIT", wait), \
+                patch.object(runner.threading, "Timer") as timer, patch.object(runner.os, "_exit") as end, \
+                contextlib.redirect_stderr(err):
+            self.assertEqual(runner.worker_count(4), 3)
+            self.assertEqual(runner.worker_count(2), 2)
+            self.assertEqual(len(err.getvalue().splitlines()), 5)          # one line in ten minutes
+            runner._timeout()
+            self.assertEqual(timer.call_args.args, (3000, runner._timeout))
+            end.assert_not_called()
+            runner._timeout()
+            end.assert_called_once_with(124)
+
+    def test_second_start_is_refused_while_the_first_runs(self):
+        with Synthetic(self.folder.name) as run:
+            stage = runner.Stage("controls", dict(mode="full"), {}, {})
+            with stage, self.assertRaisesRegex(runner.Busy, "already running"):
+                run.run()
+
+    def test_thresholds_from_reduced_controls(self):
+        with Synthetic(self.folder.name) as run:
+            data = run.expected()
+            full = json.loads(data)
+            self.assertEqual(runner.read_controls(data), dict(full, results=[]))
+            opened = 0
+            for rate in (1e9, .5, 0.):
+                binding = dict(run.binding, rate=rate, denominators={})
+                light = runner.read_controls(data, binding)
+                want = runner.thresholds(binding, full)
+                opened += bool(want["base"])
+                with self.subTest(rate=rate):
+                    self.assertEqual(runner.encode(runner.thresholds(binding, light)), runner.encode(want))
+                    self.assertEqual(any(x["outcomes"] for x in light["results"]), bool(want["base"]))
+                    self.assertLess(len(runner.encode(light)), len(data))
+            self.assertTrue(opened)
+
+
 THREAD_PROBE = """
 import hashlib, sys
+import numpy, scipy.linalg       # BLAS starts here, with the threads of the environment
 sys.path[:0] = [{tests!r}, {src!r}, {scripts!r}]
 import test_catalogue_T026 as T
 f, m, _ = T.positive_field()
@@ -898,7 +1300,7 @@ class ThreadTests(unittest.TestCase):
         code = THREAD_PROBE.format(tests=str(root / "tests"), src=str(root / "src"), scripts=str(root / "scripts"))
         digests = set()
         for threads in ("1", "4"):
-            env = dict(os.environ, OPENBLAS_NUM_THREADS=threads, OMP_NUM_THREADS=threads)
+            env = dict(os.environ, OPENBLAS_CORETYPE="Haswell", OPENBLAS_NUM_THREADS=threads, OMP_NUM_THREADS=threads)
             done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=900)
             self.assertEqual(done.returncode, 0, done.stderr[-2000:])
             digests.add(done.stdout.strip().splitlines()[-1])

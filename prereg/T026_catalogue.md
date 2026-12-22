@@ -181,3 +181,19 @@ Seeds, the injection design and all thresholds of sections 3 to 7 are in the set
 ## 12. Fallback
 
 If the whole-record run cannot be registered, the same rules apply to data before 2019 through the locked loader, without `release.py`, registered as its own file.
+
+## 13. Amendment 2 (2026-12-22): memory, resume; before any control result
+
+**Reason.** The first controls shard of machine A stopped after 2.5 h because the machine ran out of memory. The shard of machine B had been refused at its start. No control result was written, printed or seen. This amendment changes how the run is executed, not what it computes: sites, windows, classes, thresholds, labels, controls, gates, seeds and the order of the steps are unchanged. On data before 2019 the old and the new code give byte-identical results.
+
+**Execution (replaces "Four workers per machine" in section 10).** One to four workers, chosen by the free memory, which leave a reserve for other programs; one BLAS thread per worker. The number of workers does not affect the result. Items are computed in regional order and stored in the order of the plan. Finished blocks are saved; the same command continues after them if commit, registration files, machine, weights, libraries and chain position are the same, and is refused otherwise. A damaged block is computed again.
+
+**Errors.** A block that ends by lack of memory or a lost worker process is repeated for its unfinished jobs. A file action that fails for lack of memory, because another program holds the file, or by a refusal is repeated with all checks. Both a limited number of times. Any other error is a code error and stops the run, as before.
+
+**Time.** Waiting for memory does not count towards the bound of a stage. The bound applies to each started process, so a resumed stage may take longer in total than section 10 allows. A stage that was stopped by its bound is not restarted automatically; the cause is found first, and continuing is recorded in the decision log.
+
+**Released values on disk (adds to section 2).** The shared arrays and the saved blocks of the long stages lie under `D:/Faultline/derived/T026/work/`. They are written and read only through guarded functions of `src/faultline/release.py`, with the refusals of section 2, and are deleted at the end of the stage; a stage that is not continued leaves them there.
+
+**Availability tables kept.** The tables were made from the commit 09d8f32 and bound in 9e3457e (`availability.json` sha256 a70b842e88e1cc1788362622f8d2216e03f30e40c12774ccfb2cf6e53b509e03, `rows.npz` sha256 5bb3671df32a9d30aa0497c30444810acee593fb31e25d4e80cbc5e6663bb4eb). They are not computed again: no function that `availability` uses has changed. The code does not check from which commit the tables come; this paragraph is the record. The steps `speed`, `inputs` and `bind` are repeated. The earlier `T026_inputs.json` and `T026_binding.json` stay in the history. The new files must equal them in the hashes of the input data, the release end, the station counts, the halves, r*, the control items and the minimum denominators; the comparison is recorded in the decision log before the controls start. Shard weights may differ; they only split the work.
+
+**Correction to section 7.** The limit of 3600 s per task is withdrawn. The registered code never had it, because a result must not depend on the speed of a machine (D040). No item is counted as failed because of its duration.

@@ -521,6 +521,18 @@ class Field:
         return ([self.raw(j, d) for j in members],
                 [self.residual(j, key, d) for j in members], self.motion(key, d))
 
+    def drop_retries(self):
+        """Free the removal fields at once. Each is a reference cycle (field,
+        bound cache, field) that the collector finds much later, if at all."""
+        for work, _ in self.retries.values():
+            vars(work).clear()
+        self.retries.clear()
+
+    def drop(self):
+        """Free an injected field and its arrays. It must not be used again."""
+        self.drop_retries()
+        vars(self).clear()
+
 
 def slides(centre, replicate):
     rng = np.random.default_rng([C["seed_slide"], centre, replicate])
@@ -845,7 +857,7 @@ def _retry_field(field, stations, subtract):
         work.motion = field.motion
         geo.rings = field.geo.rings
     if len(field.retries) >= 8:
-        field.retries.clear()
+        field.drop_retries()
     field.retries[key] = work, empty
     return work, empty
 
@@ -976,8 +988,9 @@ def label_hit(field, meta, h, g6=True, cache=None):
     return states, fired
 
 
-def label_episode(ep, field, meta, g6=True):
-    results = [label_hit(field, meta, h, g6) for h in ep.parts]
+def label_episode(ep, field, meta, g6=True, known=None):
+    """known: the results of label_hit by id(hit), if they exist already."""
+    results = [known[id(h)] if known else label_hit(field, meta, h, g6) for h in ep.parts]
     ep.fired = set.union(*(f for _, f in results))
     for k in range(1, 12):
         states = [s[k] for s, _ in results]
@@ -1604,5 +1617,10 @@ def test_item(field, meta, item, *, fast=True):
         result["outcomes"].append(dict(pop=pop, thresholds=[r, v], centre=h.centre,
             t=h.t, kind=h.kind, strength=h.strength, fired=sorted(fired),
             labels=states, accounts=accounts))
+    # The result holds no array of the field. Only caches are lost here.
+    if event:
+        field.drop_retries()
+    else:
+        field.drop()
     return result
 

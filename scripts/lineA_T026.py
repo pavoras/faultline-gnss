@@ -5,6 +5,7 @@ Usage: lineA_T026.py speed --machine X      (each machine, before `inputs`)
        lineA_T026.py <controls|calibration|scan> --shard k/n --weights w1,...,wn --machine X
        lineA_T026.py merge <controls|calibration|scan> --of n
 Shard files are copied into the cache of the merging machine before `merge`.
+A stopped controls, calibration, scan or merge continues with the same command.
 """
 import os
 
@@ -12,18 +13,27 @@ import os
 # one instruction set before numpy loads, so both run the same code paths.
 os.environ["OPENBLAS_CORETYPE"] = "Haswell"  # BLAS_ENV below must agree
 os.environ["MKL_CBWR"] = "AVX2"
+# Each BLAS thread reserves memory. No result depends on their number (tested).
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
 
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from contextlib import contextmanager, ExitStack
 from dataclasses import fields as dataclass_fields
 from functools import lru_cache
 from multiprocessing.shared_memory import SharedMemory
 import ctypes
 import hashlib
+import itertools
+import msvcrt
+import multiprocessing
+import pickle
 import platform
 import re
 import threading
+import traceback
+import types
 import io
 import json
 from pathlib import Path
@@ -138,8 +148,8 @@ def blocks(field, halves=None, half=None, closed=()):
                 yield unit, d, members, ix, pop
 
 
-# Workers receive arrays in anonymous RAM. Only the registered parent opens
-# files. A compact, immutable null measurement table is shared across items.
+# The workers of `availability` receive arrays in anonymous RAM; only the
+# registered parent opens files. The long stages below use mapped files instead.
 NULL = np.dtype([("delta", "f8", 2), ("removed", "f8", 2), ("before", "u1"), ("after", "u1")])
 _WORK = None
 
@@ -216,6 +226,314 @@ def workers(field, meta, halves=None, prime=False):
             for _ in pool.map(_prime, layout, chunksize=8, buffersize=C["workers"]*2):
                 pass
         yield pool
+
+
+# Long stages: controls, calibration and scan, sharded or not. The measured
+# inputs are file-backed and read-only, one copy for all workers: they need no
+# commit, and the system can drop their pages. The parent keeps no series.
+# Finished blocks of work are kept on disk, so the same command continues after
+# a stop. All of these files belong to the release boundary (release.open_work).
+SMALL = dict(daily=384, measure=384, predictions=64, attempts=64, repeat_scores=32,
+             vector=384, raw=192, motion=24, residual=192)
+MAPPED = ("daily.bin", "null.bin", "masks.bin")
+BLOCK = dict(items=192, hits=2048, labels=256, slid=512)   # jobs per checkpoint, a few minutes each
+RESERVE, PER_WORKER, TIGHT = 2.0e9, 1.0e9, 1.0e9           # bytes
+RETRIES = 4                                                # per block
+NO_MEMORY = (8, 14, 1450, 1455)      # Windows: memory, resources or paging file exhausted
+IN_USE = (5, 32)                     # Windows: access denied, sharing violation (a scanner, a dying worker)
+_WAIT = dict(total=0., since=None, credited=0.)
+
+
+class MemoryStatus(ctypes.Structure):
+    _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [
+        (k, ctypes.c_ulonglong) for k in ("total", "free", "limit", "commit", "virtual", "unused", "extended")]
+
+
+def free_memory():
+    """Available physical memory or free commit, whichever is smaller."""
+    status = MemoryStatus(length=ctypes.sizeof(MemoryStatus))
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        raise ctypes.WinError()
+    return min(status.free, status.commit)
+
+
+def worker_count(limit):
+    """How many workers fit now. Wait while not even one does. The number
+    changes when and where a task runs, never its value."""
+    told = None
+    while (n := int((free_memory() - RESERVE) // PER_WORKER)) < 1:
+        now = time.monotonic()
+        if told is None:
+            _WAIT["since"] = now
+        if told is None or now - told >= 600:
+            told = now
+            print(f"{time.strftime('%Y-%m-%d %H:%M')} waiting for free memory, {free_memory()/1e9:.1f} GB",
+                  file=sys.stderr, flush=True)
+        time.sleep(30)
+    if told is not None:
+        _WAIT["total"] += time.monotonic() - _WAIT["since"]
+        _WAIT["since"] = None
+    return min(n, limit)
+
+
+def out_of_memory(error):
+    return (isinstance(error, (BrokenProcessPool, MemoryError))
+            or isinstance(error, OSError) and getattr(error, "winerror", None) in NO_MEMORY)
+
+
+def passing(error):
+    """A failure of the system, not of the code: the same action can succeed later."""
+    return out_of_memory(error) or isinstance(error, OSError) and getattr(error, "winerror", None) in IN_USE
+
+
+def patient(action):
+    """A file action of the parent, tried again after a passing failure. That
+    can also make a check of the release boundary fail (it starts git), so a
+    refusal is tried again too. The action must build its data anew each time."""
+    for attempt in range(1, RETRIES + 2):
+        try:
+            return action()
+        except (MemoryError, OSError, release.Refusal) as error:
+            if attempt > RETRIES or not (passing(error) or isinstance(error, release.Refusal)):
+                raise
+            print(f"file action repeated after {type(error).__name__} ({attempt}): {error}", file=sys.stderr, flush=True)
+            time.sleep(30)
+
+
+def run_block(make, function, jobs, chunk=1):
+    """Results in job order, and the last number of workers. A dead worker or a
+    failed allocation repeats the unfinished jobs in a new pool with fewer
+    workers. Every other error stops the stage."""
+    done, failures, n = {}, 0, 0
+    while len(done) < len(jobs):
+        todo = [k for k in range(len(jobs)) if k not in done]
+        n = worker_count(max(1, C["workers"] - failures))
+        try:
+            with make(min(n, len(todo))) as pool:
+                for k, result in zip(todo, pool.map(function, [jobs[k] for k in todo],
+                                                    chunksize=chunk, buffersize=2 * n)):
+                    done[k] = result
+                    if (free := free_memory()) < TIGHT:
+                        # Every pool finishes at least one job, so this cannot go in circles.
+                        print(f"pool closed, only {free/1e9:.1f} GB free", file=sys.stderr, flush=True)
+                        break
+        except Exception as error:
+            failures += 1
+            if not out_of_memory(error) or failures > RETRIES:
+                raise
+            print(f"block repeated after {type(error).__name__} ({failures})", file=sys.stderr, flush=True)
+            time.sleep(5 * failures)
+    return [done[k] for k in range(len(jobs))], n
+
+
+def _init_mapped(prefix, record, layout, calendar, metadata, halves, mode="rb"):
+    """A worker passes the release boundary itself: a spawned process has the
+    runner as its main script and the same command line."""
+    parent = multiprocessing.parent_process()
+    if parent is not None:               # never outlive a killed parent
+        threading.Thread(target=lambda: (parent.join(), os._exit(1)), daemon=True).start()
+    if record is not None:
+        with release.open_work(f"{prefix}_inputs.json") as f:
+            if f.read() != record:
+                raise release.Refusal("mapped inputs belong to another run")
+    def attach(name, mode="rb"):
+        with release.open_work(f"{prefix}_{name}", mode) as f:
+            return np.memmap(f, np.uint8, "r" if mode == "rb" else "r+")
+    daily, null, masks = attach(MAPPED[0]), attach(MAPPED[1], mode), attach(MAPPED[2])
+    masks = np.asarray(masks).view(bool).reshape(len(C["durations"]), -1, len(calendar.grid))
+    metadata.site_masks = dict(zip(C["durations"], masks))
+    _init_worker([types.SimpleNamespace(buf=memoryview(x)) for x in (daily, null)], layout, calendar, metadata, halves)
+    for name, entries in SMALL.items():
+        setattr(_WORK[0], name, lru_cache(entries)(getattr(_WORK[0], name).__wrapped__))
+
+
+def _prime_part(names):
+    for name in names:
+        _prime(name)
+
+
+def mapped_context(end, file):
+    """As context(end, True), but the daily series go to `file` one by one."""
+    metadata, counts, total = {}, {}, 0
+    for n, a, m, load in release.load_station_released(with_loading=True):
+        daily = cat.Daily.from_arrays(a, load)
+        days = np.asarray(daily.days, "i8")
+        metadata[n] = (m["lat"], m["lon"], int(days[0]), int(days[-1]))
+        counts[n] = total, len(days), load is not None
+        for x in (days, daily.en, daily.loading):
+            if x is not None:
+                file.write(np.ascontiguousarray(x).tobytes())
+                total += x.size * 8
+    tiles = json.loads((release.ROOT / release.TILES).read_bytes())["tiles"]
+    network = cat.sites(metadata, tiles)
+    geo = cat.Geometry(network)
+    calendar = cat.Calendar(min(s.start for s in network), end)
+    events = release.read_catalogue_released()
+    settings = cat.lb.PowerSettings(gcmt_max_dt_s=C["gcmt_seconds"], gcmt_max_km=C["gcmt_km"],
+                                    gcmt_max_dmag=C["gcmt_mag"])
+    matches = cat.lb.match_gcmt(events, release.read_gcmt_released(), settings)
+    meta = cat.Metadata(geo, events, matches, release.read_steps_released(), *release.read_catalogue_released("lists"))
+    layout, size, pad = {}, 0, max(map(cat.radius, C["durations"]))
+    for n in geo.by_name:
+        lo, hi = calendar.grid.searchsorted([metadata[n][2] - pad, metadata[n][3] + pad + 1])
+        layout[n] = (*counts[n], int(lo), int(hi), size)
+        size += int(hi - lo) * len(C["durations"]) * NULL.itemsize
+    return calendar, meta, layout, size
+
+
+class Busy(release.Refusal):
+    """Another process runs this stage."""
+
+
+class Stage:
+    """One long stage of one process: mapped inputs, workers and checkpoints."""
+    def __init__(self, step, how, expected, halves):
+        mode = f"shard{how['shard']}of{how['of']}" if how["mode"] == "shard" else how["mode"]
+        self.prefix, self.step, self.halves = f"{step}_{mode}", step, halves
+        self.head = dict(expected, format="T026-work/1", step=step, mode=mode, host=host_hash(),
+                         settings=release.digest(encode({k: v for k, v in C.items() if k != "workers"})))
+        self.record = None
+
+    def __enter__(self):
+        self.lock = release.open_work(f"{self.prefix}_run.lock", "ab")
+        try:
+            msvcrt.locking(self.lock.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            self.lock.close()
+            raise Busy("this stage is already running") from None
+        return self
+
+    def __exit__(self, *error):
+        self.lock.close()
+
+    def digests(self):
+        out = {}
+        for name in (*MAPPED, "context.pkl"):
+            with release.open_work(f"{self.prefix}_{name}") as f:
+                out[name] = hashlib.file_digest(f, "sha256").hexdigest()
+        return out
+
+    def make(self, n, mode="rb"):
+        return ProcessPoolExecutor(n, initializer=_init_mapped, initargs=(
+            self.prefix, self.record, self.layout, self.field.cal, self.meta, self.halves, mode))
+
+    def attach(self, end, masks):
+        """Prepare the mapped inputs, or take over those of a stopped run of
+        the same command if every byte is unchanged. masks(field, meta) loads
+        the bound site masks into meta."""
+        name = f"{self.prefix}_inputs.json"
+        try:
+            with release.open_work(name) as f:
+                record = f.read()
+            entry = json.loads(record)
+            if entry["head"] != json.loads(encode(self.head)) or entry["files"] != self.digests():
+                raise ValueError
+            with release.open_work(f"{self.prefix}_context.pkl") as f:
+                calendar, self.meta, self.layout, _ = pickle.load(f)
+            self.field = cat.Field(self.meta.geo, calendar, {}.__getitem__)
+            self.record = record
+            rows = masks(self.field, self.meta)
+            del self.meta.site_masks
+            return rows
+        except (FileNotFoundError, ValueError, KeyError):
+            patient(lambda: release.remove_work([name, *(f"{self.prefix}_{x}" for x in (*MAPPED, "context.pkl"))]))
+        with patient(lambda: release.open_work(f"{self.prefix}_daily.bin", "xb")) as f:
+            calendar, self.meta, self.layout, size = mapped_context(end, f)
+        context = pickle.dumps((calendar, self.meta, self.layout, size), 5)
+        patient(lambda: release.write_work(f"{self.prefix}_context.pkl", [context]))
+        del context
+        self.field = cat.Field(self.meta.geo, calendar, {}.__getitem__)
+        rows = masks(self.field, self.meta)
+        patient(lambda: release.write_work(f"{self.prefix}_masks.bin",
+                                           (self.meta.site_masks[d].tobytes() for d in C["durations"])))
+        with patient(lambda: release.open_work(f"{self.prefix}_null.bin", "xb")) as f:
+            f.truncate(size)
+        del self.meta.site_masks
+        names = list(self.layout)
+        run_block(lambda n: self.make(n, "r+b"), _prime_part, [names[i:i + 64] for i in range(0, len(names), 64)])
+        record = encode(dict(head=self.head, files=self.digests()))
+        patient(lambda: release.write_work(name, [record]))
+        self.record = record
+        return rows
+
+    def load(self, name, head):
+        """The lines of a finished block, or None. A damaged block is computed
+        again. A sound block of another commit, binding, shard or plan is refused."""
+        try:
+            with patient(lambda: release.open_work(name)) as f:
+                top, _, body = f.read().partition(b"\n")
+            entry = json.loads(top)
+            found = entry.pop("sha256")
+        except (FileNotFoundError, ValueError, KeyError, AttributeError):
+            return None
+        if found != release.digest(body):
+            return None
+        if entry != json.loads(encode(head)):
+            raise release.Refusal(f"checkpoint {name} belongs to another run")
+        return body.split(b"\n")
+
+    def lines(self, part, jobs, key, function, kind=None, total=None, chunk=1):
+        """Yield (key, JSON line of [key, result]) in job order, block by block."""
+        kind = kind or part
+        count = BLOCK[kind]
+        blocks = -(-(len(jobs) if total is None else total) // count)
+        jobs, number = iter(jobs), 0
+        while block := list(itertools.islice(jobs, count)):
+            name = f"{self.prefix}_{part}x{number:05d}.json"
+            keys = [key(x) for x in block]
+            head = dict(self.head, part=part, block=number, keys=release.digest(shard_bytes(keys)))
+            lines, workers = self.load(name, head), 0
+            if lines is None:
+                results, workers = run_block(self.make, function, block, chunk)
+                lines = [shard_bytes([k, r]) for k, r in zip(keys, results, strict=True)]
+                body = b"\n".join(lines)
+                parts = [encode(dict(head, sha256=release.digest(body))), b"\n", body]
+                patient(lambda: release.write_work(name, parts))
+            number += 1
+            print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {self.step} {part} {number}/{blocks} "
+                  f"{f'workers {workers}' if workers else 'kept'} free {free_memory()/1e9:.1f} GB", flush=True)
+            yield from zip(keys, lines, strict=True)
+
+    def region(self, j):
+        """Tasks of one region together, so that small caches hit."""
+        return cat.cell(self.field.geo.pos[j], C["cell"]), int(j)
+
+    def items(self, plan):
+        """Lines of the control items, in plan order."""
+        def place(x):
+            j = x["centre"] if "centre" in x else min(map(int, x["centres"]))
+            return self.region(j), x.get("t", 0), x["id"]
+        found = dict(self.lines("items", sorted(plan, key=place), lambda x: x["id"], _task))
+        return [found.pop(x["id"]) for x in plan]
+
+    def hits(self, wanted, sets, rows):
+        """Lines of the real-date blocks, in block order."""
+        def jobs():
+            return shard_jobs(self.field, self.halves, wanted, sets, HALVES_USED[self.step], rows)
+        total = sum(1 for _ in jobs())
+        return [line for _, line in self.lines("hits", jobs(), lambda x: x[0], _real_hits, total=total, chunk=8)]
+
+    def labels(self, part, hits, g6):
+        """The labels of every hit, as {id(hit): result of label_hit}."""
+        lines = self.lines("labels" + part, [(h, g6) for h in hits], lambda x: release.digest(shard_bytes(list(x))),
+                           _label, "labels", chunk=4)
+        return {id(h): unpack(json.loads(line))[1] for h, (_, line) in zip(hits, lines, strict=True)}
+
+    def slid(self, candidates, levels):
+        """Hits of the slid control at the frozen thresholds, per replicate in
+        the order of the candidates."""
+        jobs = [(rep, n, row, levels[row[3]]) for rep, subset in enumerate(candidates)
+                for n, row in enumerate(subset) if row[3] in levels]
+        jobs.sort(key=lambda x: (self.region(x[2][0][0]), x[0], x[1]))
+        found = {tuple(k): line for k, line in self.lines("slid", jobs, lambda x: [x[0], x[1]], _moved, chunk=8)}
+        out = [[] for _ in candidates]
+        for (rep, n), line in sorted(found.items()):
+            out[rep].extend(unpack(json.loads(line))[1])
+        return out
+
+    def finish(self):
+        """After the result is written. Nothing of the released data stays."""
+        patient(lambda: release.remove_work([], self.prefix))
 
 
 def _task(args):
@@ -436,17 +754,22 @@ def controls(field, meta, binding, pool=None, results_in_order=None):
     return aggregate_controls(field, binding, plan, jobs)
 
 
-def aggregate_controls(field, binding, plan, jobs):
+def aggregate_controls(field, binding, plan, jobs, keep=lambda result: result):
+    """keep: what to hold of a finished item result, for example its bytes."""
     populations = sorted({row[2] for row in binding["exposure"]})
     pooled = {p: {k: [[0]*len(cat.LADDER), 0.] for k in ("raw", "residual")} for p in populations}
     results, failed, rows = [], [], defaultdict(list)
     candidates = [[] for _ in range(C["replicates"])]
     complete = True
+    dropped = Counter()
     for item, result in zip(plan, jobs, strict=True):
         if result is None or (isinstance(result, dict) and result["failed"]):
             failed.append(item["id"])
         if item["kind"] != "N":
-            results.append(result if result else dict(item, outcomes=[], failed=True))
+            result = result if result else dict(item, outcomes=[], failed=True)
+            dropped["items"] += not result.get("eligible", True)
+            dropped["rows"] += result.get("dropped_rows", 0)
+            results.append(keep(result))
             continue
         if result is None:
             complete = False
@@ -463,12 +786,62 @@ def aggregate_controls(field, binding, plan, jobs):
             pooled[ep.peak.pop][name][0][i] += 1
     return dict(pooled=pooled, candidates=candidates, results=results, failed=failed, complete=complete,
                 summary=dict(tasks=len(plan), failures=len(failed),
-                             dropped_items=sum(not x.get("eligible", True) for x in results),
-                             dropped_rows=sum(x.get("dropped_rows", 0) for x in results)))
+                             dropped_items=dropped["items"], dropped_rows=dropped["rows"]))
+
+
+def splice(whole, parts):
+    """The bytes of `whole` with encoded list elements in the place of its one
+    mark, piece by piece: joined they would need their size once more."""
+    before, after = whole.split(json.dumps(MARK).encode())
+    yield before + b"["
+    for k, part in enumerate(parts):
+        yield b"," + part if k else part
+    yield b"]" + after
+
+
+MARK = "T026 list"
+SCAN_JSON = json.JSONDecoder()
+
+
+def elements(text, start):
+    """Decode the elements of a JSON list one by one, from behind its bracket.
+    Returns the position of the closing bracket."""
+    while text[start] != "]":
+        value, start = SCAN_JSON.raw_decode(text, start)
+        yield value
+        start += text[start] == ","
+    return start
+
+
+def read_controls(data, binding=None):
+    """The control results without what no later step reads. The item results
+    are the bulk. Only the thresholds need them (then `binding` is given), and
+    of them only the outcomes at threshold pairs that some step can select."""
+    text = data.decode("ascii")
+    del data
+    mark = '"results":['
+    start, end = text.index(mark) + len(mark), text.rindex('],"summary":')
+    out = json.loads(text[:start] + text[end:])
+    if binding is None:
+        return out
+    base = base_levels(binding, out)
+    pairs = {(p, *pair) for s in range(len(cat.LADDER)) for p, pair in cat.raised(base, s).items()}
+
+    def slim(item):
+        kept = {k: v for k, v in item.items() if k in ("kind", "eligible", "failed", "pop", "mm", "ramp", "matched")}
+        kept["outcomes"] = [dict(x, labels={"8": x["labels"]["8"]}) for x in item["outcomes"]
+                            if (x["pop"], *x["thresholds"]) in pairs]
+        return kept
+    out["results"] = list(map(slim, elements(text, start)))
+    return out
+
+
+def base_levels(binding, result):
+    return cat.bases(result["pooled"], binding["rate"]) if result["complete"] else {}
 
 
 def thresholds(binding, result):
-    base = cat.bases(result["pooled"], binding["rate"]) if result["complete"] else {}
+    base = base_levels(binding, result)
     gates = {str(s): cat.gate_step(base, s, result["results"], binding["denominators"]) for s in range(len(cat.LADDER))}
     return dict(base={p: [cat.LADDER[i] for i in v] for p, v in base.items()}, steps=gates,
                 counts=result["pooled"])
@@ -537,39 +910,61 @@ def _multi_hits(field, meta, block, half, level_sets, mask):
             for name, levels in level_sets.items() if p in levels}
 
 
+def _real_hits(job):
+    return _real_multi(job)[1]
+
+
+def _label(job):
+    return cat.label_hit(*_WORK[:2], *job)
+
+
+def _moved(job):
+    field, meta = _WORK[:2]
+    (members, ix, d, p, half, years), levels = job[2:]
+    data = cat.batch(field, meta, members, np.asarray(ix), d, years)
+    return list(cat.hits(field, members, d, p, half, years, data, levels))
+
+
 def _real_multi(job):
     field, meta = _WORK[:2]
     position, rest = job[0], job[1:]
     return position, _multi_hits(field, meta, *rest)
 
 
+def shard_jobs(field, halves, wanted, level_sets, halves_used, rows=None):
+    for position, block, mask in real_blocks(field, rows):
+        unit, p = block[0], block[4]
+        if (unit in wanted and halves[unit] in halves_used and len(block[3])
+                and any(p in levels for levels in level_sets.values())):
+            yield position, block, halves[unit], level_sets, mask
+
+
 def shard_hits(field, meta, halves, wanted, level_sets, halves_used, rows=None, pool=None):
     """Hits of the blocks whose unit is in `wanted`, keyed by block position."""
-    def jobs():
-        for position, block, mask in real_blocks(field, rows):
-            unit, p = block[0], block[4]
-            if (unit in wanted and halves[unit] in halves_used and len(block[3])
-                    and any(p in levels for levels in level_sets.values())):
-                yield position, block, halves[unit], level_sets, mask
-
-    results = (pool.map(_real_multi, jobs(), chunksize=8, buffersize=C["workers"]*2) if pool else
-               ((job[0], _multi_hits(field, meta, *job[1:])) for job in jobs()))
+    jobs = shard_jobs(field, halves, wanted, level_sets, halves_used, rows)
+    results = (pool.map(_real_multi, jobs, chunksize=8, buffersize=C["workers"]*2) if pool else
+               ((job[0], _multi_hits(field, meta, *job[1:])) for job in jobs))
     return [[position, found] for position, found in results]
 
 
-def labelled(field, meta, hits, gates, closed=()):
-    return [cat.label_episode(ep, field, meta, gates["G6"]) for ep in cat.join(hits, field.geo, closed)]
+def labelled(field, meta, hits, gates, closed=(), known=None):
+    return [cat.label_episode(ep, field, meta, gates["G6"], known) for ep in cat.join(hits, field.geo, closed)]
 
 
-def calibration(binding, steps, field, meta, rows=None, pool=None, source=None):
-    """source(s), if given, returns the merged hits of step s in block order."""
-    current = {}
+def calibration(binding, steps, field, meta, rows=None, pool=None, source=None, stage=None):
+    """source(s), if given, returns the merged hits of step s in block order.
+    stage, if given, labels the hits in its workers. A label depends on its
+    hit alone; the units that close later only regroup the hits."""
+    current, known = {}, {}
     def evaluate(s, gates, closed):
         if s not in current:
             current.clear()
             current[s] = (source(s) if source else
                           list(real_hits(field, meta, binding["halves"], cat.CAL, gates["thresholds"], rows, pool)))
-        return labelled(field, meta, current[s], gates, closed)
+            known.clear()
+            if stage:
+                known.update(stage.labels(str(s), [h for h in current[s] if h.unit not in closed], gates["G6"]))
+        return labelled(field, meta, current[s], gates, closed, known)
     return cat.descent({int(k): v for k, v in steps.items()}, binding["exposure"], evaluate)
 
 
@@ -605,14 +1000,14 @@ def cross_match(rows, prior, geo):
                 rule="Overlapping transition spans and at least one pair of footprint sites within 100 km.")
 
 
-def listed(field, meta, hits, gates, closed):
+def listed(field, meta, hits, gates, closed, known=None):
     # Closed units must neither bridge nor absorb surviving components.
     kept, removed = [], defaultdict(list)
     for h in hits:
         (removed[h.unit] if h.unit in closed else kept).append(h)
-    yield from labelled(field, meta, kept, gates)
+    yield from labelled(field, meta, kept, gates, known=known)
     for unit in sorted(removed):
-        yield from labelled(field, meta, removed[unit], gates)
+        yield from labelled(field, meta, removed[unit], gates, known=known)
 
 
 def counts():
@@ -631,14 +1026,17 @@ def accumulate(table, key, row):
         count[f"fires/{k}"] += 1
 
 
-def scan(binding, gates, frozen, controls_result, field, meta, rows=None, pool=None, prior=(), source=None):
-    """source(half), if given, returns the merged real hits of a half in block order."""
+def scan(binding, gates, frozen, controls_result, field, meta, rows=None, pool=None, prior=(), source=None,
+         stage=None):
+    """source(half), if given, returns the merged real hits of a half in block order.
+    stage, if given, measures the slid hits and labels all hits in its workers."""
     closed = frozen["closed"]
     eps = []
     for half in (cat.CAL, cat.EVAL):
         hits = (source(half) if source else
-                real_hits(field, meta, binding["halves"], half, frozen["thresholds"], rows, pool))
-        eps.extend(listed(field, meta, hits, gates, closed))
+                list(real_hits(field, meta, binding["halves"], half, frozen["thresholds"], rows, pool)))
+        known = stage.labels(half, hits, gates["G6"]) if stage else None
+        eps.extend(listed(field, meta, hits, gates, closed, known))
     cat.busy_dates(eps, field.geo, field.cal.grid)
     evaluation = [e for e in eps if e.peak.half == cat.EVAL and e.peak.unit not in closed]
     clustered = cat.clusters(evaluation, gates["enabled"])
@@ -657,14 +1055,16 @@ def scan(binding, gates, frozen, controls_result, field, meta, rows=None, pool=N
 
     for row in records:
         add(row, "real")
-    for subset in controls_result["candidates"]:
-        moved = []
-        for members, ix, d, p, half, years in subset:
+    measured = stage.slid(controls_result["candidates"], frozen["thresholds"]) if stage else None
+    known = stage.labels("slid", [h for hits in measured for h in hits], gates["G6"]) if stage else None
+    for rep, subset in enumerate(controls_result["candidates"]):
+        moved = measured[rep] if stage else []
+        for members, ix, d, p, half, years in () if stage else subset:
             if p not in frozen["thresholds"]:
                 continue
             data = cat.batch(field, meta, members, np.asarray(ix), d, years)
             moved.extend(cat.hits(field, members, d, p, half, years, data, frozen["thresholds"][p]))
-        for ep in listed(field, meta, moved, gates, closed):
+        for ep in listed(field, meta, moved, gates, closed, known):
             add(record(ep, gates, field, clustered, slid=True, closed=closed), "slid")
     return dict(episodes=records, clustered=clustered, closed=closed, populations=populations,
                 units=units, replicates=C["replicates"], cross_match=cross_match(records, prior, field.geo),
@@ -706,7 +1106,7 @@ def host_hash():
     return hashlib.sha256(platform.node().encode()).hexdigest()[:12]
 
 
-BLAS_ENV = dict(openblas_coretype="Haswell", mkl_cbwr="AVX2")
+BLAS_ENV = dict(openblas_coretype="Haswell", mkl_cbwr="AVX2", openblas_threads="1")
 
 
 def check_libraries(libraries):
@@ -727,6 +1127,7 @@ def environment():
                                blas=f"{blas.get('name')} {blas.get('version')}",
                                openblas_coretype=os.environ.get("OPENBLAS_CORETYPE"),
                                mkl_cbwr=os.environ.get("MKL_CBWR"),
+                               openblas_threads=os.environ.get("OPENBLAS_NUM_THREADS"),
                                numpy_blas_core=blas_core(np), scipy_blas_core=blas_core(scipy))),
                 host=host_hash(), cpu=platform.processor(), threads=os.cpu_count())
 
@@ -921,6 +1322,51 @@ def shard_payload(step, binding, field, meta, rows, pool, inputs, k, weights):
                                              HALVES_USED[step], rows, pool))
 
 
+def shard_name(how):
+    return f"{how['stage']}_shard{how['shard']}of{how['of']}"
+
+
+def shard_file(stage, binding, inputs, rows, k, weights, expected, label):
+    """The bytes of shard_record(shard_payload(...)) in pieces, from the
+    finished blocks, and the link still without their hash."""
+    step = stage.step
+    keys = shard_keys(step, binding, k, weights)
+    wanted = set(keys)
+    if step == "controls":
+        name, lines = "results", stage.items([x for x in binding["controls"] if x["id"] in wanted])
+    else:
+        name, lines = "blocks", stage.hits(wanted, level_sets(step, inputs), rows)
+    head, link = shard_record(step, {"keys": keys, name: MARK}, k, weights, expected, label)
+    return lambda: splice(head, lines), json.loads(link)
+
+
+def read_record(body, name):
+    """A shard record without its results, and an iterator over the results.
+    They are unpacked one by one: together they need many times their bytes."""
+    text = body.decode("ascii")
+    mark = f'["{name}",['
+    probe = shard_bytes({"payload": {name: []}}).decode()
+    tail = probe[probe.index(mark) + len(mark):]
+    if mark not in text or not text.endswith(tail):
+        raise release.Refusal("invalid shard record")
+    start = text.index(mark) + len(mark)
+
+    def results():
+        if len(text) - len(tail) != (yield from map_elements(text, start)):
+            raise release.Refusal("invalid shard record")
+    return unpack(json.loads(text[:start] + tail)), results()
+
+
+def map_elements(text, start):
+    source = elements(text, start)
+    while True:
+        try:
+            value = next(source)
+        except StopIteration as stop:
+            return stop.value
+        yield unpack(value)
+
+
 def shard_record(step, payload, k, weights, expected, k_label=None):
     """The shard file and its link: hashes and the chain position it started from."""
     env = environment()
@@ -939,20 +1385,22 @@ def no_catalogue(binding, inputs):
                 denominators=binding["denominators"], recall_dropped=binding["recall_dropped"])
 
 
-def stage_result(step, binding, field, meta, rows, pool, inputs, merged=None):
+def stage_result(step, binding, field, meta, rows, pool, inputs, merged=None, stage=None, keep=None):
     """The output of a sharded step. `merged` replaces the per-unit or
     per-item computation by verified shard results in the canonical order."""
     if step == "controls":
+        if keep:
+            return aggregate_controls(field, binding, binding["controls"], merged, keep)
         return controls(field, meta, binding, pool, merged)
     steps = inputs["decision"]["steps"]
     if step == "calibration":
-        return calibration(binding, steps, field, meta, rows, pool, merged)
+        return calibration(binding, steps, field, meta, rows, pool, merged, stage)
     frozen = inputs["frozen"]
     if frozen["step"] is None:
         return no_catalogue(binding, inputs)
     controls_result = inputs["controls"]
     result = scan(binding, steps[str(frozen["step"])], frozen, controls_result, field,
-                  meta, rows, pool, inputs["prior"], merged)
+                  meta, rows, pool, inputs["prior"], merged, stage)
     result["base"] = inputs["decision"]["base"]
     result["control_summary"] = controls_result["summary"]
     for p, status in result["populations"].items():
@@ -961,7 +1409,16 @@ def stage_result(step, binding, field, meta, rows, pool, inputs, merged=None):
     return result
 
 
-def merge_shards(step, binding, inputs, envelopes, expected, field=None, meta=None, rows=None):
+def sources(step, combined):
+    """The hits of {position: {level set: hits}} in block order: by ladder step
+    for the calibration, by half for the scan."""
+    order = sorted(combined)
+    if step == "calibration":
+        return lambda s: [h for p in order for h in combined[p].get(str(s), [])]
+    return lambda half: [h for p in order for h in combined[p].get("frozen", []) if h.half == half]
+
+
+def merge_shards(step, binding, inputs, envelopes, expected, field=None, meta=None, rows=None, stage=None, keep=None):
     """Refuse unless every shard is present once, from the same commit,
     binding, chain position and library versions, run on the machine the
     inputs file assigns to it, with the weights of the inputs file and exactly the partition those weights imply. Then rebuild
@@ -974,9 +1431,10 @@ def merge_shards(step, binding, inputs, envelopes, expected, field=None, meta=No
         raise release.Refusal("missing shard")
     payloads = []
     for k, (link, body) in enumerate(envelopes, 1):
-        entry, record = json.loads(link), unpack(json.loads(body))
+        entry = json.loads(link)
         if entry.get("sha256") != release.digest(body):
             raise release.Refusal(f"shard {k}: hash mismatch")
+        record, results = read_record(body, "results" if step == "controls" else "blocks")
         want = dict(step=step, shard=k, of=n, head=expected["head"], binding=expected["binding"],
                     previous=expected["previous"], libraries=expected["libraries"])
         for key, value in want.items():
@@ -988,27 +1446,29 @@ def merge_shards(step, binding, inputs, envelopes, expected, field=None, meta=No
         for machine in (entry.get("machine") or {}, record.get("machine") or {}):
             if machine.get("label") != assigned["machine"] or machine.get("host") != assigned["host"]:
                 raise release.Refusal(f"shard {k}: machine differs from the inputs file")
-        payloads.append(record["payload"])
+        payloads.append((record["payload"]["keys"], results))
+        del body
     tag, keys = all_keys(step, binding)
     seen = set()
-    for k, payload in enumerate(payloads, 1):
-        mine = list(payload["keys"])
+    for k, (mine, _) in enumerate(payloads, 1):
         if mine != shard_keys(step, binding, k, weights) or seen & set(mine):
             raise release.Refusal(f"shard {k}: coverage differs from the partition")
         seen.update(mine)
     if seen != set(keys):
         raise release.Refusal("incomplete shard coverage")
     if step == "controls":
-        by_id = {}
-        for payload in payloads:
-            ids = [i for i, _ in payload["results"]]
-            if ids != [x for x in keys if x in set(payload["keys"])] or set(ids) & set(by_id):
+        def results():
+            owner = {x: k for k, (mine, _) in enumerate(payloads) for x in mine}
+            for x in binding["controls"]:
+                i, result = next(payloads[owner[x["id"]]][1], (None, None))
+                if i != x["id"]:
+                    raise release.Refusal("shard results differ from their items")
+                yield result
+            if any(True for _, rest in payloads for _ in rest):
                 raise release.Refusal("shard results differ from their items")
-            by_id.update((i, r) for i, r in payload["results"])
-        return stage_result(step, binding, field, meta, rows, None, inputs,
-                            [by_id[x["id"]] for x in binding["controls"]])
+        return stage_result(step, binding, field, meta, rows, None, inputs, results(), stage, keep)
     if step == "scan" and inputs["frozen"]["step"] is None:
-        if any(payload["blocks"] for payload in payloads):
+        if any(True for _, rest in payloads for _ in rest):
             raise release.Refusal("unexpected shard blocks")
         return no_catalogue(binding, inputs)
     halves, sets = binding["halves"], level_sets(step, inputs)
@@ -1016,20 +1476,13 @@ def merge_shards(step, binding, inputs, envelopes, expected, field=None, meta=No
              if halves[block[0]] in HALVES_USED[step] and len(block[3])
              and any(block[4] in levels for levels in sets.values())}
     combined = {}
-    for payload in payloads:
-        owned = set(payload["keys"])
-        positions = [p for p, _ in payload["blocks"]]
+    for mine, results in payloads:
+        owned, found = set(mine), list(results)
+        positions = [p for p, _ in found]
         if sorted(positions) != sorted(p for p, u in units.items() if u in owned) or set(positions) & set(combined):
             raise release.Refusal("shard blocks differ from their units")
-        combined.update((p, found) for p, found in payload["blocks"])
-    order = sorted(combined)
-    if step == "calibration":
-        def source(s):
-            return [h for p in order for h in combined[p].get(str(s), [])]
-    else:
-        def source(half):
-            return [h for p in order if halves[units[p]] == half for h in combined[p].get("frozen", [])]
-    return stage_result(step, binding, field, meta, rows, None, inputs, source)
+        combined.update((p, x) for p, x in found)
+    return stage_result(step, binding, field, meta, rows, None, inputs, sources(step, combined), stage)
 
 
 def position(previous, inventory):
@@ -1048,7 +1501,7 @@ def stage_inputs(step):
     if step == "scan":
         out["frozen"] = json.loads(read("calibration.json"))
         if out["frozen"]["step"] is not None:
-            out["controls"] = json.loads(read("controls.json"))
+            out["controls"] = read_controls(read("controls.json"))
             out["prior"] = release.read_catalogue_released("T021")
     return out
 
@@ -1068,51 +1521,127 @@ def execute(step, inventory, how=None):
         return bind()
     binding, previous = prerequisites(step, read)
     if step == "thresholds":
-        result = thresholds(binding, json.loads(read("controls.json")))
+        result = thresholds(binding, read_controls(read("controls.json"), binding))
+        if not complete(step, dict.fromkeys(("head", "binding"), None) | dict(previous=previous)):
+            publish("thresholds_full", step, lambda: [encode(result)], dict(step=step, previous=previous))
     else:
-        data = stage_inputs(step)
-        light = step == "scan" and data["frozen"]["step"] is None
-        expected = position(previous, inventory)
-        if how["mode"] == "shard":
-            check_shard_machine(how, inventory, host_hash())
-        field = meta = rows = None
-        if not light:
-            field, meta, _ = context(inventory["end"], True)
-            rows = restore_rows(field, meta, read("rows.npz"))
-        if how["mode"] == "merge":
-            n = how["of"]
-            envelopes = []
-            for k in range(1, n + 1):
-                name = f"{step}_shard{k}of{n}"
-                try:
-                    envelopes.append((read(name + "_link.json"), read(name + ".json")))
-                except FileNotFoundError:
-                    raise release.Refusal("missing shard") from None
-            result = merge_shards(step, binding, data, envelopes, dict(expected, of=n), field, meta, rows)
-        elif light:
-            if how["mode"] == "shard":
-                payload = shard_payload(step, binding, None, None, None, None, data, how["shard"], how["weights"])
+        long_stage(step, inventory, how, binding, previous)
+
+
+def publish(prefix, name, pieces, link):
+    """Write a result, then its link. A stop at any point leaves a state from
+    which the same command goes on: the same bytes are accepted, others refused."""
+    sha = patient(lambda: release.publish_work(prefix, name + ".json", pieces()))
+    patient(lambda: release.publish_work(prefix, name + "_link.json", [encode(dict(link, sha256=sha))]))
+
+
+def complete(name, expected):
+    """Whether a stopped or repeated command finds its result already written."""
+    try:
+        link = json.loads(read(name + "_link.json"))
+    except FileNotFoundError:
+        return False
+    if link["sha256"] != release.digest(read(name + ".json")):
+        raise release.Refusal("damaged result")
+    if any(link.get(key, expected[key]) != expected[key] for key in ("head", "binding", "previous")):
+        raise release.Refusal("the result belongs to another run")
+    return True
+
+
+class Envelopes:
+    """The links and shard files of a merge, read one shard at a time."""
+    def __init__(self, names):
+        self.names = names
+        try:
+            self.links = [read(name + "_link.json") for name in names]
+        except FileNotFoundError:
+            raise release.Refusal("missing shard") from None
+
+    def __len__(self):
+        return len(self.names)
+
+    def __iter__(self):
+        for name, link in zip(self.names, self.links):
+            try:
+                yield link, read(name + ".json")
+            except FileNotFoundError:
+                raise release.Refusal("missing shard") from None
+
+
+def geometry(end):
+    """The network alone, without keeping a series: a merge of controls only joins hits."""
+    metadata = {n: (m["lat"], m["lon"], int(a["mjd"][0]), int(a["mjd"][-1]))
+                for n, a, m, _ in release.load_station_released()}
+    tiles = json.loads((release.ROOT / release.TILES).read_bytes())["tiles"]
+    return types.SimpleNamespace(geo=cat.Geometry(cat.sites(metadata, tiles)))
+
+
+def long_stage(step, inventory, how, binding, previous):
+    """controls, calibration and scan: a shard, the merge, or all in one."""
+    mode, how = how["mode"], dict(how, stage=step)
+    data = stage_inputs(step)
+    light = step == "scan" and data["frozen"]["step"] is None
+    expected = position(previous, inventory)
+    if mode == "shard":
+        check_shard_machine(how, inventory, host_hash())
+    name = shard_name(how) if mode == "shard" else step
+    if complete(name, expected):
+        with Stage(step, how, expected, None) as stage:
+            stage.finish()                # what a stop right after the last write left behind
+        print(f"{name} is complete", flush=True)
+        return
+    envelopes = None
+    if mode == "merge":
+        envelopes = Envelopes([shard_name(dict(how, shard=k)) for k in range(1, how["of"] + 1)])
+        expected = dict(expected, of=how["of"])
+    with Stage(step, how, expected, binding["halves"]) as stage:
+        field = meta = rows = link = None
+        if mode == "merge" and step == "controls":
+            field = geometry(inventory["end"])
+        elif not light:
+            rows = stage.attach(inventory["end"], lambda field, meta: restore_rows(field, meta, read("rows.npz")))
+            field, meta = stage.field, stage.meta
+        if mode == "shard":
+            k, weights = how["shard"], how["weights"]
+            if light:
+                payload = shard_payload(step, binding, None, None, None, None, data, k, weights)
+                body, link = shard_record(step, payload, k, weights, expected, how["machine"])
+                pieces, link = lambda: [body], json.loads(link)
             else:
-                result = no_catalogue(binding, data)
+                pieces, link = shard_file(stage, binding, data, rows, k, weights, expected, how["machine"])
         else:
-            with workers(field, meta, binding["halves"], prime=step == "controls") as pool:
-                if how["mode"] == "shard":
-                    payload = shard_payload(step, binding, field, meta, rows, pool, data, how["shard"], how["weights"])
-                else:
-                    result = stage_result(step, binding, field, meta, rows, pool, data)
-        if how["mode"] == "shard":
-            body, link = shard_record(step, payload, how["shard"], how["weights"], expected, how["machine"])
-            name = f"{step}_shard{how['shard']}of{how['of']}"
-            write(name + ".json", body)
-            write(name + "_link.json", link)
-            return
-    sha = write(step + ".json", encode(result))
-    write(step + "_link.json", encode(dict(step=step, previous=previous, sha256=sha)))
+            if mode == "merge":
+                result = merge_shards(step, binding, data, envelopes, expected, field, meta, rows, stage, encode)
+            elif light:
+                result = no_catalogue(binding, data)
+            elif step == "controls":
+                lines = stage.items(binding["controls"])
+                result = stage_result(step, binding, field, meta, rows, None, data,
+                                      (unpack(json.loads(x))[1] for x in lines), stage, encode)
+            else:
+                lines = stage.hits(set(binding["halves"]), level_sets(step, data), rows)
+                combined = dict(unpack(json.loads(x)) for x in lines)
+                result = stage_result(step, binding, field, meta, rows, None, data, sources(step, combined), stage)
+            pieces = (lambda: splice(encode(dict(result, results=MARK)), result["results"]) if step == "controls" else
+                      [encode(result)])
+            link = dict(step=step, previous=previous)
+        publish(stage.prefix, name, pieces, link)
+        stage.finish()
 
 
 def _timeout():
     # A registered stage is a standalone process. A hard deadline also covers
     # blocked I/O and native code. An incomplete stage cannot extend the chain.
+    # Time spent waiting for free memory does not count. A repeated command is
+    # a new process with a new deadline; it keeps the finished blocks.
+    waited = _WAIT["total"] + (time.monotonic() - _WAIT["since"] if _WAIT["since"] is not None else 0)
+    if waited > _WAIT["credited"]:
+        extra = max(60., waited - _WAIT["credited"])
+        _WAIT["credited"] += extra
+        timer = threading.Timer(extra, _timeout)
+        timer.daemon = True
+        timer.start()
+        return
     print("Stopped at twice the registered stage bound", file=sys.stderr, flush=True)
     os._exit(124)
 
@@ -1135,6 +1664,22 @@ def main():
             timer.cancel()
 
 
+# Exit codes. 124: stopped at the deadline. 1 or any other: ended from outside.
+REFUSED, PASSING, BUSY, ERROR = 3, 4, 5, 6
+
+
+def status():
+    """Run the command and name its end for whoever started it."""
+    try:
+        main()
+        return 0
+    except Exception as error:
+        traceback.print_exc()
+        if isinstance(error, release.Refusal):
+            return BUSY if isinstance(error, Busy) else REFUSED
+        return PASSING if passing(error) else ERROR
+
+
 if __name__ == "__main__":
-    main()
+    sys.exit(status())
 

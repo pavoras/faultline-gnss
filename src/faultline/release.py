@@ -9,6 +9,7 @@ import datetime as dt
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -403,3 +404,81 @@ def open_cache(name, mode="rb"):
         CACHE.mkdir(parents=True, exist_ok=True)
     return path.open(mode)
 
+
+# Files of a running stage: its mapped inputs and its finished blocks. They
+# hold released data and lie in the cache, behind the same guard. A stage can
+# reach only files that carry its own name. The runner binds their content.
+WORK = "work"
+WORK_NAME = re.compile(r"(controls|thresholds|calibration|scan)_(full|merge|shard[1-9]of[2-9])_[a-z][a-z0-9]{0,31}\.(bin|pkl|json|lock)")
+
+
+def _work_paths(names):
+    _guard()
+    step = _main()
+    paths = []
+    for name in names:
+        match = WORK_NAME.fullmatch(name)
+        require(match and match[1] == step, "invalid work file")
+        path = CACHE / WORK / name
+        require(path.resolve() == path and (not path.exists() or path.stat().st_nlink == 1), "redirected work file")
+        paths.append(path)
+    return paths
+
+
+def open_work(name, mode="rb"):
+    """Open one file of the running stage. Workers call this themselves: a
+    spawned process has the runner as its main script and its command line."""
+    path, = _work_paths([name])
+    require(mode in ("rb", "r+b", "xb") or (mode == "ab" and name.endswith(".lock")), "invalid work mode")
+    if mode in ("xb", "ab"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    return path.open(mode)
+
+
+def _store(path, parts):
+    """Complete on the disk, or not there under this name."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path = path.with_name(path.name + ".tmp")
+    require(path.resolve() == path and (not path.exists() or path.stat().st_nlink == 1), "redirected work file")
+    sha = hashlib.sha256()
+    with path.open("wb") as f:
+        for part in parts:
+            f.write(part)
+            sha.update(part)
+        f.flush()
+        os.fsync(f.fileno())
+    return path, sha.hexdigest()
+
+
+def write_work(name, parts):
+    """Write a whole file of the running stage and give it its name last."""
+    path, = _work_paths([name])
+    temporary, sha = _store(path, parts)
+    os.replace(temporary, path)
+    return sha
+
+
+def remove_work(names, prefix=None):
+    """Remove files of the running stage, or all of them but its lock."""
+    paths = _work_paths(names)
+    if prefix is not None:
+        _work_paths([prefix + "_run.lock"])
+        paths += [p for p in (CACHE / WORK).glob(prefix + "_*") if p.suffix != ".lock"]
+    for path in paths:
+        path.unlink(missing_ok=True)
+
+
+def publish_work(prefix, name, parts):
+    """Write a result into the cache in one move. An existing result is never
+    replaced; the same bytes, left by a stopped run, are accepted."""
+    path, = _work_paths([prefix + "_result.json"])
+    require(re.fullmatch(_main() + r"(_shard[1-9]of[2-9])?(_link)?\.json", name), "invalid cache path or mode")
+    target = CACHE / name
+    require(target.resolve() == target and (not target.exists() or target.stat().st_nlink == 1), "redirected cache")
+    temporary, sha = _store(path, parts)
+    if target.exists():
+        require(_hash(target) == sha, "a different result exists")
+        temporary.unlink()
+    else:
+        os.rename(temporary, target)
+    return sha

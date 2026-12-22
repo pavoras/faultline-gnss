@@ -31,11 +31,33 @@ def imports_release(source):
     return False
 
 
+WORKER_PROBE = """
+import sys
+from pathlib import Path
+from concurrent.futures import ProcessPoolExecutor
+sys.path.insert(0, {src!r})
+from faultline import release as r
+r.ROOT = Path(__file__).resolve().parents[1]
+
+def ask(_):
+    try:
+        return r._main()
+    except r.Refusal:
+        return "refused"
+
+if __name__ == "__main__":
+    with ProcessPoolExecutor(1) as pool:
+        print(*pool.map(ask, [0]))
+"""
+
+
 class ReleaseTests(unittest.TestCase):
     def test_refusal_precedes_any_real_open(self):
         for fn, args in [(r.load_station_released, ("TEST",)), (r.read_catalogue_released, ()),
                          (r.read_steps_released, ()), (r.read_gcmt_released, ()),
-                         (r.open_cache, ("rows.npz",)), (r.read_catalogue_released, ("lists",))]:
+                         (r.open_cache, ("rows.npz",)), (r.open_work, ("controls_full_daily.bin",)),
+                         (r.write_work, ("controls_full_daily.bin", [])), (r.remove_work, ([], "controls_full")),
+                         (r.publish_work, ("controls_full", "controls.json", [])), (r.read_catalogue_released, ("lists",))]:
             with self.subTest(fn=fn), patch.object(r, "_clean", side_effect=AssertionError):
                 with self.assertRaises(lock.LockViolation):
                     fn(*args)
@@ -138,6 +160,53 @@ class ReleaseTests(unittest.TestCase):
             for name in ("../x.json", "x/y.json", "C:/foo.txt", "a.txt:stream", "a\\test.json"):
                 with self.assertRaises(r.Refusal):
                     r.open_cache(name)
+
+    def test_work_files_confined_to_the_running_stage(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(r, "CACHE", Path(d).resolve()), \
+                patch.object(r, "_guard", return_value=lock.LOCK_MJD), patch.object(r, "_main", return_value="controls"):
+            good = "controls_shard1of2_itemsx00001.json"
+            for name in ("../x.json", "x/y.json", "C:/foo.bin", good + ":stream", good + ".tmp", "rows.npz", "controls.json",
+                         "controls_shard1of1_daily.bin", "controls_full_Daily.bin", "scan_full_daily.bin",
+                         "controls_full_../x.bin", good + "\n"):
+                for call in (r.open_work, lambda x: r.write_work(x, [b""]), lambda x: r.remove_work([x])):
+                    with self.subTest(name=name), self.assertRaises(r.Refusal):
+                        call(name)
+            for mode in ("wb", "ab", "w", "r"):
+                with self.assertRaises(r.Refusal):
+                    r.open_work(good, mode)
+            sha = r.write_work(good, [b"a", b"b"])
+            self.assertEqual(sha, r.digest(b"ab"))
+            with r.open_work(good) as f:
+                self.assertEqual(f.read(), b"ab")
+            r.publish_work("controls_shard1of2", "controls_shard1of2.json", [b"x"])
+            r.publish_work("controls_shard1of2", "controls_shard1of2.json", [b"x"])
+            with self.assertRaisesRegex(r.Refusal, "different result"):
+                r.publish_work("controls_shard1of2", "controls_shard1of2.json", [b"y"])
+            for name in ("availability.json", "scan.json", "rows.npz", "../controls.json", "controls_x.json"):
+                with self.subTest(name=name), self.assertRaises(r.Refusal):
+                    r.publish_work("controls_shard1of2", name, [b"x"])
+            r.write_work("controls_full_daily.bin", [b""])
+            r.remove_work([], "controls_shard1of2")
+            self.assertEqual(sorted(p.name for p in (Path(d) / "work").iterdir()), ["controls_full_daily.bin"])
+            (Path(d) / "work/controls_full_null.bin").hardlink_to(Path(d) / "work/controls_full_daily.bin")
+            with self.assertRaisesRegex(r.Refusal, "redirected"):
+                r.open_work("controls_full_null.bin")
+        with patch.object(r, "_guard", return_value=0), patch.object(r, "_main", return_value="bind"), \
+                self.assertRaises(r.Refusal):
+            r.open_work("bind_full_daily.bin")
+
+    def test_workers_pass_the_boundary_themselves(self):
+        """A spawned worker has the runner as main script and the same command
+        line, so the guard holds there as well. Any other program is refused."""
+        import subprocess
+        code = WORKER_PROBE.format(src=str(ROOT / "src"))
+        for script, want in ((r.RUNNER, "controls"), ("scripts/other.py", "refused")):
+            with self.subTest(script=script), tempfile.TemporaryDirectory() as d:
+                path = Path(d).resolve() / script
+                path.parent.mkdir()
+                path.write_text(code)
+                done = subprocess.run([sys.executable, str(path), "controls"], capture_output=True, text=True, timeout=120)
+                self.assertEqual(done.stdout.split(), [want], done.stderr[-1500:])
 
     def test_static_boundary(self):
         for directory in ("src", "scripts", "tests", "experiments"):
