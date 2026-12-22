@@ -467,3 +467,9 @@ Written while the controls stage runs, before any result of it exists.
 - The run code is changed (`prereg/T026_catalogue.md` section 13): shared arrays on disk, one to four workers by free memory, saved blocks, resume with the same command, limited repeats after lack of memory or a lost worker. Rules, thresholds and seeds are unchanged. Old and new code give identical bytes on data before 2019, for every number of workers tested and after forced stops.
 - The availability tables are kept; `speed`, `inputs` and `bind` are repeated. The new files are compared with the old ones before the controls start.
 - D040 was written while the controls ran. Two of its statements are superseded: the commands are started with the changed code, not unchanged, and the speed of machine B is measured again. The withdrawal of the time limit stands.
+
+## D042 (2026-12-22) T026: repeated inputs and binding agree with the first ones
+Written before the controls start.
+- `prereg/T026_inputs.json`: the hashes of all input data and manifests, the release end, the station counts and all library modules are equal. Different: the run code and its tests, this registration text, the commit, the machine speeds and weights (107, 67), one more module of the Python library in the list (`ctypes._layout`), and files whose line endings differ between the two working copies with the same content in the repository.
+- `prereg/T026_binding.json`: equal in every entry (table hashes, halves, control items, minimum denominators, rate) except the hash of the inputs file it refers to.
+- The run is started from a separate clone of the repository. Machine A computes shard 1, machine B shard 2.
