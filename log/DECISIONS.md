@@ -455,3 +455,9 @@ D033 is restated in plain language. Nothing in T024 changes.
 - **Lock.** Data from 2019 on are read only by the T026 runner through `faultline.release`, caches included; a dated follow-up to `prereg/lineB_split.md` records the release and its effect on rules 1 to 4.
 - **Limits.** Horizontal only; no detections, candidates, rates or false-discovery rate. No catalogue at all is a reportable outcome.
 - **Registration.** `prereg/T026_catalogue.md`, `prereg/T026_inputs.json`, `experiments/T026/config.json`; `prereg/T026_binding.json` is committed before the controls.
+
+## D040 (2026-12-22) T026: per-task time limit not applied; refused starts
+Written while the controls stage runs, before any result of it exists.
+- `prereg/T026_catalogue.md` section 7 still names a limit of 3600 s per task. The registered code has no such limit: it was removed so that no result depends on the speed of a machine. The code is what runs. No task is counted as failed because of its duration; only the bound per stage (section 10) applies. The sentence was left in the text by mistake.
+- Starts refused by the code before any computation, none of which produced output: `inputs` (coverage rule, see amendment 1), several starts because of line endings in the working copy, and the controls shard of machine B (cache on a substituted drive). The same commands are started again unchanged.
+- The speed of machine B was measured with numpy 2.5.3; its shards run with 2.5.4, the version of machine A, as the registered module table requires. This affects only the split of the work and the time bounds.
