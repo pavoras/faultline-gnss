@@ -1,5 +1,6 @@
 """T026 tests use constructed daily fields and small exact decision tables."""
 from dataclasses import replace
+import itertools
 import json
 from pathlib import Path
 import sys
@@ -341,6 +342,19 @@ class PipelineTests(unittest.TestCase):
             name = f"S{j}"
             return np.linalg.norm(work.daily(name).en[-1] - f.daily(name).en[-1])
         self.assertAlmostEqual(c.offsets.kth_largest(map(amplitude, item["members"])), 10.)
+        # The centre itself must move, or no source of this type can be kept.
+        for style in ("thrust", "strike_slip"):
+            for size, seed in itertools.product(range(3), range(20)):
+                case = dict(item, kind="I", source=style, size=size, seed=seed, mm=10)
+                work, _ = c.injection(f, m, case)
+                self.assertAlmostEqual(c.offsets.kth_largest(map(amplitude, item["members"])), 10.)
+                self.assertGreater(amplitude(0), 5)
+        for azimuth, km in ((0, 11), (90, 21), (215, 6)):
+            for lat, lon in ((0., 0.), (62., 179.95), (-45., -179.95)):
+                there = c.displaced((lat, lon), azimuth, km)
+                east, north, _ = c.sources.local_east_north(lat, lon, *there)
+                self.assertAlmostEqual(float(east), km*1000*np.sin(np.radians(azimuth)), places=3)
+                self.assertAlmostEqual(float(north), km*1000*np.cos(np.radians(azimuth)), places=3)
         work, md = c.injection(f, m, dict(item, kind="C6"))
         h, = at(work, md)
         self.assertIn(7, c.label_hit(work, md, h)[1])
@@ -375,7 +389,8 @@ class ControlTests(unittest.TestCase):
                 outcome = c.test_item(self.f, self.m, item)
                 self.assertFalse(outcome["failed"])
                 hits = outcome["outcomes"]
-                if kind in ("C1", "C4", "C7"):
+                if kind in ("C1", "C4", "C7", "C8"):
+                    # C8: the transient itself starts after every measurement.
                     self.assertFalse(hits)
                 else:
                     self.assertTrue(hits)
@@ -385,10 +400,31 @@ class ControlTests(unittest.TestCase):
                 if kind == "C3":
                     self.assertTrue(all(h["kind"] == c.WIDE for h in hits))
                 if kind == "C8":
-                    self.assertTrue(all(h["t"] < item["onset"] for h in hits))
+                    self.assertEqual(outcome["onset"], item["onset"])
         twice = dict(self.spec, kind="L9", variant="twice", repeat_years=[-2, 2])
         result = c.test_item(self.f, self.m, twice)
         self.assertTrue(any(9 in h["fired"] for h in result["outcomes"]))
+
+    def test_transient_control_ends_before_the_onset(self):
+        """No interval of a C8 item is refused, and none reaches the transient."""
+        onset = self.spec["t"] + c.C["grid"]
+        item = dict(self.spec, kind="C8", onset=onset)
+        placed, measured = [], []
+        make, measure = c.injection, c.batch
+        def injection(field, meta, spec, **k):
+            placed.append(spec["onset"])
+            return make(field, meta, spec, **k)
+        def batch(field, meta, members, ix, d, *a):
+            measured.append((d, field.cal.grid[ix].copy()))
+            return measure(field, meta, members, ix, d, *a)
+        with patch.object(c, "injection", injection), patch.object(c, "batch", batch):
+            c.test_item(self.f, self.m, item)
+        self.assertEqual(placed, [onset + c.C["transient_lead"]])
+        near = self.f.cal.grid[abs(self.f.cal.grid - item["t"]) <= c.C["match"]]
+        self.assertEqual({d for d, _ in measured}, set(c.C["durations"]))
+        for d, times in measured:
+            np.testing.assert_array_equal(times, near)
+            self.assertLess(times[-1] + c.radius(d), placed[0])
 
     def test_identical_fast_and_full_remeasurement(self):
         """Every control kind, on a clean field and on one with gaps."""

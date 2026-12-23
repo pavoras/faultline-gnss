@@ -43,7 +43,7 @@ SETTINGS = {
     "sources": {"thrust": [[20, 10, 8], [60, 30, 15], [150, 60, 25]], "strike_slip": [[20, 10, 6], [60, 20, 11], [150, 40, 21]]},
     "dip": 15, "single": [10, 40], "campaign": [5, 30], "campaign_days": 30, "campaign_sites": 3,
     "translation": [5, 20], "regional": 800, "partial": [150, 300], "gap_days": 10, "control_mm": 20,
-    "transient": [20, 100], "transient_years": 3, "log_tau": 1, "prior_years": 2, "transient_groups": 30,
+    "transient": [20, 100], "transient_years": 3, "transient_lead": 65, "log_tau": 1, "prior_years": 2, "transient_groups": 30,
     "positive_mm": [20, 40], "extra_mm": [5, 15], "loading_scale": [0.5, 1],
     "seasonal_mm": [50, 80], "seasonal_scale": [0.55, 0.7], "seasonal_years": 5,
     "estimate_hours": {"availability": 2.7, "controls": 58.6, "thresholds": 0.5, "calibration": 7.0, "scan": 2.7},
@@ -1303,6 +1303,16 @@ def gate_step(base, step, controls, sizes=None):
                 shares={key: share(*pair) for key, pair in counts.items()})
 
 
+def displaced(position, azimuth, km):
+    """The point `km` from `position` (lat, lon) towards `azimuth`, all in
+    degrees, on the sphere of `sources`."""
+    lat, lon = np.radians(position)
+    a, r = math.radians(azimuth), km * 1000 / sources.EARTH_RADIUS_M
+    out = math.asin(math.sin(lat) * math.cos(r) + math.cos(lat) * math.sin(r) * math.cos(a))
+    turn = math.atan2(math.sin(a) * math.sin(r) * math.cos(lat), math.cos(r) - math.sin(lat) * math.sin(out))
+    return math.degrees(out), (math.degrees(lon + turn) + 180) % 360 - 180
+
+
 def injection(field, meta, item, *, fast=True, indices=None):
     """Add a control to daily station records before measurement. The random
     draw is shared across the paired amplitudes. Units are mm and days."""
@@ -1336,7 +1346,13 @@ def injection(field, meta, item, *, fast=True, indices=None):
         style = item["source"]
         length, width, depth = C["sources"][style][item["size"]]
         dip, rake = (C["dip"], 90) if style == "thrust" else (90, int(rng.integers(2)) * 180)
-        fault = sources.RectangularFault(*geo.pos[centre], depth * 1000, rng.uniform(0, 360), dip, rake,
+        strike = rng.uniform(0, 360)
+        origin = geo.pos[centre]
+        if style == "strike_slip":
+            # Amendment 3: directly above the middle of a vertical strike-slip
+            # fault nothing moves. The source lies one centroid depth to the side.
+            origin = displaced(origin, strike + 90, depth)
+        fault = sources.RectangularFault(*origin, depth * 1000, strike, dip, rake,
                                          length * 1000, width * 1000, 1)
         full = fault.displacement_at(*geo.pos.T, max_distance_m=None)[:, :2]
         scale = offsets.kth_largest(norm(full[members]))
@@ -1560,6 +1576,11 @@ def schedule(targets, earthquakes, centres):
 def test_item(field, meta, item, *, fast=True):
     """Evaluate every threshold pair once. No evaluation-half search here."""
     event = item["kind"] == "E"
+    placed = item
+    if item["kind"] == "C8":
+        # Amendment 3: the plan puts the item just before the onset. The onset
+        # is moved later, so that no measurement interval reaches the transient.
+        placed = dict(item, onset=item["onset"] + C["transient_lead"])
     if event:
         targets = [int(j) for j, x in item["centres"].items()
                    if x >= (C["large_mm"] if item["mm"] >= C["large_mm"] else C["cm"])]
@@ -1567,7 +1588,7 @@ def test_item(field, meta, item, *, fast=True):
         times = np.flatnonzero(abs(field.cal.grid - item["t"]) <= C["match"])
         refs = field.cal.seasons[times].ravel()
         indices = np.unique(np.concatenate((times, refs[refs >= 0]))) if fast else None
-        field, meta = injection(field, meta, item, fast=fast, indices=indices)
+        field, meta = injection(field, meta, placed, fast=fast, indices=indices)
         targets = [item["centre"]]
     result = dict(item, outcomes=[], failed=False)
     if event:
@@ -1579,7 +1600,7 @@ def test_item(field, meta, item, *, fast=True):
             for members, ix, pop in field.geo.neighbourhoods(j, grid, d):
                 ix = ix[abs(grid[ix] - item["t"]) <= C["match"]]
                 if item["kind"] == "C8":
-                    ix = ix[grid[ix] < item["onset"]]
+                    ix = ix[grid[ix] + radius(d) < placed["onset"]]
                 if not len(ix):
                     continue
                 if event:

@@ -22,7 +22,7 @@
     "sources": {"thrust": [[20, 10, 8], [60, 30, 15], [150, 60, 25]], "strike_slip": [[20, 10, 6], [60, 20, 11], [150, 40, 21]]},
     "dip": 15, "single": [10, 40], "campaign": [5, 30], "campaign_days": 30, "campaign_sites": 3,
     "translation": [5, 20], "regional": 800, "partial": [150, 300], "gap_days": 10, "control_mm": 20,
-    "transient": [20, 100], "transient_years": 3, "log_tau": 1, "prior_years": 2, "transient_groups": 30,
+    "transient": [20, 100], "transient_years": 3, "transient_lead": 65, "log_tau": 1, "prior_years": 2, "transient_groups": 30,
     "positive_mm": [20, 40], "extra_mm": [5, 15], "loading_scale": [0.5, 1],
     "seasonal_mm": [50, 80], "seasonal_scale": [0.55, 0.7], "seasonal_years": 5,
     "estimate_hours": {"availability": 2.7, "controls": 58.6, "thresholds": 0.5, "calibration": 7.0, "scan": 2.7},
