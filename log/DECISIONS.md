@@ -481,3 +481,8 @@ Written before the controls start.
 - Check of the changed code on data before 2019: 176 items of all unchanged item kinds except the earthquakes give byte-identical results. Of the strike-slip items of 10 mm or more in density strata 1 and 2, 76 of 76 are kept at the lowest thresholds; of the C8 items there, 0 of 84.
 - `inputs`, `bind` and all controls are repeated. Considered and rejected: judging G2 on thrust items alone (a rule changed after its result), computing only the corrected items (new code near the released data, and no check that the others are unchanged), and going on as registered (populations closed because of an artefact of the control).
 - Open: T022 also centred its strike-slip sources on a site. There the outcome did not depend on that site alone; the effect on its numbers is to be checked before they are quoted.
+
+## D044 (2026-12-23) T026: inputs and binding for amendment 3 agree with the earlier ones
+Written before the repeated controls start.
+- `prereg/T026_inputs.json`: different are the hashes of the settings, the registration text, `catalogue.py` and its tests, and the commit. All data, manifests, libraries, machine speeds and weights are equal.
+- `prereg/T026_binding.json`: equal in every entry, the control item list included, except the hash of the inputs file it refers to.
