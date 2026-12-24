@@ -494,3 +494,10 @@ Written after the thresholds and before the calibration.
 - Six of six base populations open at steps 0 to 5, four at step 6; before, three at step 0 and one or two at steps 1 to 4.
 - As foreseen in the amendment: label 11 fails its false-fire limit of 0.1 at steps 0 to 5 (0.153, 0.145, 0.135, 0.128, 0.119, 0.103) and passes at step 6 (0.091). G6 fails at every step, by its test part (28 of 71 at step 0) and by nothing else at step 0 (49 of 56 kept). Both limits stay.
 - `controls.json` 9021451e4d09fa70611b9eadc30cc56031d74c5463ca39d75fe6289984e96752, `thresholds.json` 7217ec1e69f5d5ea3f40c1c008624f2c15ac30822fe248396d881d47b481aef6.
+
+## D046 (2026-12-24) T026: calibration passes at step 0; the scan uses the base thresholds
+Written after the calibration and before any result of the scan.
+- Every step of the descent, 6 to 0, met the allowance. Unlabelled episodes on the calibration half at steps 6, 5, 4, 3, 2, 1, 0: 0, 1, 1, 0, 0, 1, 1. No unit was closed.
+- Frozen for the scan: step 0, all six open populations, thresholds 20/1 [3, 3], 20/2 [3.5, 3], 50/1 [3, 3], 50/2 [3, 3], 6/1 [3, 3], 6/2 [3, 3.5]. Labels 4 to 9 are enabled. Label 11 is disabled at this step, so no calibration episode was subtracted by label 11 alone.
+- To be examined with the scan's tables: so few unlabelled episodes mean that nearly every episode carries an enabled label. Whether that is because the causes are present or because the labels fire too readily limits what an absence of unlabelled episodes can say.
+- `calibration.json` 334596ffab000c7149eb9e046d34318765b6dfd2cac59ac79c0251f4e1f37653.
