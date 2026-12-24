@@ -486,3 +486,11 @@ Written before the controls start.
 Written before the repeated controls start.
 - `prereg/T026_inputs.json`: different are the hashes of the settings, the registration text, `catalogue.py` and its tests, and the commit. All data, manifests, libraries, machine speeds and weights are equal.
 - `prereg/T026_binding.json`: equal in every entry, the control item list included, except the hash of the inputs file it refers to.
+
+## D045 (2026-12-24) T026: repeated controls agree with the first run; calibration may start
+Written after the thresholds and before the calibration.
+- All 49,248 control items were computed again at commit 380fa37 and compared with the first run item by item. Every item other than strike-slip injections and C8 is identical (39,648 of 39,648). The condition of amendment 3 is met.
+- Strike-slip injections are now kept as the thrust ones are. With 10 mm or more, 163 to 200 of 200 injections are kept per population and size at steps 0 to 5, before 83 to 103. No C8 item is kept (0 of 600).
+- Six of six base populations open at steps 0 to 5, four at step 6; before, three at step 0 and one or two at steps 1 to 4.
+- As foreseen in the amendment: label 11 fails its false-fire limit of 0.1 at steps 0 to 5 (0.153, 0.145, 0.135, 0.128, 0.119, 0.103) and passes at step 6 (0.091). G6 fails at every step, by its test part (28 of 71 at step 0) and by nothing else at step 0 (49 of 56 kept). Both limits stay.
+- `controls.json` 9021451e4d09fa70611b9eadc30cc56031d74c5463ca39d75fe6289984e96752, `thresholds.json` 7217ec1e69f5d5ea3f40c1c008624f2c15ac30822fe248396d881d47b481aef6.
