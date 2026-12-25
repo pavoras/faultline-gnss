@@ -1,0 +1,13 @@
+{
+ "strike_slip_placed": 254,
+ "strike_slip_centre_below_d3": 13,
+ "strike_slip_centre_below_half_d3": 1,
+ "strike_slip_centre_without_data": 0,
+ "thrust_placed": 228,
+ "thrust_centre_below_d3": 25,
+ "below_d3_in_fit": 12,
+ "below_d3_in_fit_reaching_high_support_class": 6,
+ "labels": 16,
+ "labels_changed": 0,
+ "point_check_max_abs_diff_mm": 8.881784197001252e-15
+}

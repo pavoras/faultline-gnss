@@ -124,4 +124,5 @@ The measured limit belongs to the high-support class, not to the detector's sens
   - occupied places and times.
 - **Injection model.** Elastic half-space sources placed near stations, with linear ramps.
 - **Scope.** The measurement concerns this detector only. It does not by itself give up any line of the search.
+- **Strike-slip injections (checked 2026-12-25, not registered).** The strike-slip injections of T026 had to be corrected because their source lay exactly under the target site, where a vertical strike-slip fault causes no horizontal motion (`prereg/T026_catalogue.md`, section 14). T021 stage B, T022 and T023 do not have this fault: their sources lie up to 10 km from a station, and recovery does not require motion at that station. In T022, 13 of 254 strike-slip injections moved the centre site by less than d3; a refit without them changes no label.
 - **No findings.** Nothing in this run is a detection or a candidate.

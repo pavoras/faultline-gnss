@@ -1,5 +1,7 @@
 # Faultline research plan
 
+> **Note, 2026-12-25.** The search described here has ended (decision D049 in `log/DECISIONS.md`). The plan below is kept as it was. Sections 5, 6 and 10 are out of date. For what was done and what came out, see `docs/PROJECT_RECORD.md`.
+
 Version 1.1, 2026-12-11 (v1 revised after an independent adversarial review, see D002). Changes are recorded in `log/DECISIONS.md`.
 
 ## 1. Aim

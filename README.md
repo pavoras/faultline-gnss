@@ -1,0 +1,68 @@
+# Faultline
+
+Faultline is a search of public daily GNSS station positions for ground motion that nothing known explains. It uses the time series of 23,885 stations published by the Nevada Geodetic Laboratory (NGL). The search ran from 11 to 25 December 2026 and has ended.
+
+The full account, with dates, methods, all tests, errors and gaps, is in [docs/PROJECT_RECORD.md](docs/PROJECT_RECORD.md).
+
+## Result
+
+The search is mostly inconclusive. It produced no finding.
+
+- **Global search.** A ranking method listed many episodes of motion shared by neighbouring stations. It could not tell unknown motion from artefacts reliably. For its sensitivity, see docs/T022_results.md.
+- **Catalogue of offsets.** A second, direct scan of the whole record to the end of 2025 lists 620 episodes of horizontal offsets of 5 mm or more. Of these, 513 lie at masked times or places, near known earthquakes, listed events or the ends of records, and 107 do not. The largest of the 107 is 16.8 mm. The label "cause unknown" was given to none, because one of the checks it needs failed. The four masked episodes above 10 mm that carry no label for a cause match slow slip events that others had already reported (compared after the result; one matches by month only).
+- **Motion before earthquakes.** A stack of windows before earthquakes showed no excess. Its limits are 4 to 10 times larger than the largest published values, so it does not test them.
+- **Neighbouring stations.** Differences between stations up to 5 km apart did not reach the planned sensitivity.
+
+## What this does not show
+
+- It does not show that unknown ground motion is absent.
+- It gives no rate and no upper limit for such motion.
+- It does not test published reports of motion before earthquakes.
+- The catalogue is a list of offsets that passed fixed rules. It is not a list of confirmed or new events, and it has no significance per entry.
+- In the catalogue run, 64 % of the station coverage in time was masked. The masks remove active regions first. Nothing is claimed there.
+- Slow changes over months to years, and vertical motion, were barely examined.
+
+## Map of the repository
+
+| Path | Content |
+|---|---|
+| `docs/PROJECT_RECORD.md` | Full account; start here |
+| `docs/DATA.md`, `docs/PIPELINE.md` | Data sources, terms, download and preparation |
+| `docs/T021_results.md` to `docs/T026_results.md` | Results of the larger tests |
+| `docs/lineA_design.md` | Design of the ranking method |
+| `experiments/` | Settings and small result tables of the runs that kept them |
+| `experiments/T026/results/episodes.csv` | The catalogue of offsets |
+| `prereg/` | Designs fixed before the runs, amendments, input hashes, errata |
+| `log/LEDGER.md`, `log/DECISIONS.md` | Every test; every decision with its reasons |
+| `src/faultline/`, `scripts/`, `tests/` | Code, entry points, unit tests |
+| `PLAN.md` | The original plan, kept as it was |
+
+## How to rerun
+
+You need Python 3.14, numpy 2.5.4, scipy 1.18.1 and requests; two scripts also need matplotlib. The data are not in the repository: about 17 GB of station series and 14 GB of loading predictions.
+
+1. Run the unit tests: `py -m unittest discover -s tests`
+2. Download and prepare the data as described in `docs/PIPELINE.md`. The data root lies outside the repository.
+3. Section 10.3 of the project record names, for each larger test, the commit to check out and the command.
+
+Limits:
+
+- NGL recomputes its series, so a new download differs from the version used here. The registered runs check input hashes and refuse other files.
+- The lists of published slow slip events are not redistributed. They must be rebuilt from the sources named in `docs/slow_slip_sources.md`.
+- The largest runs take from many hours to more than two days on desktop computers.
+
+## Status
+
+Ended on 25 December 2026 (decision D049). Code, catalogue and results are being prepared for release.
+
+## Citation
+
+To be added at release: author, title, version, DOI. For the station data, cite Blewitt, Hammond and Kreemer (2018), Eos 99, doi:10.1029/2018EO104623.
+
+## Licence
+
+Licence: to be set at release
+
+## Use of AI
+
+This work was AI-assisted, including the code, the analysis and the text.
