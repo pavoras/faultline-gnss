@@ -501,3 +501,10 @@ Written after the calibration and before any result of the scan.
 - Frozen for the scan: step 0, all six open populations, thresholds 20/1 [3, 3], 20/2 [3.5, 3], 50/1 [3, 3], 50/2 [3, 3], 6/1 [3, 3], 6/2 [3, 3.5]. Labels 4 to 9 are enabled. Label 11 is disabled at this step, so no calibration episode was subtracted by label 11 alone.
 - To be examined with the scan's tables: so few unlabelled episodes mean that nearly every episode carries an enabled label. Whether that is because the causes are present or because the labels fire too readily limits what an absence of unlabelled episodes can say.
 - `calibration.json` 334596ffab000c7149eb9e046d34318765b6dfd2cac59ac79c0251f4e1f37653.
+
+## D047 (2026-12-25) T026: the scan merge reached its time bound; cause found, continued
+Written before the restart. No result of the scan has been written, printed or seen; only the progress lines (block counts, workers, free memory) were read.
+- The process started 01:20:49 and stopped itself at 09:06:36 at twice its bound (estimate 2.7 h x 1.5 x 2 / speed 1.074 = 7.5 h). Finished and saved: labels of the calibration half, 175 of 175 blocks, and of the evaluation half, 253 of 324.
+- Cause: the estimate of 2.7 h for the scan was too low. Labelling the hits of both halves alone needs about 8 h on this machine. The work ran at its normal pace: median 50 s per block on the calibration half against 51 s for the same hits in the calibration, 58 s on the evaluation half, longest block 140 s. No block hung and no error was reported.
+- Continued from the saved blocks at the same commit 380fa37, with code, settings, thresholds and inputs unchanged, as section 13 of `prereg/T026_catalogue.md` provides. The bound limits run time only; no value depends on it.
+- Still to come after the evaluation labels: the hits and labels of the slid control, whose duration was never measured. If the new process is stopped by its bound too, the pace is checked again and a further entry is written before continuing.
