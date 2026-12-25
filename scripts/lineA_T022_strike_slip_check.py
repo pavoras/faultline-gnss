@@ -10,7 +10,7 @@ Reproduces the two statements of `docs/T022_results.md`, bullet "Strike-slip inj
 Inputs, all from the saved T022 run: per tile `stations.txt`, `schedule.json` and `scores.json`, the published
 `T022_fit.json`, the repository's `experiments/T022/design.json` and the station quality table (spans, positions
 and noise). No station series is opened and nothing from 2019 on is read: the station loaders are replaced by
-functions that raise, and `faultline.release` cannot be imported.
+functions that raise, and the release module is not used (`tests/test_release.py` checks this for every script).
 
 Centre-site ratio: the static horizontal displacement of the injected source at the site of the centre station
 (co-located stations merged within 2 km, median per site), divided by the saved d3 of the injection. Sites are
@@ -31,7 +31,6 @@ import os
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.modules["faultline.release"] = None          # any import of the release module raises
 sys.path[:0] = [os.path.join(REPO, "src"), os.path.join(REPO, "scripts")]
 
 import numpy as np  # noqa: E402
