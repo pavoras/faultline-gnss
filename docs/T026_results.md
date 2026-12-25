@@ -90,7 +90,14 @@ Decision D046 asked this before the scan was read. The comparison itself was des
 | 561 | CNST, North Island, New Zealand | 2021-05-31 to 07-15 | 12.9 mm | 2 |
 | 457 | KOKO, North Island, New Zealand | 2013-09-22 to 10-08 | 10.4 mm | 2 |
 
-All four lie in regions where slow slip is known, and the lists used here do not cover their dates (label 3 not testable). They may be known slow slip; this has not been checked against the literature. 173 is larger than any unmasked episode, so the statement on the largest unmasked offset holds only outside the masks.
+All four lie in regions where slow slip is known, and the lists used here do not cover their dates (label 3 not testable). A comparison with published reports, made after the scan, explains three of them:
+
+- 173: slow slip on the south flank of Kilauea from 14 October 2015 (USGS Hawaiian Volcano Observatory, Volcano Watch, 22 October 2015).
+- 139: slow slip on the south flank of Kilauea from 28 May 2012 (USGS Hawaiian Volcano Observatory, Volcano Watch, 31 May 2012).
+- 561: slow slip near Gisborne in mid-June 2021 (GeoNet, review of 2021, 28 January 2022).
+- 457: no published event was found that is confirmed for this place and time. It is at the threshold (1.06) and stays open.
+
+The scan found the three events without using these reports, which supports its sensitivity in these regions; it is not a test, because the comparison was chosen after the result. The other 15 were not compared. 173 is larger than any unmasked episode, so the statement on the largest unmasked offset holds only outside the masks.
 
 ## Real against slid control
 
