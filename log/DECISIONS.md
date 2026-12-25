@@ -534,7 +534,7 @@ Written after the scan was read and after an independent adversarial review of t
 - **Other inconsistencies** are listed in `docs/PROJECT_RECORD.md`, section 11. Older entries stay as they were written.
 
 ## D051 (2026-12-25) Deviation: the T026 tables were built by a script that bypasses the release module
-- **What.** `prereg/lineB_split_followup_2026-12-21.md` says that derived values from 2019 on are opened only through `src/faultline/release.py`. `scripts/lineA_T026_tables.py`, written after the run, opens the outputs of the finished run in the T026 folder directly (`rows.npz`, `scan.json`, `thresholds.json`, `calibration.json`).
+- **What.** `prereg/lineB_split_followup_2026-12-21.md` says that derived values from 2019 on are opened only through `src/faultline/release.py`. `scripts/lineA_T026_tables.py`, written after the run, opens the outputs of the finished run in the T026 folder directly (`rows.npz`, `controls.json`, `thresholds.json`, `calibration.json`, `scan.json`).
 - **How it was found.** `tests/test_release.py` (`test_static_boundary`) fails since the script was committed (`b74561a`). The full test suite had not been run before that commit. The independent check of the tables read the same outputs in the same way. All other 1,087 tests pass.
 - **Effect.** The script opens no station series and only tabulates results of the completed registered run. It ran after the scan, so it could not influence a setting, a threshold or an outcome. The numbers in `docs/T026_results.md` do not change.
 - **State.** The test is left failing. An exception for this script would loosen the guard and is decided separately, after an independent review.
