@@ -532,3 +532,9 @@ Written after the scan was read and after an independent adversarial review of t
 - **End of Line B.** The slip stack was closed on 2026-12-13 (D023, item 1). Items 2 to 4 of D023 were still open then. They were dropped on 2026-12-21 together with the reservation of the hold-out, which D038 does not say. D049 gives that date.
 - **D043, last item.** T022 did not centre its strike-slip sources on a site; they lie up to 10 km from one. Its numbers are not affected (`docs/T022_results.md`).
 - **Other inconsistencies** are listed in `docs/PROJECT_RECORD.md`, section 11. Older entries stay as they were written.
+
+## D051 (2026-12-25) Deviation: the T026 tables were built by a script that bypasses the release module
+- **What.** `prereg/lineB_split_followup_2026-12-21.md` says that derived values from 2019 on are opened only through `src/faultline/release.py`. `scripts/lineA_T026_tables.py`, written after the run, opens the outputs of the finished run in the T026 folder directly (`rows.npz`, `scan.json`, `thresholds.json`, `calibration.json`).
+- **How it was found.** `tests/test_release.py` (`test_static_boundary`) fails since the script was committed (`b74561a`). The full test suite had not been run before that commit. All other 1,087 tests pass.
+- **Effect.** The script opens no station series and only tabulates results of the completed registered run. It ran after the scan, so it could not influence a setting, a threshold or an outcome. The numbers in `docs/T026_results.md` do not change.
+- **State.** The test is left failing. An exception for this script would loosen the guard and is decided separately, after an independent review.
