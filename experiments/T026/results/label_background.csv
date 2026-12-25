@@ -1,0 +1,202 @@
+analysis,source,outcome,d3_mm,quantity,count,total,share,low95,high95
+post hoc,kept injections,gate outcome,3,label_4,6,84,0.071428571,0.026663004,0.14901231
+post hoc,kept injections,gate outcome,3,label_5,25,84,0.29761905,0.20272918,0.40727635
+post hoc,kept injections,gate outcome,3,label_6,2,84,0.023809524,0.002896563,0.083374467
+post hoc,kept injections,gate outcome,3,label_7,50,84,0.5952381,0.48253001,0.70102914
+post hoc,kept injections,gate outcome,3,label_8,15,84,0.17857143,0.10353309,0.27736717
+post hoc,kept injections,gate outcome,3,label_9,11,84,0.13095238,0.067223552,0.22224096
+post hoc,kept injections,gate outcome,3,label_11,54,84,0.64285714,0.5308369,0.74448569
+post hoc,kept injections,gate outcome,3,none_of_4_to_9,16,84,0.19047619,0.11297586,0.29081017
+post hoc,kept injections,gate outcome,3,none_of_4_5_6_8_9,38,84,0.45238095,0.34343092,0.56478645
+post hoc,kept injections,gate outcome,5,label_4,44,795,0.055345912,0.040498831,0.073590159
+post hoc,kept injections,gate outcome,5,label_5,177,795,0.22264151,0.19416637,0.25318995
+post hoc,kept injections,gate outcome,5,label_6,6,795,0.0075471698,0.0027745677,0.016354168
+post hoc,kept injections,gate outcome,5,label_7,407,795,0.51194969,0.47658496,0.54722549
+post hoc,kept injections,gate outcome,5,label_8,116,795,0.14591195,0.12209316,0.17239046
+post hoc,kept injections,gate outcome,5,label_9,42,795,0.052830189,0.03833711,0.070743226
+post hoc,kept injections,gate outcome,5,label_11,431,795,0.54213836,0.50677468,0.57718848
+post hoc,kept injections,gate outcome,5,none_of_4_to_9,242,795,0.30440252,0.2725624,0.33770093
+post hoc,kept injections,gate outcome,5,none_of_4_5_6_8_9,475,795,0.59748428,0.56245615,0.63178671
+post hoc,kept injections,gate outcome,7,label_4,64,1081,0.05920444,0.04588963,0.074977241
+post hoc,kept injections,gate outcome,7,label_5,159,1081,0.14708603,0.12649238,0.16962113
+post hoc,kept injections,gate outcome,7,label_6,10,1081,0.0092506938,0.0044447266,0.016946363
+post hoc,kept injections,gate outcome,7,label_7,597,1081,0.55226642,0.52205266,0.58219494
+post hoc,kept injections,gate outcome,7,label_8,94,1081,0.086956522,0.070839509,0.10536174
+post hoc,kept injections,gate outcome,7,label_9,28,1081,0.025901943,0.017279111,0.037219133
+post hoc,kept injections,gate outcome,7,label_11,508,1081,0.46993525,0.43983703,0.50019753
+post hoc,kept injections,gate outcome,7,none_of_4_to_9,373,1081,0.34505088,0.31670395,0.37424422
+post hoc,kept injections,gate outcome,7,none_of_4_5_6_8_9,779,1081,0.72062905,0.69284305,0.74720837
+post hoc,kept injections,gate outcome,10,label_4,68,1136,0.059859155,0.046779273,0.075271938
+post hoc,kept injections,gate outcome,10,label_5,89,1136,0.07834507,0.063387083,0.095527753
+post hoc,kept injections,gate outcome,10,label_6,8,1136,0.0070422535,0.0030451043,0.013828665
+post hoc,kept injections,gate outcome,10,label_7,654,1136,0.57570423,0.54635849,0.60465693
+post hoc,kept injections,gate outcome,10,label_8,27,1136,0.023767606,0.015720072,0.034393274
+post hoc,kept injections,gate outcome,10,label_9,11,1136,0.0096830986,0.0048433978,0.017259551
+post hoc,kept injections,gate outcome,10,label_11,367,1136,0.32306338,0.29591667,0.35112971
+post hoc,kept injections,gate outcome,10,none_of_4_to_9,413,1136,0.36355634,0.33552811,0.39229332
+post hoc,kept injections,gate outcome,10,none_of_4_5_6_8_9,949,1136,0.83538732,0.8125207,0.85650144
+post hoc,kept injections,gate outcome,14,label_4,72,1159,0.062122519,0.048920975,0.077596576
+post hoc,kept injections,gate outcome,14,label_5,45,1159,0.038826575,0.028458772,0.05161032
+post hoc,kept injections,gate outcome,14,label_6,10,1159,0.0086281277,0.0041450537,0.015810024
+post hoc,kept injections,gate outcome,14,label_7,696,1159,0.60051769,0.57166239,0.62886149
+post hoc,kept injections,gate outcome,14,label_8,8,1159,0.0069025022,0.0029845823,0.013555161
+post hoc,kept injections,gate outcome,14,label_9,11,1159,0.0094909405,0.004747094,0.016918328
+post hoc,kept injections,gate outcome,14,label_11,213,1159,0.18377912,0.16187487,0.20730082
+post hoc,kept injections,gate outcome,14,none_of_4_to_9,418,1159,0.36065574,0.33296241,0.38905842
+post hoc,kept injections,gate outcome,14,none_of_4_5_6_8_9,1020,1159,0.88006903,0.85996353,0.89822139
+post hoc,kept injections,gate outcome,20,label_4,72,1178,0.061120543,0.048126842,0.076355219
+post hoc,kept injections,gate outcome,20,label_5,26,1178,0.022071307,0.014467163,0.032173241
+post hoc,kept injections,gate outcome,20,label_6,11,1178,0.0093378608,0.0046703806,0.01664646
+post hoc,kept injections,gate outcome,20,label_7,724,1178,0.61460102,0.58612594,0.64250234
+post hoc,kept injections,gate outcome,20,label_8,4,1178,0.0033955857,0.00092593398,0.0086710388
+post hoc,kept injections,gate outcome,20,label_9,6,1178,0.0050933786,0.0018714048,0.011052951
+post hoc,kept injections,gate outcome,20,label_11,108,1178,0.091680815,0.075812804,0.10962026
+post hoc,kept injections,gate outcome,20,none_of_4_to_9,422,1178,0.3582343,0.3308118,0.38636676
+post hoc,kept injections,gate outcome,20,none_of_4_5_6_8_9,1062,1178,0.90152801,0.88307305,0.91794805
+post hoc,kept injections,gate outcome,40,label_4,76,1194,0.063651591,0.05047453,0.079024766
+post hoc,kept injections,gate outcome,40,label_5,7,1194,0.0058626466,0.00236024,0.012041774
+post hoc,kept injections,gate outcome,40,label_6,13,1194,0.010887772,0.0058096608,0.018546459
+post hoc,kept injections,gate outcome,40,label_7,745,1194,0.6239531,0.59578076,0.65151319
+post hoc,kept injections,gate outcome,40,label_8,0,1194,0,0,0.0030847461
+post hoc,kept injections,gate outcome,40,label_9,6,1194,0.0050251256,0.0018462979,0.010905276
+post hoc,kept injections,gate outcome,40,label_11,25,1194,0.020938023,0.013594707,0.03075431
+post hoc,kept injections,gate outcome,40,none_of_4_to_9,425,1194,0.3559464,0.32875259,0.3838519
+post hoc,kept injections,gate outcome,40,none_of_4_5_6_8_9,1094,1194,0.91624791,0.89907132,0.93133879
+post hoc,kept injections,gate outcome,>=10,label_4,288,4667,0.061709878,0.054975099,0.068999205
+post hoc,kept injections,gate outcome,>=10,label_5,167,4667,0.035783158,0.030639113,0.041517983
+post hoc,kept injections,gate outcome,>=10,label_6,42,4667,0.0089993572,0.0064934244,0.012145244
+post hoc,kept injections,gate outcome,>=10,label_7,2819,4667,0.60402828,0.58982858,0.6180977
+post hoc,kept injections,gate outcome,>=10,label_8,39,4667,0.008356546,0.0059488765,0.011406137
+post hoc,kept injections,gate outcome,>=10,label_9,34,4667,0.0072851939,0.0050503318,0.01016558
+post hoc,kept injections,gate outcome,>=10,label_11,713,4667,0.1527748,0.14256551,0.16342053
+post hoc,kept injections,gate outcome,>=10,none_of_4_to_9,1678,4667,0.35954575,0.34576271,0.37350473
+post hoc,kept injections,gate outcome,>=10,none_of_4_5_6_8_9,4125,4667,0.88386544,0.87432542,0.89292217
+post hoc,kept injections,gate outcome,all,label_4,402,6627,0.060660933,0.055032628,0.066679546
+post hoc,kept injections,gate outcome,all,label_5,528,6627,0.079674061,0.073265064,0.086455729
+post hoc,kept injections,gate outcome,all,label_6,60,6627,0.0090538705,0.0069159658,0.011638954
+post hoc,kept injections,gate outcome,all,label_7,3873,6627,0.58442734,0.57245159,0.59632874
+post hoc,kept injections,gate outcome,all,label_8,264,6627,0.03983703,0.035256337,0.04482805
+post hoc,kept injections,gate outcome,all,label_9,115,6627,0.017353252,0.0143476,0.020793629
+post hoc,kept injections,gate outcome,all,label_11,1706,6627,0.25743172,0.24693821,0.26813907
+post hoc,kept injections,gate outcome,all,none_of_4_to_9,2309,6627,0.34842312,0.33694479,0.36003496
+post hoc,kept injections,gate outcome,all,none_of_4_5_6_8_9,5417,6627,0.81741361,0.80789787,0.82664918
+post hoc,kept injections,union of outcomes,3,label_4,6,84,0.071428571,0.026663004,0.14901231
+post hoc,kept injections,union of outcomes,3,label_5,29,84,0.3452381,0.24481529,0.4569243
+post hoc,kept injections,union of outcomes,3,label_6,2,84,0.023809524,0.002896563,0.083374467
+post hoc,kept injections,union of outcomes,3,label_7,50,84,0.5952381,0.48253001,0.70102914
+post hoc,kept injections,union of outcomes,3,label_8,21,84,0.25,0.16189497,0.35641582
+post hoc,kept injections,union of outcomes,3,label_9,12,84,0.14285714,0.076053706,0.23624949
+post hoc,kept injections,union of outcomes,3,label_11,56,84,0.66666667,0.55538203,0.76581469
+post hoc,kept injections,union of outcomes,3,none_of_4_to_9,14,84,0.16666667,0.09422374,0.26379965
+post hoc,kept injections,union of outcomes,3,none_of_4_5_6_8_9,33,84,0.39285714,0.28801023,0.50548823
+post hoc,kept injections,union of outcomes,5,label_4,49,795,0.06163522,0.045942295,0.080669465
+post hoc,kept injections,union of outcomes,5,label_5,229,795,0.28805031,0.25677718,0.32090429
+post hoc,kept injections,union of outcomes,5,label_6,7,795,0.0088050314,0.0035471978,0.018057132
+post hoc,kept injections,union of outcomes,5,label_7,455,795,0.57232704,0.53709213,0.60702365
+post hoc,kept injections,union of outcomes,5,label_8,193,795,0.2427673,0.21333392,0.27412197
+post hoc,kept injections,union of outcomes,5,label_9,67,795,0.08427673,0.065908221,0.10579469
+post hoc,kept injections,union of outcomes,5,label_11,493,795,0.62012579,0.58536316,0.65399396
+post hoc,kept injections,union of outcomes,5,none_of_4_to_9,172,795,0.2163522,0.18819612,0.24662919
+post hoc,kept injections,union of outcomes,5,none_of_4_5_6_8_9,366,795,0.46037736,0.42530358,0.49574598
+post hoc,kept injections,union of outcomes,7,label_4,71,1081,0.065679926,0.0516494,0.082127745
+post hoc,kept injections,union of outcomes,7,label_5,241,1081,0.22294172,0.19844878,0.24895256
+post hoc,kept injections,union of outcomes,7,label_6,13,1081,0.012025902,0.0064183974,0.020476865
+post hoc,kept injections,union of outcomes,7,label_7,673,1081,0.62257169,0.59291035,0.65156375
+post hoc,kept injections,union of outcomes,7,label_8,210,1081,0.19426457,0.17107517,0.21913103
+post hoc,kept injections,union of outcomes,7,label_9,55,1081,0.050878816,0.038555566,0.065713877
+post hoc,kept injections,union of outcomes,7,label_11,661,1081,0.61147086,0.58168092,0.6406522
+post hoc,kept injections,union of outcomes,7,none_of_4_to_9,243,1081,0.22479186,0.20022092,0.25087045
+post hoc,kept injections,union of outcomes,7,none_of_4_5_6_8_9,606,1081,0.56059204,0.5304118,0.59044159
+post hoc,kept injections,union of outcomes,10,label_4,77,1136,0.06778169,0.053859041,0.083990224
+post hoc,kept injections,union of outcomes,10,label_5,138,1136,0.12147887,0.10304091,0.1419016
+post hoc,kept injections,union of outcomes,10,label_6,13,1136,0.011443662,0.0061069482,0.019489512
+post hoc,kept injections,union of outcomes,10,label_7,733,1136,0.64524648,0.61663655,0.67310185
+post hoc,kept injections,union of outcomes,10,label_8,73,1136,0.064260563,0.050704768,0.080122999
+post hoc,kept injections,union of outcomes,10,label_9,33,1136,0.029049296,0.020078763,0.040555673
+post hoc,kept injections,union of outcomes,10,label_11,552,1136,0.48591549,0.45647988,0.51542421
+post hoc,kept injections,union of outcomes,10,none_of_4_to_9,313,1136,0.27552817,0.24971617,0.30250798
+post hoc,kept injections,union of outcomes,10,none_of_4_5_6_8_9,853,1136,0.75088028,0.72465956,0.77579489
+post hoc,kept injections,union of outcomes,14,label_4,81,1159,0.069887834,0.055885084,0.086118275
+post hoc,kept injections,union of outcomes,14,label_5,74,1159,0.063848145,0.050463567,0.079495188
+post hoc,kept injections,union of outcomes,14,label_6,13,1159,0.011216566,0.0059854904,0.019104295
+post hoc,kept injections,union of outcomes,14,label_7,773,1159,0.66695427,0.63899171,0.6940666
+post hoc,kept injections,union of outcomes,14,label_8,15,1159,0.012942192,0.0072612485,0.02125646
+post hoc,kept injections,union of outcomes,14,label_9,23,1159,0.019844694,0.012620399,0.029628706
+post hoc,kept injections,union of outcomes,14,label_11,353,1159,0.30457291,0.27816957,0.33197196
+post hoc,kept injections,union of outcomes,14,none_of_4_to_9,336,1159,0.28990509,0.26391311,0.31696784
+post hoc,kept injections,union of outcomes,14,none_of_4_5_6_8_9,971,1159,0.8377912,0.81528488,0.85856761
+post hoc,kept injections,union of outcomes,20,label_4,82,1178,0.069609508,0.055741993,0.085669749
+post hoc,kept injections,union of outcomes,20,label_5,37,1178,0.031409168,0.022209378,0.043035223
+post hoc,kept injections,union of outcomes,20,label_6,17,1178,0.014431239,0.0084286041,0.023005546
+post hoc,kept injections,union of outcomes,20,label_7,803,1178,0.68166384,0.65420903,0.70820835
+post hoc,kept injections,union of outcomes,20,label_8,8,1178,0.0067911715,0.0029363711,0.013337251
+post hoc,kept injections,union of outcomes,20,label_9,17,1178,0.014431239,0.0084286041,0.023005546
+post hoc,kept injections,union of outcomes,20,label_11,176,1178,0.14940577,0.129519,0.17106026
+post hoc,kept injections,union of outcomes,20,none_of_4_to_9,344,1178,0.29202037,0.26617674,0.31890669
+post hoc,kept injections,union of outcomes,20,none_of_4_5_6_8_9,1024,1178,0.86926995,0.84867084,0.88800437
+post hoc,kept injections,union of outcomes,40,label_4,86,1194,0.072026801,0.058012611,0.088190498
+post hoc,kept injections,union of outcomes,40,label_5,13,1194,0.010887772,0.0058096608,0.018546459
+post hoc,kept injections,union of outcomes,40,label_6,21,1194,0.01758794,0.01091934,0.026759926
+post hoc,kept injections,union of outcomes,40,label_7,822,1194,0.68844221,0.66131358,0.71463923
+post hoc,kept injections,union of outcomes,40,label_8,1,1194,0.00083752094,2.1203969e-05,0.0046574444
+post hoc,kept injections,union of outcomes,40,label_9,15,1194,0.012562814,0.0070478946,0.020635918
+post hoc,kept injections,union of outcomes,40,label_11,44,1194,0.036850921,0.026901199,0.049157021
+post hoc,kept injections,union of outcomes,40,none_of_4_to_9,347,1194,0.29061977,0.26498871,0.31728636
+post hoc,kept injections,union of outcomes,40,none_of_4_5_6_8_9,1063,1194,0.89028476,0.8711685,0.90745275
+post hoc,kept injections,union of outcomes,>=10,label_4,326,4667,0.069852153,0.062702917,0.077545033
+post hoc,kept injections,union of outcomes,>=10,label_5,262,4667,0.056138847,0.04970701,0.063132787
+post hoc,kept injections,union of outcomes,>=10,label_6,64,4667,0.013713306,0.010576502,0.017478261
+post hoc,kept injections,union of outcomes,>=10,label_7,3131,4667,0.67088065,0.65718858,0.68435862
+post hoc,kept injections,union of outcomes,>=10,label_8,97,4667,0.02078423,0.016886129,0.025296846
+post hoc,kept injections,union of outcomes,>=10,label_9,88,4667,0.018855796,0.015149667,0.02317989
+post hoc,kept injections,union of outcomes,>=10,label_11,1125,4667,0.24105421,0.22884075,0.25359245
+post hoc,kept injections,union of outcomes,>=10,none_of_4_to_9,1340,4667,0.28712235,0.2741718,0.30033973
+post hoc,kept injections,union of outcomes,>=10,none_of_4_5_6_8_9,3911,4667,0.83801157,0.82712313,0.84847529
+post hoc,kept injections,union of outcomes,all,label_4,452,6627,0.068205825,0.062251802,0.07454311
+post hoc,kept injections,union of outcomes,all,label_5,761,6627,0.11483326,0.10725249,0.12275475
+post hoc,kept injections,union of outcomes,all,label_6,86,6627,0.012977214,0.010392846,0.016002265
+post hoc,kept injections,union of outcomes,all,label_7,4309,6627,0.6502188,0.63859721,0.66170807
+post hoc,kept injections,union of outcomes,all,label_8,521,6627,0.078617776,0.072248886,0.085360308
+post hoc,kept injections,union of outcomes,all,label_9,222,6627,0.033499321,0.029298003,0.038117355
+post hoc,kept injections,union of outcomes,all,label_11,2335,6627,0.35234646,0.3408368,0.36398619
+post hoc,kept injections,union of outcomes,all,none_of_4_to_9,1769,6627,0.26693828,0.25631686,0.27776515
+post hoc,kept injections,union of outcomes,all,none_of_4_5_6_8_9,4916,6627,0.74181379,0.73109672,0.75231769
+post hoc,"real unmasked episodes, evaluation half",episode,,label_4,23,65,0.35384615,0.23917547,0.48230946
+post hoc,"real unmasked episodes, evaluation half",episode,,label_5,45,65,0.69230769,0.56552711,0.80089311
+post hoc,"real unmasked episodes, evaluation half",episode,,label_6,4,65,0.061538462,0.017019971,0.1501334
+post hoc,"real unmasked episodes, evaluation half",episode,,label_7,38,65,0.58461538,0.45564469,0.705618
+post hoc,"real unmasked episodes, evaluation half",episode,,label_8,38,65,0.58461538,0.45564469,0.705618
+post hoc,"real unmasked episodes, evaluation half",episode,,label_9,24,65,0.36923077,0.25279352,0.49800061
+post hoc,"real unmasked episodes, evaluation half",episode,,label_11,50,65,0.76923077,0.64810334,0.86470629
+post hoc,"real unmasked episodes, evaluation half",episode,,none_of_4_to_9,1,65,0.015384615,0.00038942889,0.082763088
+post hoc,"real unmasked episodes, evaluation half",episode,,none_of_4_5_6_8_9,2,65,0.030769231,0.0037482622,0.10677032
+post hoc,"real unmasked episodes, calibration half",episode,,label_4,20,42,0.47619048,0.32004051,0.63582203
+post hoc,"real unmasked episodes, calibration half",episode,,label_5,31,42,0.73809524,0.57960331,0.86138987
+post hoc,"real unmasked episodes, calibration half",episode,,label_6,2,42,0.047619048,0.0058198248,0.16164196
+post hoc,"real unmasked episodes, calibration half",episode,,label_7,26,42,0.61904762,0.4563675,0.76427945
+post hoc,"real unmasked episodes, calibration half",episode,,label_8,17,42,0.4047619,0.25629093,0.56717911
+post hoc,"real unmasked episodes, calibration half",episode,,label_9,18,42,0.42857143,0.27720675,0.59038873
+post hoc,"real unmasked episodes, calibration half",episode,,label_11,39,42,0.92857143,0.8051688,0.98502031
+post hoc,"real unmasked episodes, calibration half",episode,,none_of_4_to_9,2,42,0.047619048,0.0058198248,0.16164196
+post hoc,"real unmasked episodes, calibration half",episode,,none_of_4_5_6_8_9,5,42,0.11904762,0.039805529,0.25631668
+post hoc,"slid episodes (masked and unmasked), evaluation half",episode,,label_4,38,537,0.070763501,0.050559861,0.095837219
+post hoc,"slid episodes (masked and unmasked), evaluation half",episode,,label_5,491,537,0.91433892,0.88739284,0.93660397
+post hoc,"slid episodes (masked and unmasked), evaluation half",episode,,label_6,21,537,0.039106145,0.024367454,0.059158561
+post hoc,"slid episodes (masked and unmasked), evaluation half",episode,,label_7,234,537,0.43575419,0.39333823,0.47888092
+post hoc,"slid episodes (masked and unmasked), evaluation half",episode,,label_8,40,537,0.074487896,0.053745566,0.10005233
+post hoc,"slid episodes (masked and unmasked), evaluation half",episode,,label_9,69,537,0.12849162,0.10136655,0.15978141
+post hoc,"slid episodes (masked and unmasked), evaluation half",episode,,label_11,295,537,0.54934823,0.50616053,0.59199003
+post hoc,"slid episodes (masked and unmasked), calibration half",episode,,label_4,42,312,0.13461538,0.098770431,0.17757653
+post hoc,"slid episodes (masked and unmasked), calibration half",episode,,label_5,272,312,0.87179487,0.82953551,0.90680562
+post hoc,"slid episodes (masked and unmasked), calibration half",episode,,label_6,25,312,0.080128205,0.052524534,0.11601339
+post hoc,"slid episodes (masked and unmasked), calibration half",episode,,label_7,163,312,0.5224359,0.46542272,0.57901912
+post hoc,"slid episodes (masked and unmasked), calibration half",episode,,label_8,30,312,0.096153846,0.065818197,0.13441646
+post hoc,"slid episodes (masked and unmasked), calibration half",episode,,label_9,45,312,0.14423077,0.10718772,0.18819285
+post hoc,"slid episodes (masked and unmasked), calibration half",episode,,label_11,146,312,0.46794872,0.4115154,0.52499628
+post hoc,"slid episodes (masked and unmasked), both halves",episode,,label_4,80,849,0.094228504,0.075424114,0.11590262
+post hoc,"slid episodes (masked and unmasked), both halves",episode,,label_5,763,849,0.89870436,0.8764157,0.91817655
+post hoc,"slid episodes (masked and unmasked), both halves",episode,,label_6,46,849,0.05418139,0.039937117,0.071612051
+post hoc,"slid episodes (masked and unmasked), both halves",episode,,label_7,397,849,0.46760895,0.43362025,0.5018232
+post hoc,"slid episodes (masked and unmasked), both halves",episode,,label_8,70,849,0.082449941,0.064835407,0.10302424
+post hoc,"slid episodes (masked and unmasked), both halves",episode,,label_9,114,849,0.13427562,0.11205353,0.15907055
+post hoc,"slid episodes (masked and unmasked), both halves",episode,,label_11,441,849,0.51943463,0.48522039,0.55351354

@@ -1,0 +1,19 @@
+analysis,real_unmasked_episodes,episodes,episodes_with_matches,quantity,count,share_real,share_injected_gate_outcome,share_injected_union_of_outcomes
+post hoc,all,107,107,label_4,43,0.40186916,0.042955829,0.049093578
+post hoc,all,107,107,label_5,76,0.71028037,0.21149175,0.26548458
+post hoc,all,107,107,label_6,6,0.056074766,0.0034039381,0.0045566837
+post hoc,all,107,107,label_7,64,0.59813084,0.55137792,0.59950787
+post hoc,all,107,107,label_8,55,0.51401869,0.14444236,0.22882009
+post hoc,all,107,107,label_9,42,0.39252336,0.041951372,0.073059671
+post hoc,all,107,107,label_11,89,0.8317757,0.49864765,0.58894288
+post hoc,all,107,107,none_of_4_to_9,3,0.028037383,0.29795775,0.22350315
+post hoc,all,107,107,none_of_4_5_6_8_9,7,0.065420561,0.63035266,0.51192655
+post hoc,at most 3 exceedances,33,33,label_4,7,0.21212121,0.037641443,0.043068617
+post hoc,at most 3 exceedances,33,33,label_5,18,0.54545455,0.25284063,0.29759655
+post hoc,at most 3 exceedances,33,33,label_6,4,0.12121212,0.0011998802,0.0014728805
+post hoc,at most 3 exceedances,33,33,label_7,18,0.54545455,0.54760384,0.57970389
+post hoc,at most 3 exceedances,33,33,label_8,12,0.36363636,0.17840639,0.25518766
+post hoc,at most 3 exceedances,33,33,label_9,7,0.21212121,0.051164537,0.080545315
+post hoc,at most 3 exceedances,33,33,label_11,24,0.72727273,0.54382342,0.60295295
+post hoc,at most 3 exceedances,33,33,none_of_4_to_9,3,0.090909091,0.27415625,0.2263385
+post hoc,at most 3 exceedances,33,33,none_of_4_5_6_8_9,7,0.21212121,0.57110642,0.47435701
