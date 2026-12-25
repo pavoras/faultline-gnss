@@ -2,7 +2,7 @@
 
 Post-processing only. It reads the result files of the completed run, the bound
 availability tables and the station index (names, coordinates, first and last
-day). No station series is opened and `faultline.release` is not imported.
+day). No station series is opened and the release module is not imported.
 
 Usage: py scripts/lineA_T026_tables.py
 Output: experiments/T026/results/
@@ -590,7 +590,7 @@ def main():
     require(summary["calibration_episodes_subtracted_by_label_11_alone"] == 0,
             "label 11 is enabled: its count is needed")
     save("summary.json", json.dumps(summary, indent=1, sort_keys=True, default=float) + "\n")
-    require("faultline.release" not in sys.modules, "release module imported")
+    require(not any(m.endswith(".release") for m in sys.modules), "release module imported")
     for path in sorted(OUT.iterdir()):
         print(path.name, path.stat().st_size, file_hash(path)[:12])
 

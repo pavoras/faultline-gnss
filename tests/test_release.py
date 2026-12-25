@@ -1,4 +1,5 @@
 """Synthetic checks of the T026 boundary. No registered command is invoked."""
+import hashlib
 import ast
 import datetime as dt
 import io
@@ -49,6 +50,7 @@ if __name__ == "__main__":
     with ProcessPoolExecutor(1) as pool:
         print(*pool.map(ask, [0]))
 """
+TABLES_SHA256 = "607c39925a54a818574c1c60dffa7e63822d2c3b85a0b086f3264cb2c596a1f4"
 
 
 class ReleaseTests(unittest.TestCase):
@@ -213,8 +215,14 @@ class ReleaseTests(unittest.TestCase):
             for path in (ROOT / directory).rglob("*.py"):
                 source = path.read_text(encoding="utf-8-sig")
                 allowed = path in (ROOT / r.RUNNER, ROOT / "src/faultline/release.py", Path(__file__).resolve())
-                if not allowed:
+                if path == ROOT / "scripts/lineA_T026_tables.py":  # may read outputs of the finished run (D052)
+                    # Pinned as reviewed: any edit needs a new review of what it reads, then a new hash here.
+                    self.assertEqual(hashlib.sha256(source.replace("\r\n", "\n").encode()).hexdigest(), TABLES_SHA256)
+                elif not allowed:
                     self.assertNotIn("derived/t026", source.lower().replace("\\", "/"), path)
+                if not allowed:
+                    if path not in (ROOT / "scripts/lineA_T026_tables.py", ROOT / "tests/test_T026_tables.py"):
+                        self.assertNotIn("lineA_T026_tables", source, path)
                     self.assertNotIn("faultline.release", source, path)
                     self.assertFalse(imports_release(source), path)
                 if allowed or path.name == "catalogue.py":

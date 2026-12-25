@@ -41,7 +41,7 @@ The search is mostly inconclusive. It produced no finding.
 
 You need Python 3.14, numpy 2.5.4, scipy 1.18.1 and requests; two scripts also need matplotlib. The data are not in the repository: about 17 GB of station series and 14 GB of loading predictions.
 
-1. Run the unit tests: `py -m unittest discover -s tests`. One test (`test_static_boundary`) is known to fail (D051).
+1. Run the unit tests: `py -m unittest discover -s tests`.
 2. Download and prepare the data as described in `docs/PIPELINE.md`. The data root lies outside the repository.
 3. Section 10.3 of the project record names, for each larger test, the commit to check out and the command.
 

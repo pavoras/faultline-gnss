@@ -225,7 +225,7 @@ Registration: `prereg/T024_colocated_differences.md`. Code: `src/faultline/coloc
 | T026 | The merge of the scan reached its time bound | Continued from saved blocks at the same commit | D047 |
 | T026 | The co-seismic test failed its gate (28 of 71, one half required); label 11 failed its false-fire limit (0.153, limit 0.1) | Both disabled; "cause unknown" could not be issued | `docs/T026_results.md` |
 | T026 | 19 masked episodes without a label for a cause were noticed only in the review | Listed and compared with reports | D048, `docs/T026_results.md` |
-| T026 | The script that builds the result tables opens the outputs of the finished run directly and not through the release module, against the follow-up to the split | None on the results: it ran after the scan and opens no station series. One unit test (`test_static_boundary`) fails because of it | D051 |
+| T026 | The script that builds the result tables opens the outputs of the finished run directly and not through the release module, against the follow-up to the split | None on the results: it ran after the scan and opens no station series. Found by a unit test; a narrow exception was added on 2026-12-26 | D051, D052 |
 
 ## 8. Measured sensitivity
 
