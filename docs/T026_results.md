@@ -90,14 +90,16 @@ Decision D046 asked this before the scan was read. The comparison itself was des
 | 561 | CNST, North Island, New Zealand | 2021-05-31 to 07-15 | 12.9 mm | 2 |
 | 457 | KOKO, North Island, New Zealand | 2013-09-22 to 10-08 | 10.4 mm | 2 |
 
-All four lie in regions where slow slip is known, and the lists used here do not cover their dates (label 3 not testable). A comparison with published reports, made after the scan, explains three of them:
+All four lie in regions where slow slip is known, and the lists used here do not cover their dates (label 3 not testable). A comparison with published reports, made after the scan, gives a known event for each:
 
 - 173: slow slip on the south flank of Kilauea from 14 October 2015 (USGS Hawaiian Volcano Observatory, Volcano Watch, 22 October 2015).
 - 139: slow slip on the south flank of Kilauea from 28 May 2012 (USGS Hawaiian Volcano Observatory, Volcano Watch, 31 May 2012).
 - 561: slow slip near Gisborne in mid-June 2021 (GeoNet, review of 2021, 28 January 2022).
-- 457: no published event was found that is confirmed for this place and time. It is at the threshold (1.06) and stays open.
+- 457: slow slip offshore Gisborne in September and October 2013 (GeoNet, event list of the high-rate GNSS data; the GeoNet review of 2013 places it south of Gisborne in October). Only the months are given, so the match in time is coarse.
 
-The scan found the three events without using these reports, which supports its sensitivity in these regions; it is not a test, because the comparison was chosen after the result. The other 15 were not compared. 173 is larger than any unmasked episode, so the statement on the largest unmasked offset holds only outside the masks.
+The other 15 were compared too. Reports exist for four: 455 (slow slip north-east of Gisborne, July 2013, GeoNet review of 2013, month only), 342 (slow slip in central Oregon, late 2005, Szeliga et al. 2008), 77 (slow slip and tremor at Nicoya, May 2007, Outerbridge et al. 2010, seen in summary only) and 182 (volcanic deformation north-east of Meakandake from late October 2016, bulletin 127 of the Japanese Coordinating Committee for Prediction of Volcanic Eruptions). For 569 there is only a weak lead (floods in Queensland, around the turn of 2021 to 2022). For the other ten nothing was found: 151, 222, 223, 346, 398, 522, 525, 560, 607 and 619. They are of 5.0 to 7.4 mm and, except 398 (1.11), within 10 % of their threshold. The search of the literature was not exhaustive.
+
+The scan found the reported events without using these reports, which supports its sensitivity in these regions. It is not a test, because the comparison was chosen after the result. 173 is larger than any unmasked episode, so the statement on the largest unmasked offset holds only outside the masks.
 
 ## Real against slid control
 
