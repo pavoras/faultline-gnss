@@ -101,14 +101,29 @@ The other 15 were compared too. Reports exist for four: 455 (slow slip north-eas
 
 The scan found the reported events without using these reports, which supports its sensitivity in these regions. It is not a test, because the comparison was chosen after the result. 173 is larger than any unmasked episode, so the statement on the largest unmasked offset holds only outside the masks.
 
+## The 107 unmasked episodes and published reports (post hoc)
+
+After the scan, published reports were searched for each of the 107 unmasked episodes. The rules are in D056, the result per episode, with sources, in `experiments/T026/literature.csv`.
+
+| Result | Episodes |
+|---|---|
+| Ground motion reported within 100 km at an overlapping time | 8 |
+| Another condition reported (weather, water, equipment, processing) | 74 |
+| Nothing found | 25 |
+
+- **Reported motion.** Slow slip: 366 and 93 (Cascadia, March 2009), 394 (Alaska, September 2010, known by month only), 76 (Nicoya, Costa Rica, 2007). Magma: 572 (Sao Jorge, 2022), 611 (Mount Spurr, to March 2025), 34 (Long Valley, 2002). Groundwater: 184 (San Joaquin Valley, 2017; the reported motion is vertical and seasonal). Episode 93 starts a month before the slow slip and includes a logged equipment change.
+- **The largest four.** 47 (Okinawa, 16.8 mm) starts on the same day as 46 and two days before 326. Antennas on the southern Ryukyu islands were replaced on 7 to 13 May 2003; for the stations of 47 and 326 only a renewal of the whole network without a date was found. A common cause is likely but not shown. 323 (southern Sweden, 11.3 mm): nothing found, directions disagree (0.31). 85 (northern France, 11.1 mm): a logged equipment change accounts for it. 511 (northern Sweden, 11.1 mm): a winter with much snow, and a logged equipment change that does not explain the whole shift. For 46 (southern Ryukyus) a slow slip event that began about April 2003 may contribute as well.
+- **Without equipment.** For 54 episodes neither motion nor an equipment change is reported, and label 4 (logged equipment change) does not fire. Episodes where label 4 fires are not counted here, even if the logged change does not explain them or could not be tested. In 38 of them the agreement of directions is 0.8 or more. Of the 54, label 6 or label 8 accounts for ten (174, 233, 266, 369, 379, 411, 481, 482, 493, 601). The other 44, 31 of them with agreement of 0.8 or more, are the natural place to look first. This selection was made after the result. Episode 602 (Nebraska, 8.8 mm, agreement 1.00) belongs to it, but starts on 10 May 2024, the day of a great geomagnetic storm, and gaps account for it (label 7).
+- **What it does not say.** A reported condition is not a cause: floods, snow and droughts are common, and how often one would be found for a random place and date was not measured. The same holds for chance matches with reported motion. "Nothing found" does not make an episode new. The eight matches and the entries without a match on the Japanese islands were checked a second time by an independent reader, the others were not.
+
 ## Real against slid control
 
 The slid control gives 26 raw and 16 residual unmasked episodes at the thresholds used, over 414,189 and 385,424 centre-years. Scaled to the 148,229 centre-years of the six open populations in the real scan, that is about 9 raw and 6 residual episodes. The real scan has 107, of which 101 are raw. So most unmasked episodes are not coincidences of independent site noise. Something is shared by neighbours at the true dates: loading, seasonal motion, real motion, or an artefact of the processing or the reference frame common to a network, which the slid control removes as well. The 107 are also not independent of each other (69 groups). This is a comparison of counts, not a bound.
 
 ## Limits
 
-- 64 % of the exposure is masked (317 of 494 thousand centre-years), and the masks remove active regions first. The criteria say nothing there.
-- Clustering in the evaluation half can escape a calibration on the other half. The calibration counts unknown real signals as accidental, so the catalogue could never have shown more than a small number of them.
+- 64 % of the exposure is masked (317 of 494 thousand centre-years), and the masks remove active regions first. The criteria say nothing there. Almost all of it comes from earthquakes: in a sample of 900 centres up to mid-2018, 94 % of the masked time falls under an earthquake mask and 93 % under the mask for the time after a magnitude 6.5 or more, for 62 % as the only reason (`experiments/T026/mask_reasons.csv`, `scripts/lineA_T026_mask_reasons.py`).
+- Clustering in the evaluation half can escape a calibration on the other half. The calibration counts unknown real signals in its half as accidental, so it could not have passed with more than a small number of them there (9 to 16 episodes at most). The count of the evaluation half is not capped by it. (Corrected 2026-12-26, D055.)
 - Six of twelve populations were not scanned: those of the densest networks (neighbours within 25 km) and of the sparsest class. Their slid control has at most one episode each, so they were not closed for noise but because their exposure is too small to set a threshold by the registered rule.
 - Nothing is said about offsets under 5 mm, pulses that return, vertical motion, or changes slower than about two months.
 - The match with the T021 episodes before 2019 (399 of 456 of T026, 554 of 11,077 of T021) is descriptive; both use the same data.

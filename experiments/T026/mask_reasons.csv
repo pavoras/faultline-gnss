@@ -1,0 +1,17 @@
+epochs_before,centres,reason,centre_years,share_of_masked,share_as_only_reason
+2015-01-01,900,all coverage,10450,,
+2015-01-01,900,masked,7910,1,
+2015-01-01,900,earthquake M5+ near the date,1645,0.208,0.009
+2015-01-01,900,time after an earthquake M6.5+,7443,0.941,0.627
+2015-01-01,900,listed slow slip or eruption,686,0.087,0.005
+2015-01-01,900,date not covered by the regional list,211,0.027,0.002
+2015-01-01,900,start or end of a record,765,0.097,0.041
+2015-01-01,900,either earthquake mask,7523,0.951,0.798
+2018-07-01,900,all coverage,14853,,
+2018-07-01,900,masked,9993,1,
+2018-07-01,900,earthquake M5+ near the date,2029,0.203,0.013
+2018-07-01,900,time after an earthquake M6.5+,9281,0.929,0.623
+2018-07-01,900,listed slow slip or eruption,854,0.085,0.006
+2018-07-01,900,date not covered by the regional list,405,0.041,0.006
+2018-07-01,900,start or end of a record,935,0.094,0.043
+2018-07-01,900,either earthquake mask,9427,0.943,0.789

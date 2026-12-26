@@ -554,3 +554,17 @@ Written after the scan was read and after an independent adversarial review of t
 - **Larger cases.** The moments compiled in arXiv:1901.06908 give about 3 % for all motion before Iquique, 25 % for L'Aquila 2009, 30 % for Valparaiso 2017 and nearly 90 % for Papanoa 2014. The original papers were not read, and the time windows differ from ours.
 - **Effect.** The outcome of T017 does not change. Of the earthquakes named here, L'Aquila (`usp000gvtu`) is in the set of the 7-day and 30-day windows; the others are not. The bound holds for a fraction common to all earthquakes of the stack and says nothing about a single one (`prereg/B1_bound.md`, section 11). The stack therefore neither confirms nor excludes the published cases. Whether the slow slip published for L'Aquila falls into our windows was not checked. Where D023 and D049 speak of "the published size", they mean values near 4e-3.
 - **How it was found.** In the check of all numbers before publication.
+
+## D055 (2026-12-26) Correction: what the calibration of T026 limits
+- **Error.** The limits in `docs/T026_results.md` said that the catalogue "could never have shown more than a small number" of unknown real signals. The registration (`prereg/T026_catalogue.md`, section 9) limits only the calibration half, to 9 to 16 episodes; the count of the evaluation half is not capped.
+- **Added.** "Cause unknown" was withheld from every episode because label 11 was disabled. A recount shows that the class would have been empty without that rule too: each of the 22 unmasked episodes of class local in the evaluation half carries at least one of the labels 4, 5, 6, 8 and 9.
+- **Effect.** No result changes. Found in the check of the text before publication.
+
+## D056 (2026-12-26): the 107 unmasked episodes are compared with published reports
+
+The masked episodes without a cause label had been compared with published reports, the 107 unmasked ones had not. A reader of the catalogue needs that. The rules were written before the search. "Reported motion" needs a source that gives ground motion within 100 km of the centre and at an overlapping time (a time known only by month counts and is marked). "Possible condition" needs a source for a flood, snow, a storm, a network change or similar in the region at an overlapping time; it is not an explanation. Otherwise the entry reads "nothing found". The search is done after the scan, source by source, and is not exhaustive. A match is not a test of the scan, and "nothing found" does not make an entry new.
+
+## D057 (2026-12-26) Outcome of the comparison, and how the catalogue is presented
+- **Outcome.** Of the 107 unmasked episodes, 8 match reported ground motion, 74 a reported condition of another kind, 25 nothing (`docs/T026_results.md`, `experiments/T026/literature.csv`). The matches were read a second time independently; two first matches (365, 78) were withdrawn because the reported slip lies too far away.
+- **Presentation.** The paper presents the catalogue of the 107 unmasked episodes as the main product. Some of them could be real motion that has not been reported. None is claimed to be real, new or without explanation. That the class "cause unknown" could not be given stays in the record and is mentioned in the paper only briefly.
+- **Mask by reason.** A recount on 900 centres before mid-2018 shows that earthquakes cause almost all of the masking. It reads station data before 2019 only and changes no result.

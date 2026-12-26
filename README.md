@@ -6,10 +6,10 @@ The full account, with dates, methods, all tests, errors and gaps, is in [docs/P
 
 ## Result
 
-The search is mostly inconclusive. It produced no finding.
+The main product is a catalogue of small horizontal ground shifts shared by neighbouring stations. Some of its entries could be real motion that has not been reported so far. None of them is confirmed, and no entry is claimed to be new.
 
-- **Global search.** A ranking method listed many episodes of motion shared by neighbouring stations. It could not tell unknown motion from artefacts reliably. For its sensitivity, see docs/T022_results.md.
-- **Catalogue of offsets.** A second, direct scan of the whole record to the end of 2025 lists 620 episodes of horizontal offsets of 5 mm or more. Of these, 513 lie at masked times or places, near known earthquakes, listed events or the ends of records, and 107 do not. The largest of the 107 is 16.8 mm. The label "cause unknown" was given to none, because one of the checks it needs failed. The four masked episodes above 10 mm that carry no label for a cause match slow slip events that others had already reported (compared after the result; one matches by month only).
+- **Ranking.** A first ranking method listed many episodes of motion shared by neighbouring stations. It could not tell unknown motion from artefacts reliably. For its sensitivity, see docs/T022_results.md.
+- **Catalogue.** A direct scan of the whole record to the end of 2025 lists 620 episodes of horizontal offsets of 5 mm or more. Of these, 513 lie at masked times or places, near known earthquakes, listed events or the ends of records, and 107 do not. The largest of the 107 is 16.8 mm. A later search for published reports found ground motion within 100 km and at an overlapping time for 8 of the 107, among them slow slip in Cascadia, Alaska and Costa Rica. For nearly all others it found none. 44 entries have no reported motion and no equipment change, and the tests for loading and for a single faulty station do not account for them either; they are a good place to start (`docs/T026_results.md`). The strictest class of the scan, "cause unknown", was given to no entry, because one of the checks it needs failed. The four masked episodes above 10 mm that carry no label for a cause other than following a large earthquake match slow slip events that others had already reported (compared after the result; one matches by month only).
 - **Motion before earthquakes.** A stack of windows before earthquakes showed no excess. Its limits, 1.7 and 4.1 % of the mainshock moment, are 4 to 10 times larger than the first slow slip before the Iquique earthquake of 2014 (about 0.4 %, our conversion). Larger values are reported for some other earthquakes; one of these, L'Aquila 2009, is in our set. The limits hold only for a fraction common to all earthquakes of the stack, so they say nothing about a single one.
 - **Neighbouring stations.** Differences between stations up to 5 km apart did not reach the planned sensitivity.
 
@@ -31,7 +31,8 @@ The search is mostly inconclusive. It produced no finding.
 | `docs/T021_results.md` to `docs/T026_results.md` | Results of the larger tests |
 | `docs/lineA_design.md` | Design of the ranking method |
 | `experiments/` | Settings and small result tables of the runs that kept them |
-| `experiments/T026/results/episodes.csv` | The catalogue of offsets |
+| `experiments/T026/results/episodes.csv` | The catalogue: place, dates, size, stations, flags |
+| `experiments/T026/literature.csv` | Published reports found for the 107 unmasked entries |
 | `prereg/` | Designs fixed before the runs, amendments, input hashes, errata |
 | `log/LEDGER.md`, `log/DECISIONS.md` | Every test; every decision with its reasons |
 | `src/faultline/`, `scripts/`, `tests/` | Code, entry points, unit tests |

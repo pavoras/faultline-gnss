@@ -132,6 +132,7 @@ Registration: `prereg/T024_colocated_differences.md`. Code: `src/faultline/coloc
 - The 107 unmasked episodes (65 evaluation, 42 calibration) form 69 groups. The largest is 16.8 mm.
 - Scaled to the same exposure, the shifted-year control gives about 9 raw and 6 residual episodes against 107. Most unmasked episodes are therefore shared by neighbours at the true dates. That includes loading, seasonal motion, real motion and artefacts common to a network.
 - Seven unmasked episodes carry none of the labels 4, 5, 6, 8 and 9. They have 5.0 to 5.7 mm and lie at the threshold. None was examined further.
+- Compared afterwards with published reports, 8 of the 107 match reported ground motion, 74 a reported condition of another kind, and for 25 nothing was found (D056, D057; `docs/T026_results.md`, `experiments/T026/literature.csv`). None is claimed to be real or new.
 - 19 masked episodes carry no label for a cause. Compared afterwards with published reports, the four above 10 mm each match a reported slow slip event (Kilauea 2012 and 2015, Gisborne 2013 and 2021; for 2013 in month only). Of the other 15, reports exist for four, one has a weak lead, and nothing was found for ten. The comparison was chosen after the result and is not a test.
 
 ## 5. Chronology and what was registered before which look
@@ -183,7 +184,7 @@ Registration: `prereg/T024_colocated_differences.md`. Code: `src/faultline/coloc
 | T026 | Results documents of T021 to T025; no series, no episode value and nothing from 2019 on | `prereg/T026_catalogue.md` 2 |
 | T026, amendment 3 | The complete first control run, including offsets of real earthquakes at masked dates; no unmasked real-date outcome | same, section 14 |
 
-**Not registered, made after the result.** The tabulations by station displacement in `docs/T021_results.md`; the tabulations and the check of omitted injections in `docs/T022_results.md`; the explanation of the failed recovery in `docs/T024_results.md`; the diagnostic of the failed control in `docs/T025_results.md`; the comparison of labels with injections and the comparison of masked episodes with reports in `docs/T026_results.md`. Each is marked there.
+**Not registered, made after the result.** The tabulations by station displacement in `docs/T021_results.md`; the tabulations and the check of omitted injections in `docs/T022_results.md`; the explanation of the failed recovery in `docs/T024_results.md`; the diagnostic of the failed control in `docs/T025_results.md`; the comparison of labels with injections and the comparison of masked and unmasked episodes with reports in `docs/T026_results.md`. Each is marked there.
 
 ## 6. The locked period
 
@@ -262,31 +263,43 @@ From D049, `docs/T026_results.md`, D023 and `PLAN.md`:
 
 ### 10.1 Environment
 
-Python 3.14.7, numpy 2.5.4, scipy 1.18.1, one BLAS thread per worker (`experiments/T026/run_record.md`). `requests` is needed for downloads (`docs/PIPELINE.md`), `matplotlib` for the figures of two scripts. The run-time plans of T021 to T023 are for one machine with four cores or workers; T026 ran on two machines, A and B, with relative speeds 1.074 and 0.671 (`prereg/T026_inputs.json`).
+Python 3.14.7, numpy 2.5.4, scipy 1.18.1, one BLAS thread per worker (`experiments/T026/run_record.md`). `requests` is needed for downloads (`docs/PIPELINE.md`), `matplotlib` for the figures of two scripts. The run-time plans of T021 to T023 are for one machine with four cores or workers; T026 ran on two machines, A and B (section 10.2).
 
 ### 10.2 Run times
 
+All times are wall-clock hours on these machines. All tests before T026 ran on machine A.
+
+| Machine | Processor | Workers | Speed in the T026 benchmark |
+|---|---|---|---|
+| A | Intel Core i7-4790K, desktop, 4 cores, 4.0 GHz | up to 4 | 1.074 |
+| B | Intel Core i7-8665U, laptop, 4 cores, 1.9 GHz (nominal; the power limit holds it lower) | up to 4 | 0.671 |
+
+The benchmark is a fixed piece of the T026 calculation, timed on both machines (`experiments/T026/speed_A.json`, `speed_B.json`): 125 s on A and 200 s on B. To estimate a run on another computer, run it there with `py scripts/lineA_T026.py speed`. Floating-point operations per second are not given: they were not measured, and the peak value of a processor would mislead, because much of the time goes into sorting, medians and moving data in memory.
+
 | Test | Time | Kind |
 |---|---|---|
-| T003 | 24 min | measured (ledger) |
-| T004 | 19 min | measured (ledger) |
-| T015, T016 | 33 min, 3.6 min | measured (ledger) |
+| T003 | 0.4 h | measured (ledger) |
+| T004 | 0.3 h | measured (ledger) |
+| T015, T016 | 0.6 h, 0.06 h | measured (ledger) |
 | T021 | 26 to 29 h | estimate (D029); injected runs of stage B 15.2 h, measured (`prereg/T022_station_amplitude_limits.md` 10) |
 | T022 | 19.9 h | injected runs, measured (ledger) |
-| T023 | 15,891 s | measured (`docs/T023_results.md`) |
+| T023 | 4.4 h | measured (`docs/T023_results.md`) |
 | T024 | 4.63 h | estimate only (ledger) |
-| T025 | 6 to 10 h | estimate; the first, discarded availability pass took 20,505 s (`prereg/T025_unattributed_followup.md` 10) |
+| T025 | 6 to 10 h | estimate; the first, discarded availability pass took 5.7 h (`prereg/T025_unattributed_followup.md` 10) |
 
 T026, run that counts (`experiments/T026/run_record.md`):
 
 | Stage | Machine A | Machine B |
 |---|---|---|
-| Controls | 12-23 08:33 to 12-24 02:44 | 12-23 08:34 to 12-24 01:06 |
-| Merge; thresholds | 12-24 02:45 to 03:06; 03:06 to 03:19 | |
-| Calibration | 03:19 to 05:09 | 03:21 to 07:05 |
-| Calibration, merge | 07:05 to 20:29 | |
-| Scan | 20:29 to 23:27 | 20:31 to 12-25 01:20 |
-| Scan, merge | 12-25 01:20 to 09:06, continued 09:08 to 11:41 | |
+| Controls | 18.2 h | 16.5 h |
+| Merge; thresholds | 0.4 h; 0.2 h | |
+| Calibration | 1.8 h | 3.7 h |
+| Calibration, merge | 13.4 h | |
+| Scan | 3.0 h | 4.8 h |
+| Scan, merge | 7.8 h, continued 2.6 h | |
+| Sum | 47 h | 25 h |
+
+The start and end of each stage are in the run record.
 
 ### 10.3 How to repeat a run
 
