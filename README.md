@@ -10,7 +10,7 @@ The search is mostly inconclusive. It produced no finding.
 
 - **Global search.** A ranking method listed many episodes of motion shared by neighbouring stations. It could not tell unknown motion from artefacts reliably. For its sensitivity, see docs/T022_results.md.
 - **Catalogue of offsets.** A second, direct scan of the whole record to the end of 2025 lists 620 episodes of horizontal offsets of 5 mm or more. Of these, 513 lie at masked times or places, near known earthquakes, listed events or the ends of records, and 107 do not. The largest of the 107 is 16.8 mm. The label "cause unknown" was given to none, because one of the checks it needs failed. The four masked episodes above 10 mm that carry no label for a cause match slow slip events that others had already reported (compared after the result; one matches by month only).
-- **Motion before earthquakes.** A stack of windows before earthquakes showed no excess. Its limits are 4 to 10 times larger than the largest published values, so it does not test them.
+- **Motion before earthquakes.** A stack of windows before earthquakes showed no excess. Its limits, 1.7 and 4.1 % of the mainshock moment, are 4 to 10 times larger than the first slow slip before the Iquique earthquake of 2014 (about 0.4 %, our conversion). Larger values are reported for some other earthquakes; one of these, L'Aquila 2009, is in our set. The limits hold only for a fraction common to all earthquakes of the stack, so they say nothing about a single one.
 - **Neighbouring stations.** Differences between stations up to 5 km apart did not reach the planned sensitivity.
 
 ## What this does not show

@@ -548,3 +548,9 @@ Written after the scan was read and after an independent adversarial review of t
 ## D053 (2026-12-26) Licences
 - Code: MIT. Texts, tables and figures: CC BY 4.0.
 - The NGL data policy was read at its source: the NGL disclaimer applies the policy of the Nevada Bureau of Mines and Geology, which states CC BY 4.0 (`docs/DATA.md`, section 5). This corrects the note of 2026-12-11 and the sentence in `PLAN.md` that NGL states no licence. `PLAN.md` stays as it was.
+
+## D054 (2026-12-26) Correction: "largest published" motion before earthquakes
+- **Error.** The ledger row T017, the project record and the README compared the bounds of the pre-event stack (0.017 and 0.041 of the mainshock moment) with "the largest published fraction (about 4e-3)". That value is our own conversion for the first slow slip before the Iquique earthquake of 2014 (magnitude 6.5 before 8.1). It is not a published fraction and not the largest.
+- **Larger cases.** The moments compiled in arXiv:1901.06908 give about 3 % for all motion before Iquique, 25 % for L'Aquila 2009, 30 % for Valparaiso 2017 and nearly 90 % for Papanoa 2014. The original papers were not read, and the time windows differ from ours.
+- **Effect.** The outcome of T017 does not change. Of the earthquakes named here, L'Aquila (`usp000gvtu`) is in the set of the 7-day and 30-day windows; the others are not. The bound holds for a fraction common to all earthquakes of the stack and says nothing about a single one (`prereg/B1_bound.md`, section 11). The stack therefore neither confirms nor excludes the published cases. Whether the slow slip published for L'Aquila falls into our windows was not checked. Where D023 and D049 speak of "the published size", they mean values near 4e-3.
+- **How it was found.** In the check of all numbers before publication.
