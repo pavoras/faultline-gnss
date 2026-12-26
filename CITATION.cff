@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+title: "A worldwide catalogue of small ground shifts shared by neighbouring GNSS stations"
+message: "If you use this work, please cite the archived record."
+type: software
+authors:
+  - family-names: Kemper
+    given-names: Marvin
+    orcid: "https://orcid.org/0009-0003-7769-2658"
+version: "1.0"
+date-released: 2026-12-26
+doi: 10.5281/zenodo.25657218
+license:
+  - MIT
+  - CC-BY-4.0
+repository-code: "https://github.com/pavoras/faultline-gnss"
+keywords:
+  - GNSS
+  - transient deformation
+  - slow slip
+  - catalogue

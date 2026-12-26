@@ -1,0 +1,142 @@
+% Sources are given as file, section. RES = docs/T026_results.md; REC = docs/PROJECT_RECORD.md;
+% PRE = prereg/T026_catalogue.md; LED = log/LEDGER.md; TAB = experiments/T026/results/; LIT = experiments/T026/literature.csv.
+\documentclass[10pt,a4paper,twocolumn]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=1.5cm,top=1.25cm,bottom=1.35cm,footskip=0.65cm,columnsep=0.65cm]{geometry}
+\usepackage{graphicx,url,amsmath,microtype,booktabs}
+\usepackage[hidelinks,pdftitle={A worldwide catalogue of small ground shifts shared by neighbouring GNSS stations},pdfauthor={Marvin Kemper}]{hyperref}
+\usepackage{titlesec,enumitem}
+\titleformat*{\section}{\normalsize\bfseries}
+\titlespacing*{\section}{0pt}{5pt plus 2pt}{1.5pt}
+\setlength{\parskip}{0pt}
+\setlength{\textfloatsep}{5pt plus 2pt minus 2pt}
+\setlength{\dbltextfloatsep}{7pt plus 2pt minus 2pt}
+\title{\vspace{-1.4cm}\Large\bfseries A worldwide catalogue\\of small ground shifts shared by neighbouring GNSS stations}
+\author{Marvin Kemper\\[2pt]\normalsize ORCID \href{https://orcid.org/0009-0003-7769-2658}{0009-0003-7769-2658}. Independent, no affiliation. Not peer reviewed.\\\normalsize Research carried out by an AI system, see ``Use of AI''.}
+\date{\vspace{-8pt}\normalsize December 2026\vspace{-17pt}}
+\begin{document}
+\twocolumn[\maketitle
+\begin{center}\begin{minipage}{0.88\textwidth}\small
+% 23,885: REC 2.1. 1994 to end of 2025: TAB episodes.csv first/last; REC 3.2. 5 mm, three sites: PRE 3. 620, 513, 107: RES Result.
+% 95 %: TAB gates.csv, rows G2 pooled (1136/1200). reports: LIT.
+\textbf{Abstract.} The ground can move slowly, over days to months, without an earthquake that would draw attention to it. The best-known case is slow slip on faults, which is usually looked for in one region at a time. We scanned the daily positions of 23,885 satellite positioning (GNSS) stations around the world, up to the end of 2025, for such motion. One simple rule looked for horizontal shifts of at least 5\,mm that build up within days to about two months, last for some weeks at least and are shared by three or more neighbouring sites. Where the scan could look, it recovered 95\,\% of the 10\,mm shifts we had added to real records as a test. The result is a catalogue of 620 episodes with place, date and size. Of these, 513 lie near known events, mostly large earthquakes, or where our lists or records have gaps. The other 107 do not. Eight of these coincide with ground motion reported by others, such as slow slip in Cascadia, Alaska and Costa Rica or rising magma under volcanoes; for nearly all of the others we found no such report. Some of the rest will have ordinary causes, such as new antennas or wet ground, but others could be real motion that has not been described so far. We publish the full catalogue with coordinates, so that they can be followed up.
+\end{minipage}\end{center}\vspace{0.15cm}]
+
+\section{What we looked for}
+% episode 173, KEAW, 2015-10-02 to 10-28, 17.0 mm: TAB episodes.csv; report: RES Masked episodes.
+In October 2015 the volcano observatory in Hawaii reported slow slip under the south flank of Kilauea (Hawaiian Volcano Observatory 2015). Our scan, which knew nothing of that report, lists a shift of 17.0\,mm there at the same time. This paper is about what else such a scan picks up when it is pointed at the whole world.
+
+Slow slip is movement on a fault that takes days to years where an earthquake takes seconds. Searches for it often use templates of the expected signal in one region (e.g.\ Okada et al.\ 2022; Marill et al.\ 2024). Magma, groundwater and landslides also move the ground slowly. The daily positions computed by the Nevada Geodetic Laboratory (Blewitt et al.\ 2018) make it possible to apply one rule to all stations without a model of the source. Similar scans may well exist.
+
+\section{How the scan works}
+% 2 km; 30-day windows; 6, 20, 50 days; every 5 days; same season, 5 years; 250-700 km: PRE 3.
+% 4 nearest, 10-100 km, at least 2; scatter 4 years: PRE 3. thresholds 3 or 3.5: TAB counts.csv. size = third-largest: PRE 3.
+Stations within 2\,km of each other count as one site. Every five days we compared the median position of each site in two 30-day windows that lie 6, 20 or 50 days apart, and subtracted the usual difference at that season. A shift enters the catalogue when a site and at least two of its four nearest neighbours at 10--100\,km all move by 5\,mm or more, and by at least three times their own usual scatter. Shifts close in place and time were joined into one episode. Its size is that of the third-largest shift among its sites, and its agreement says how well the directions match, from 0 (they cancel) to 1 (all the same).
+
+% masks: PRE 5 and 6 (labels 1 to 3). r(M) = 10^(0.5 M - 0.79) km: 51 km at M5, 2r = 577 km at 6.5, 1824 km at 7.5. 64 %: RES Limits. MASKREASON: experiments/T026/mask_reasons.csv
+Some times and places were set aside in advance, or masked, because a known event could explain a shift there. A mask covers the surroundings of every earthquake of magnitude 5 or more. Because the ground can keep moving long after a large earthquake, it extends for a year to about 580\,km around magnitude 6.5 and for three years to about 1,800\,km around magnitude 7.5. It also covers listed slow slip and eruptions, the ends of records, and dates our regional lists do not reach. With hindsight this was generous: it took out 64\,\% of the coverage, nearly all of it because of earthquakes (in a sample before mid-2018, 93\,\% of the masked time follows one of magnitude 6.5 or more). Masked episodes are in the catalogue as well, marked as such.
+
+% 1,200 per size, six groups: TAB gates.csv G2. 66/90/95 %. 49 of 56: RES controls. 0 of 600: RES controls (G4). 9 against 101: RES Real against slid control.
+To see what the scan can find, we added the motion of simulated fault slip to real records, close enough to move the central site strongly. It recovered 66\,\% of these shifts at 5\,mm, 90\,\% at 7\,mm and 95\,\% at 10\,mm (Fig.~1b). It also recovered 49 of 56 earthquakes that should have moved the ground by 20\,mm or more, and none of 600 jumps at a single station. When the neighbours are read in the wrong years, so that nothing real is shared, about 9 unmasked episodes appear, against 101 in the real data (counted without removing regional motion). Most of the 107 are therefore no coincidence. What the stations share can be moving ground, but also weather, a change in the network or the processing.
+
+\begin{figure*}[t]
+\centering\includegraphics[width=\textwidth]{scan.pdf}
+\vspace{-20pt}
+\caption{\textbf{a}, The catalogue. Circles grow with the size of the shift. \textbf{b}, Share of 1,200 added shifts per size that the scan recovered.}
+\end{figure*}
+
+\section{What the catalogue contains}
+% 69 groups: RES Result. 84 with agreement >= 0.5: TAB episodes.csv. 5.0-16.8 mm.
+The 107 unmasked episodes measure 5.0 to 16.8\,mm and form 69 groups when those that overlap in time within 500\,km are joined. In 84 of them the sites move in broadly the same direction (agreement of at least 0.5). Table~1 lists the 26 of at least 7\,mm; the file in the repository gives all 620, with coordinates, dates, sizes, stations and all flags.
+
+\begin{table}[t]
+\caption{Unmasked episodes of 7\,mm or more. Date: centre of the largest shift. Agr.: agreement of directions. Notes: \textbf{M}, ground motion reported nearby at that time; \textbf{E}, equipment change reported for the network, or a logged one that accounts for the shift; \textbf{L}, logged equipment change that does not explain the whole shift or could not be tested; \textbf{W}, unusual weather or water reported; --, none of these found. A note is a lead, not a proven cause.}
+\centering\footnotesize\setlength{\tabcolsep}{2.6pt}
+\begin{tabular}{@{}rlrrlrrl@{}}
+\toprule
+Id & Place & Lat. & Lon. & Date & mm & Agr. & Notes\\
+\midrule
+47 & Okinawa, Japan & 26.58 & 127.23 & 2003-05 & 16.8 & 0.73 & E\\
+323 & S Sweden & 56.53 & 14.46 & 2003-01 & 11.3 & 0.31 & --\\
+85 & N France & 49.12 & 1.15 & 2008-07 & 11.1 & 0.76 & E\\
+511 & N Sweden & 64.79 & 20.04 & 2018-02 & 11.1 & 0.94 & L, W\\
+46 & S Ryukyus, Japan & 24.64 & 124.69 & 2003-05 & 9.9 & 0.91 & E\\
+78 & Washington, USA & 47.21 & $-$121.96 & 2007-07 & 9.3 & 0.46 & L\\
+110 & N France & 50.10 & 1.94 & 2010-09 & 9.3 & 0.77 & E\\
+88 & NW England & 54.49 & $-$3.61 & 2008-12 & 9.0 & 0.44 & E\\
+602 & Nebraska, USA & 41.70 & $-$98.01 & 2024-07 & 8.8 & 1.00 & W\\
+326 & Amami, Japan & 27.82 & 128.90 & 2003-05 & 8.5 & 0.72 & E\\
+364 & SW England & 50.20 & $-$3.72 & 2009-03 & 8.5 & 0.60 & E\\
+99 & SE Poland & 50.57 & 21.67 & 2009-12 & 8.4 & 0.97 & W\\
+92 & SE England & 50.93 & 0.98 & 2009-03 & 8.2 & 0.47 & E\\
+128 & S Belgium & 49.86 & 5.51 & 2011-03 & 8.2 & 0.82 & L, W\\
+572 & Azores & 38.42 & $-$28.39 & 2022-04 & 8.0 & 0.36 & M\\
+373 & Central Sweden & 61.66 & 15.00 & 2009-10 & 7.8 & 0.94 & --\\
+591 & N Sweden & 67.14 & 20.67 & 2024-01 & 7.6 & 0.89 & L, W\\
+391 & W France & 46.43 & 0.88 & 2010-09 & 7.5 & 0.99 & E\\
+363 & W England & 52.72 & $-$2.72 & 2008-12 & 7.4 & 0.52 & E\\
+598 & Tennessee, USA & 35.90 & $-$84.60 & 2024-05 & 7.4 & 0.94 & L, W\\
+259 & Tennessee, USA & 36.48 & $-$82.81 & 2024-06 & 7.3 & 0.97 & L, W\\
+400 & Central Sweden & 61.73 & 17.14 & 2011-02 & 7.3 & 0.99 & W\\
+81 & N Ireland & 54.96 & $-$6.62 & 2008-05 & 7.2 & 0.56 & E\\
+413 & S Sweden & 58.75 & 13.94 & 2011-04 & 7.2 & 0.93 & --\\
+109 & Luxembourg & 49.66 & 6.13 & 2010-10 & 7.2 & 0.47 & --\\
+611 & S Alaska & 61.50 & $-$151.84 & 2024-12 & 7.2 & 0.34 & M\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% LIT: 366, 93, 394, 76; 572, 611, 34; 184. 100 km, overlap: DECISIONS D056.
+A search for published reports, made after the scan, found ground motion within 100\,km and at an overlapping time for eight of the 107. Four match slow slip: in Cascadia in March 2009 (ids 366 and 93; Michel et al.\ 2019a, b), in southern Alaska in September 2010 (394, by month only; Rousset et al.\ 2019) and in Costa Rica in 2007 (76; Jiang et al.\ 2012). Three match magma: the intrusion at S\~ao Jorge, Azores, in March 2022 (572; D'Ara\'ujo et al.\ 2023), and the inflation of Mount Spurr, Alaska, up to March 2025 (611; Alaska Volcano Observatory 2025) and of Long Valley, California, in 2002 (34; Global Volcanism Program 2003). One lies where groundwater raised the ground in California in 2017 (184; Neely et al.\ 2021), though that motion is vertical and seasonal. Entry 93 starts a month before the slow slip and includes an equipment change. In regions where slow slip is frequent, a match can also be chance; we did not measure how many to expect.
+
+% masked: RES Masked episodes: 19 without a cause label; eight match reported events, four > 10 mm.
+Among the masked episodes, 19 carry no flag for a cause other than following a large earthquake. Four of them exceed 10\,mm, at Kilauea in 2012 and 2015 and on New Zealand's North Island in 2013 and 2021, and all four match slow slip reported by others, that of 2013 by month only (Hawaiian Volcano Observatory 2012, 2015; GeoNet n.d.; Wallace 2021). The scan knew none of these reports. It can find slow slip of this size, though we did not measure how often it misses it.
+
+% LIT counts: 99 = 25 nothing found + 74 other condition. 47/46/326 first dates 6, 6, 8 May 2003. 85: label_4 accounts for it. 511: LIT. 323: LIT, coherence 0.308.
+% 44 and 31: LIT result not ground motion, kind without equipment, label_4 "does not fire", labels 6 and 8 not "accounts for it"; coherence >= 0.8.
+For one more, in the southern Ryukyu islands in May 2003 (46), slow slip may contribute, but antennas were replaced there in the same days (Heki \& Kataoka 2008). For the other 98 we found no report of ground motion. Some surely have ordinary causes. The largest entry, 16.8\,mm near Okinawa (47), is probably one: it begins on the same day as entry 46, though we found no date for antenna work at its own stations. Of the three others above 10\,mm, one in northern France is accounted for by a logged equipment change, one in northern Sweden falls in a winter with much snow, and for one in southern Sweden (id 323, 11.3\,mm) we found nothing, though its sites do not agree on a direction.
+
+A good place to start is the 44 entries without reported motion or equipment change that our tests for loading and for a single faulty station do not account for. In 31 of them the sites agree closely in direction (0.8 or more), as in southern Sweden in the spring of 2011 (413, 7.2\,mm). These could be real motion that nobody has reported. They could also come from snow, rain, drought or the processing of the positions. Radar images, the vertical positions or a second processing of the same data could tell.
+
+% labels: RES second table: 100 of 107 vs 49 % of matched injections.
+Every episode also carries flags for conditions that can imitate motion, such as logged equipment changes, jumps on different days, recurrence at the same season, a single faulty station or predicted loading by air and water. They help in sorting but do not decide. At least one of these five is set on 100 of the 107 episodes. That is more than for the added shifts of similar strength (49\,\%), so many entries probably do have such a cause. But the added shifts have none, and half of them are flagged too. A flagged episode can still be real motion.
+
+\section{Other searches in the project}
+% LED T017; prereg/B1_bound.md 6, 11; D054.
+We also looked for slow slip shortly before earthquakes of magnitude 6.0 to 7.2, by combining the 7 days before 8 of them and the 30 days before 5. There was no excess. If the same fraction of the main shock's seismic moment were released beforehand every time, that fraction would be below 1.7\,\% for the 7 days and 4.1\,\% for the 30 days, at about 95\,\% confidence, or 6 and 19\,\% if the slip has a different pattern than assumed. This says nothing about single earthquakes. The repository describes this and all other tests, including those that failed.
+
+\section{Limits}
+% six of twelve groups: RES Limits. 
+An entry is a shift that passed fixed rules, not a confirmed event, and the number of entries is not a rate. The scan does not see shifts under 5\,mm, vertical motion, motion that returns within weeks, or changes slower than about two months, and very dense and very sparse networks were left out for lack of data to set a threshold. The search for reports was made after the scan, mostly in English and not exhaustive, so ``nothing found'' does not mean that nothing was written. Our own strictest class, which needed every check to pass, could not be given to any entry; the repository explains why.
+
+\section*{Use of AI}
+An AI system planned the research, wrote the code, made the runs and the statistics and drafted this text. Separate instances of AI systems reviewed it. The author set the goal and decided to publish, but did not check the statistics personally. No specialist has checked the work.
+
+\section*{Data and code}
+% NGL terms: https://geodesy.unr.edu/Disclaimer.php and https://nbmg.unr.edu/Copyright.html, read 2026-12-26. gaps: REC 12.
+{\raggedright The repository is archived with this paper (\href{https://doi.org/10.5281/zenodo.25657218}{doi:10.5281/zenodo.25657218}). It holds the catalogue (\path{experiments/T026/results/episodes.csv}), the comparison with reports (\path{experiments/T026/literature.csv}), the code, the rules and the record of all 26 tests with their errors. The position series come from the Nevada Geodetic Laboratory and the Nevada Bureau of Mines and Geology, University of Nevada, Reno (Blewitt et al.\ 2018). We used them under CC BY 4.0 according to the Bureau's policy and do not redistribute them. Code: MIT licence. Text, tables and figure: CC BY 4.0.\par}
+
+\section*{Acknowledgement}
+We thank the Nevada Geodetic Laboratory for making its positions public, and the many groups that run the stations.
+
+\section*{References}
+{\footnotesize\setlength{\parskip}{0pt}\setlength{\parindent}{0pt}\everypar{\hangindent=1em}\raggedright
+Alaska Volcano Observatory 2025, \href{https://avo.alaska.edu/news/hans/DOI-USGS-AVO-2025-07-29T20:13:49+00:00}{Mount Spurr information statement, 29 July}\par
+Blewitt, G., Hammond, W., \& Kreemer, C. 2018, Eos, 99, doi:10.1029/2018EO104623\par
+D'Ara\'ujo, J., et al. 2023, EGU General Assembly, EGU23-9104, doi:10.5194/egusphere-egu23-9104\par
+GeoNet n.d., \href{https://www.geonet.org.nz/data/supplementary/gnss_high_rate_data_access}{High-rate GNSS data, event list}, read 26 Dec.\ 2026\par
+Global Volcanism Program 2003, \href{https://volcano.si.edu/volcano.cfm?vn=323822}{Long Valley, Bulletin 28:03}\par
+Hawaiian Volcano Observatory 2012, \href{https://www.usgs.gov/observatories/hvo/news/volcano-watch-did-you-feel-earthquake-probably-not}{Volcano Watch, 31 May}\par
+Hawaiian Volcano Observatory 2015, \href{https://www.usgs.gov/observatories/hvo/news/volcano-watch-researchers-record-slow-unsteady-movement-south-flank-kilauea}{Volcano Watch, 22 Oct.}\par
+Heki, K., \& Kataoka, T. 2008, J. Geophys. Res., 113, B11402, doi:10.1029/2008JB005739\par
+Jiang, Y., et al. 2012, Geochem. Geophys. Geosyst., 13, Q04006, doi:10.1029/2012GC004058\par
+Marill, L., et al. 2024, J. Geophys. Res. Solid Earth, 129, e2024JB029342, doi:10.1029/2024JB029342\par
+Michel, S., Gualandi, A., \& Avouac, J.-P. 2019a, Nature, 574, 522, doi:10.1038/s41586-019-1673-6\par
+Michel, S., Gualandi, A., \& Avouac, J.-P. 2019b, Pure Appl. Geophys., 176, 3867, doi:10.1007/s00024-018-1991-x\par
+Neely, W., et al. 2021, Water Resour. Res., 57, e2020WR028451, doi:10.1029/2020WR028451\par
+Okada, Y., et al. 2022, Earth Planets Space, 74, 18, doi:10.1186/s40623-022-01576-8\par
+Rousset, B., et al. 2019, J. Geophys. Res. Solid Earth, 124, 13392, doi:10.1029/2019JB018724\par
+Wallace, L. 2021, \href{https://www.geonet.org.nz/news/KkwKvPgu6aVhtBMLFMLgW}{GeoNet news, 24 June}\par}
+\end{document}

@@ -26,6 +26,7 @@ The main product is a catalogue of small horizontal ground shifts shared by neig
 
 | Path | Content |
 |---|---|
+| `paper/` | The paper, its source and the script for its figure |
 | `docs/PROJECT_RECORD.md` | Full account; start here |
 | `docs/DATA.md`, `docs/PIPELINE.md` | Data sources, terms, download and preparation |
 | `docs/T021_results.md` to `docs/T026_results.md` | Results of the larger tests |
@@ -54,11 +55,13 @@ Limits:
 
 ## Status
 
-Ended on 25 December 2026 (decision D049). Code, catalogue and results are being prepared for release.
+Ended on 25 December 2026 (decision D049). This is version 1.0, released with the paper `paper/faultline.pdf`.
 
 ## Citation
 
-To be added at release: author, title, version, DOI. For the station data, cite Blewitt, Hammond and Kreemer (2018), Eos 99, doi:10.1029/2018EO104623.
+Kemper, M. (2026). A worldwide catalogue of small ground shifts shared by neighbouring GNSS stations. Version 1.0. Zenodo. https://doi.org/10.5281/zenodo.25657218
+
+Machine-readable: `CITATION.cff`. For the station data, cite Blewitt, Hammond and Kreemer (2018), Eos 99, doi:10.1029/2018EO104623.
 
 ## Licence
 
