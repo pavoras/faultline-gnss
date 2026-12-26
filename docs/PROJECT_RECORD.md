@@ -37,7 +37,7 @@ T001 and T002 describe the data and serve all lines.
 | IGS site logs, entries before 2019 | https://files.igs.org/pub/station/log/ | fetched for T025, 2026-12-20 | | T025 | `prereg/T025_unattributed_followup.md` |
 | Second position solution (raw daily positions) | SOPAC archive `GLB_Raw_TrendNeuTimeSeries_sopac_20190727.tar` | hash c49890a6812a5f85ca657c6a19cfadeaa872e0df94c4a229dac92d92c4a01ce2 | 42,354,176 bytes; 938 stations, 3,055,648 rows kept, 97,829 rejected as 2019 or later | T025 | same, sections 9 and 10 |
 
-NGL applies no non-tidal loading (`docs/DATA.md`). NGL states no licence and asks for the citation of Blewitt et al. 2018, doi:10.1029/2018EO104623 (`docs/DATA.md` 5). The event lists are not redistributed here (`docs/DATA.md` 9).
+NGL applies no non-tidal loading (`docs/DATA.md`). NGL points to a policy that states CC BY 4.0 and asks for the citation of Blewitt et al. 2018, doi:10.1029/2018EO104623 (`docs/DATA.md` 5). The event lists are not redistributed here (`docs/DATA.md` 9).
 
 ### 2.2 How a version is fixed
 
@@ -368,8 +368,7 @@ These hashes are copied from the sources named; the files were not hashed again 
 - The code of T008 and T009 was not committed when they ran (ledger).
 - The commit at which T024 ran is not recorded.
 - `docs/PIPELINE.md` ends with the station quality table; later steps are described in the registrations only.
-- There is no requirements file and no licence file.
-- The terms for publishing products derived from the NGL, SOPAC, IGS and volcano data are not settled.
+- Terms: settled for NGL as far as its web pages go (`docs/DATA.md` 5). No licence was confirmed for the SOPAC and IGS site logs, the ESMGFZ loading models and the volcano lists; none of these files is redistributed.
 - Measured total run times of T021, T024 and T025 were not found in the tracked files.
 - Not verified, by the documents' own statements: why some injections of T022 left the statistic unchanged at a site with data; why the pair UPO5/UPO6 sets the T024 cutoff.
 - For this record no test, script or run was repeated. Only the registration hashes in section 11, item 2, were computed.

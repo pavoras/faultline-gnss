@@ -544,3 +544,7 @@ Written after the scan was read and after an independent adversarial review of t
 - **Why.** The run is complete, its outputs are bound by hash, and the tables made from them are part of the repository. Reading them through the release module would mean changing that module after the run.
 - **Guard.** `tests/test_release.py` accepts the script only in its reviewed version, by hash, and still refuses the T026 folder and the release module to every other script except the registered runner. A first version of the guard was too loose and was replaced after an independent review, before the commit. The tables rebuilt after the change are byte-identical.
 - **Side effect.** `tests/test_release.py` is among the files whose hashes `prereg/T026_inputs.json` records. A repeat of T026 therefore starts from the commit of the run, as before.
+
+## D053 (2026-12-26) Licences
+- Code: MIT. Texts, tables and figures: CC BY 4.0.
+- The NGL data policy was read at its source: the NGL disclaimer applies the policy of the Nevada Bureau of Mines and Geology, which states CC BY 4.0 (`docs/DATA.md`, section 5). This corrects the note of 2026-12-11 and the sentence in `PLAN.md` that NGL states no licence. `PLAN.md` stays as it was.

@@ -45,7 +45,9 @@ Server is Apache; HEAD gives Content-Length and Last-Modified. Send `Accept-Enco
 
 ## 5. Terms
 
-Read: Acknowledgements and Disclaimer pages [V]. Citation: "When using NGL data products, please cite with: Blewitt et al.(2018)." (Eos 99, doi:10.1029/2018EO104623); also cite each station's original-data citation where given. MIDAS: cite Blewitt et al. 2016 (doi:10.1002/2015JB012552). Disclaimer: "supplied as-is" with no warranties (NBMG/UNR/NSHE policy quoted on the page). No licence text; redistribution or publication of derived products is not addressed anywhere I read [V]. The linked NBMG policy page itself was not opened.
+Read: Acknowledgements and Disclaimer pages [V]. Citation: "When using NGL data products, please cite with: Blewitt et al.(2018)." (Eos 99, doi:10.1029/2018EO104623); also cite each station's original-data citation where given. MIDAS: cite Blewitt et al. 2016 (doi:10.1002/2015JB012552). Disclaimer: "supplied as-is" with no warranties (NBMG/UNR/NSHE policy quoted on the page). The linked policy page was not opened on 2026-12-11.
+
+**Update, read on 2026-12-26 [V].** The NGL disclaimer (https://geodesy.unr.edu/Disclaimer.php) says that the data products policy of the Nevada Bureau of Mines and Geology (NBMG) applies to the data products on the NGL website. That policy (https://nbmg.unr.edu/Copyright.html) states CC BY 4.0 and asks for credit to the Nevada Bureau of Mines and Geology, University of Nevada, Reno. The series are used here under these terms. The policy page does not name GNSS data itself; that it covers them follows from the NGL disclaimer. Conditions of the operators of single stations were not checked. The original files are not redistributed.
 
 ## 6. Sample (60 stations, 12 regions, 111 MB; `docs/sample_stations.txt`, `docs/sample_stats.csv`, `docs/img/sample_contact.png`)
 
@@ -76,7 +78,7 @@ Source: `B/gps_timeseries/readmes/README_loadpred.txt` (modified 2026-06-10; the
 - **Time span** [V headers and rows, 20 stations]: all `.cm` files carry the note "through 17 jan 2026" (last row 2026-01-04 to 2026-01-17 by station); all `.cf` files and `cmcf` "through 11 apr 2026" (last row 2026-03-28 to 2026-04-11). The positions in the mirror run to 2026-11 (the sample 2026-07 to 2026-11), so neither version covers the last 7 to 10 months. Directory modification dates: `.cm` 2026-03-04 to 03-29, `.cf` 2026-04-28 to 04-29; "typically updated every few months".
 - **Size** [V]: files of the same station have the same size in every component of one version (fixed-width rows). Sample (20 stations): 234,693 to 669,809 bytes per `.cm` file (median 592,437), 239,565 to 674,681 per `.cf` file. Index listing: 4.68 GB per `.cm` component (23,464 files), 4.74 GB per `.cf` component.
 - **Content notes** [V, 3 to 4 stations]: `lake` and `cdec` are zero or below 0.6 mm outside the western US (CMBB: `cdec` up to 7 mm); RMS of the `.cm` vertical component at AUCK: NTAL 1.5, NTOL 2.8, HYDL 2.6, SLEL 1.3, mascon 4.3 mm.
-- **Terms** [V]: no licence stated; cite Dill and Dobslaw 2013 (ESMGFZ) for the model data and Blewitt et al. 2018 for NGL (section 5). Not settled for redistribution of derived products.
+- **Terms** [V]: for NGL see section 5; cite Dill and Dobslaw 2013 (ESMGFZ) for the model data. No licence of the model data was found, and the predictions are not redistributed.
 
 ## 8. Not verified
 
@@ -100,7 +102,7 @@ Used only to match the top-ranked events of tier 2 in the tuning regions. Rows a
 - **Source:** Smithsonian Institution Global Volcanism Program, Volcanoes of the World (VOTW), Holocene volcano and Holocene eruption lists, retrieved on 2026-12-19 through the GVP WFS service as CSV (`https://webservices.volcano.si.edu/geoserver/GVP-VOTW/ows`, type names `GVP-VOTW:Smithsonian_VOTW_Holocene_Volcanoes` and `GVP-VOTW:Smithsonian_VOTW_Holocene_Eruptions`, `outputFormat=csv`). Stored under `D:/Faultline/raw/gvp/` with `manifest.json` (url, bytes, retrieval time, sha256; the service sends no Last-Modified).
 - **Lock-safe derived files (the only ones any code reads):** `volcanoes_pre2019.csv` (1209 volcanoes; `Last_Eruption_Year` of 2019 or later masked; sha256 `3d9776271a454ef931b5476c3846802974b5c93488b091603f022e790944cbc4`) and `eruptions_pre2019.csv` (10858 eruptions with start year before 2019; end dates in 2019 or later blanked; sha256 `e018c7eca77187c9face53e302529e25a7ea298cad02b4417fd3bba4d6bbf61e`). The raw downloads are never read by analysis code; the T023 reader refuses them.
 - **Fields used:** volcano number, latitude, longitude; eruption volcano number and start year, month, day (0 = unknown; a missing month or day takes the earliest value of the stated year or month).
-- **Citation:** Global Volcanism Program, Volcanoes of the World (database), Smithsonian Institution; the version string and terms of use are to be checked before any derived product is published.
+- **Citation:** Global Volcanism Program, Volcanoes of the World (database), Smithsonian Institution; the version string and the terms of use were not confirmed. The lists are not redistributed.
 
 ## T024 colocated GNSS differences
 

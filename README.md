@@ -39,7 +39,7 @@ The search is mostly inconclusive. It produced no finding.
 
 ## How to rerun
 
-You need Python 3.14, numpy 2.5.4, scipy 1.18.1 and requests; two scripts also need matplotlib. The data are not in the repository: about 17 GB of station series and 14 GB of loading predictions.
+You need Python 3.14 and the packages in `requirements.txt` (matplotlib only for two scripts). The data are not in the repository: about 17 GB of station series and 14 GB of loading predictions.
 
 1. Run the unit tests: `py -m unittest discover -s tests`.
 2. Download and prepare the data as described in `docs/PIPELINE.md`. The data root lies outside the repository.
@@ -61,7 +61,9 @@ To be added at release: author, title, version, DOI. For the station data, cite 
 
 ## Licence
 
-Licence: to be set at release
+- Code: MIT (`LICENSE`).
+- Texts, tables and figures: CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/).
+- The station series come from the Nevada Geodetic Laboratory. Its data policy states CC BY 4.0, with credit to the Nevada Bureau of Mines and Geology, University of Nevada, Reno (`docs/DATA.md`, section 5). The series themselves are not part of this repository.
 
 ## Use of AI
 
